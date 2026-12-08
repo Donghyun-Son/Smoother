@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smoother 개인정보처리방침</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; line-height: 1.75; }
+    body { max-width: 42rem; margin: 3rem auto; padding: 0 1.25rem; overflow-wrap: anywhere; }
+    h1, h2 { line-height: 1.35; }
+    h1 { font-size: 1.9rem; }
+    h2 { margin-top: 1.8rem; font-size: 1.2rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Smoother 개인정보처리방침</h1>
+    <p>적용 버전 0.5.1 · 작성일 <time datetime="2026-12-09">2026년 12월 9일</time></p>
+    <p>Smoother는 웹 동영상의 움직임을 부드럽게 하기 위해 사용자의 기기에서 중간 프레임을 만듭니다. 영상과 재생 정보를 개발자 서버나 제3자에게 전송하지 않습니다.</p>
+
+    <h2>재생 중 처리하는 정보</h2>
+    <p>처음 설치하면 자동 적용은 꺼져 있습니다. 팝업의 안내를 읽고 자동 적용을 켜면 Smoother가 웹페이지와 그 안에 삽입된 플레이어에서 재생 중인 영상을 찾습니다. 영상 전환과 광고 재생을 구분하기 위해 현재 사이트의 도메인, 페이지 경로, 영상 식별자와 영상 소스 주소를 기기 메모리에서 확인합니다.</p>
+    <p>보간할 플레이어를 선택하고 원래 조작부를 표시하기 위해 포인터 위치와 재생 관련 키 조작을 확인합니다. 자막을 켠 경우에는 현재 표시 중인 자막의 문구와 배치를 읽어 보간 영상 위에도 같은 자막을 표시합니다. 이런 조작과 자막은 기록으로 남기지 않습니다.</p>
+    <p>영상 프레임을 기기의 GPU에서 보간하고 팝업에 프레임 속도, 보간 시간과 생성한 프레임 수를 표시합니다. Smoother는 영상 사본이나 시청 기록을 저장하지 않습니다.</p>
+
+    <h2>저장하는 설정과 삭제 방법</h2>
+    <p>이 Chrome 프로필의 확장 프로그램 저장소에는 네 가지 재생 설정만 저장합니다. 자동 적용 여부, 목표 프레임 속도(FPS), 목표를 원본 FPS 배수에 맞출지 여부, 출력 방식입니다. 팝업에서 언제든 설정을 바꾸거나 자동 적용을 끌 수 있습니다. Smoother를 제거하면 Chrome이 저장된 설정도 삭제합니다.</p>
+
+    <h2>이용 및 공유</h2>
+    <p>Smoother는 이 정보를 프레임 보간, 재생 상태 표시, 설정 유지에만 사용합니다. 광고, 이용 분석 또는 판매를 위해 사용하거나 공유하지 않습니다. 모델과 실행 코드는 확장 프로그램에 포함되어 있습니다. Smoother는 Chrome 웹 스토어 사용자 데이터 정책의 제한적 사용 요건을 준수합니다.</p>
+
+    <h2>문의</h2>
+    <p>개발자 Donghyun Son에게 개인정보 처리에 관해 문의할 수 있습니다. 문의 글은 공개되므로 영상 주소나 개인정보는 제외해 주세요. <a href="https://github.com/Donghyun-Son/Smoother/issues">Smoother 문의 게시판</a></p>
+  </main>
+</body>
+</html>
