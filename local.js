@@ -21,14 +21,14 @@
   }
 
   function updatePlaybackStatus() {
-    const {ytRifeModel, ytRifeBackend, ytRifePrecision, ytRifeState, ytRifePerformance} = document.documentElement.dataset;
-    RifeSettingsUI.showEngine(ytRifeModel, ytRifeBackend, ytRifePrecision, ytRifeState || 'waiting');
+    const {ytRifeBackend, ytRifePrecision, ytRifeState, ytRifePerformance} = document.documentElement.dataset;
+    RifeSettingsUI.showBackend(ytRifeBackend, ytRifePrecision, ytRifeState || 'waiting');
     document.querySelector('#local-performance').textContent = ytRifePerformance || '';
     if (!notice) report();
   }
   const stateObserver = new MutationObserver(updatePlaybackStatus);
   stateObserver.observe(document.documentElement, {attributes: true,
-    attributeFilter: ['data-yt-rife-detail', 'data-yt-rife-state', 'data-yt-rife-model', 'data-yt-rife-backend',
+    attributeFilter: ['data-yt-rife-detail', 'data-yt-rife-state', 'data-yt-rife-backend',
       'data-yt-rife-precision', 'data-yt-rife-performance', 'data-yt-rife-output-fallback']});
   updatePlaybackStatus();
   source.addEventListener('playing', () => {

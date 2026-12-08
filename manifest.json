@@ -4,7 +4,7 @@
   "short_name": "Smoother",
   "version": "0.5.0",
   "minimum_chrome_version": "125",
-  "description": "WebGPU로 웹 동영상과 로컬 파일을 보간합니다. RIFE 버전, 목표 FPS, 저지연 출력을 선택할 수 있습니다.",
+  "description": "WebGPU와 RIFE 4.25로 웹 동영상과 로컬 파일을 보간합니다. 목표 FPS와 출력 모드를 선택할 수 있습니다.",
   "permissions": ["storage"],
   "action": {
     "default_title": "Smoother",
@@ -18,7 +18,7 @@
     "run_at": "document_idle"
   }],
   "web_accessible_resources": [{
-    "resources": ["engine/models/rife425.bin", "engine/models/rife425.json", "engine/models/rife49.bin", "engine/models/rife49.json"],
+    "resources": ["engine/models/rife425.bin", "engine/models/rife425.json"],
     "matches": ["<all_urls>"]
   }]
 }

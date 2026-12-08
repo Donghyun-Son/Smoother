@@ -1,6 +1,6 @@
 # Smoother – 실시간 동영상 프레임 보간
 
-Smoother는 Chrome과 Edge에서 동영상을 재생할 때 중간 프레임을 만들어 움직임을 부드럽게 합니다. 웹 동영상과 로컬 파일 모두 기기의 GPU에서 RIFE 모델로 처리합니다.
+Smoother는 Chrome과 Edge에서 동영상을 재생할 때 중간 프레임을 만들어 움직임을 부드럽게 합니다. 웹 동영상과 로컬 파일 모두 기기의 GPU에서 Practical-RIFE v4.25로 처리합니다.
 
 **Chrome 웹 스토어 배포 예정**
 

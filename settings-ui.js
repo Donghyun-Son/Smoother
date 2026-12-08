@@ -6,27 +6,20 @@
   const apply = document.getElementById('apply-fps');
   const auto = document.getElementById('auto-fps');
   const error = document.getElementById('fps-error');
-  const model = document.getElementById('rife-model');
   const output = document.getElementById('output-mode');
   const align = document.getElementById('align-fps');
-  const controls = {rifeModel: model, outputMode: output, alignFps: align};
+  const controls = {outputMode: output, alignFps: align};
   const selected = {};
-  let saved, activeModel;
+  let saved;
 
-  for (const version of Object.keys(YTRifeEngine.models)) {
-    const label = 'v' + version + (version === YTRifeEngine.defaultModel ? ' (기본)' : '');
-    model.add(new Option(label, version));
-  }
+  document.getElementById('model').textContent = YTRifeEngine.modelName;
 
   function showSetting(key, value) {
     const el = controls[key];
     if (key === 'alignFps') {
       selected[key] = el.checked = value !== false;
     } else {
-      if (key === 'rifeModel') value = Object.hasOwn(YTRifeEngine.models, value) ? value : YTRifeEngine.defaultModel;
-      if (key === 'outputMode') value = value === 'lowLatency' ? value : 'compatibility';
-      selected[key] = el.value = value;
-      if (key === 'rifeModel' && !activeModel) document.getElementById('model').textContent = YTRifeEngine.models[value];
+      selected[key] = el.value = value === 'lowLatency' ? value : 'compatibility';
     }
     el.disabled = false;
   }
@@ -85,7 +78,7 @@
       if (changes[key]) showSetting(key, changes[key].newValue);
     }
   });
-  chrome.storage.local.get({targetFps: 'auto', rifeModel: YTRifeEngine.defaultModel, outputMode: 'compatibility', alignFps: true}).then(prefs => {
+  chrome.storage.local.get({targetFps: 'auto', outputMode: 'compatibility', alignFps: true}).then(prefs => {
     if (saved === undefined) show(prefs.targetFps);
     for (const key of Object.keys(controls)) {
       if (!Object.hasOwn(selected, key)) showSetting(key, prefs[key]);
@@ -95,14 +88,11 @@
     error.hidden = false;
   });
 
-  function showEngine(modelName, backendName, precision, kind) {
-    activeModel = modelName;
-    document.getElementById('model-label').textContent = modelName ? '사용 모델' : '선택 모델';
-    document.getElementById('model').textContent = modelName || YTRifeEngine.models[selected.rifeModel || YTRifeEngine.defaultModel];
+  function showBackend(backendName, precision, kind) {
     const inactive = kind === 'warming' ? '준비 중' : kind === 'waiting' ? '대기 중' : '미사용';
     document.getElementById('backend').textContent = backendName
       ? [backendName, precision].filter(Boolean).join(' · ') : inactive;
   }
-  globalThis.RifeSettingsUI = Object.freeze({showEngine});
-  showEngine(null, null, null, 'waiting');
+  globalThis.RifeSettingsUI = Object.freeze({showBackend});
+  showBackend(null, null, 'waiting');
 })();

@@ -7,7 +7,6 @@
 <body><main>
   <header><h1>Smoother</h1><label><input type="checkbox" id="enabled"> 자동 적용</label></header>
   <div class="playback-settings">
-    <label for="rife-model">RIFE 버전</label><select id="rife-model" disabled></select>
     <label for="output-mode">출력 방식</label>
     <select id="output-mode" disabled><option value="compatibility">호환 출력 (기본)</option><option value="lowLatency">저지연 출력</option></select>
   </div>
@@ -22,7 +21,7 @@
   <p id="fps-error" role="alert" hidden></p>
   <p id="detail" role="status">탭 상태를 확인하는 중…</p>
   <dl>
-    <dt id="model-label">선택 모델</dt><dd id="model"></dd>
+    <dt>보간 모델</dt><dd id="model"></dd>
     <dt>추론 백엔드</dt><dd id="backend"></dd>
   </dl>
   <dl id="stats" hidden>

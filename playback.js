@@ -4,7 +4,6 @@
   let enabled = false;
   let targetPreference = 'auto';
   let alignFps = true;
-  let modelId = YTRifeEngine.defaultModel;
   let outputMode = 'compatibility';
   let session = null;
   let warm = null;
@@ -46,8 +45,7 @@
     warm = null;
   }
   function sameSource(record, job) {
-    return record.source === job.source && record.key === job.key && record.stream === job.stream &&
-      record.model === job.model;
+    return record.source === job.source && record.key === job.key && record.stream === job.stream;
   }
   function takeWarm(job) {
     if (!warm) return null;
@@ -64,7 +62,7 @@
     if (old) {
       const ready = old.close();
       if (keepWarm && (ready || old.cadence)) {
-        const record = {ready, source: old.source, key: old.key, stream: old.stream, model: old.model, cadence: old.cadence};
+        const record = {ready, source: old.source, key: old.key, stream: old.stream, cadence: old.cadence};
         record.timer = setTimeout(() => { if (warm === record) discardWarm(); }, 5000);
         warm = record;
         ready?.catch(() => { if (warm === record) discardWarm(); });
@@ -149,7 +147,6 @@
       this.source = source;
       this.stream = source.srcObject;
       this.key = key;
-      this.model = modelId;
       this.intervals = [];
       this.sampleCount = 0;
       this.disposed = false;
@@ -313,8 +310,8 @@
       this.rgbSurface = new OffscreenCanvas(width, height);
       this.rgbContext = this.rgbSurface.getContext('2d', {alpha: false, colorSpace: 'srgb'});
       if (!this.rgbContext) throw Error('SDR 프레임의 색상을 변환할 수 없습니다.');
-      report('warming', 'GPU에 ' + YTRifeEngine.models[this.model] + ' 모델을 준비하는 중입니다.');
-      const createEngine = () => YTRifeEngine.create(width, height, this.model);
+      report('warming', 'GPU에 ' + YTRifeEngine.modelName + ' 모델을 준비하는 중입니다.');
+      const createEngine = () => YTRifeEngine.create(width, height);
       this.engineReady = this.engineReady ? this.engineReady.then(engine => {
         if (engine.reusable !== false || this.disposed) return engine;
         engine.close();
@@ -585,27 +582,21 @@
     }
   });
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'local' || !['enabled', 'targetFps', 'alignFps', 'rifeModel', 'outputMode'].some(key => changes[key])) return;
+    if (area !== 'local' || !['enabled', 'targetFps', 'alignFps', 'outputMode'].some(key => changes[key])) return;
     if (changes.enabled) enabled = changes.enabled.newValue !== false;
     if (changes.targetFps) targetPreference = validTarget(changes.targetFps.newValue);
     if (changes.alignFps) alignFps = changes.alignFps.newValue !== false;
     if (changes.outputMode) outputMode = changes.outputMode.newValue === 'lowLatency' ? 'lowLatency' : 'compatibility';
-    if (changes.rifeModel) modelId = validModel(changes.rifeModel.newValue);
-    if (changes.rifeModel || !enabled) stop();
+    if (!enabled) stop();
     else if (session) stop(true);
     lastFailure = null;
     if (!enabled) NativeRifeSites.disconnect();
     check();
   });
-  function validModel(value) {
-    return typeof value === 'string' && Object.hasOwn(YTRifeEngine.models, value) ? value : YTRifeEngine.defaultModel;
-  }
-  chrome.storage.local.get({enabled: true, targetFps: 'auto', alignFps: true,
-    rifeModel: YTRifeEngine.defaultModel, outputMode: 'compatibility'}).then(prefs => {
+  chrome.storage.local.get({enabled: true, targetFps: 'auto', alignFps: true, outputMode: 'compatibility'}).then(prefs => {
     enabled = prefs.enabled;
     targetPreference = validTarget(prefs.targetFps);
     alignFps = prefs.alignFps !== false;
-    modelId = validModel(prefs.rifeModel);
     outputMode = prefs.outputMode === 'lowLatency' ? 'lowLatency' : 'compatibility';
     check();
   });

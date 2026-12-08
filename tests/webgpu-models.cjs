@@ -5,7 +5,7 @@ const {chromium} = require(process.env.RIFE_PLAYWRIGHT || 'playwright-core');
 const {resolve} = require('node:path');
 const assert = require('node:assert/strict');
 
-async function checkModel({modelId, forceFp32}) {
+async function checkModel(forceFp32) {
   const width = 640, height = 360;
   const canvas = new OffscreenCanvas(width, height);
   const ctx = canvas.getContext('2d', {alpha: false, colorSpace: 'srgb'});
@@ -33,8 +33,8 @@ async function checkModel({modelId, forceFp32}) {
   let engine;
   try {
     if (forceFp32) globalThis.Float16Array = undefined;
-    engine = await YTRifeEngine.create(width, height, modelId);
-    const centers = [], digests = [];
+    engine = await YTRifeEngine.create(width, height);
+    const centers = [];
     for (const fraction of [.25, .5, .75]) {
       const frame = await engine.interpolate(a, b, 40000 * fraction, fraction);
       try {
@@ -46,7 +46,6 @@ async function checkModel({modelId, forceFp32}) {
           sum += (i / 4) % width;
         }
         centers.push(sum / count);
-        digests.push(Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))).join(','));
       } finally { frame.close(); }
     }
     engine.resetInputs();
@@ -54,7 +53,7 @@ async function checkModel({modelId, forceFp32}) {
     try {
       const before = await pixels(b), after = await pixels(held);
       return {modelId: engine.modelId, name: engine.modelName, precision: engine.precision,
-        centers, digests, heldPrevious: before.every((value, i) => value === after[i])};
+        centers, heldPrevious: before.every((value, i) => value === after[i])};
     } finally { held.close(); }
   } finally {
     globalThis.Float16Array = float16;
@@ -76,26 +75,17 @@ async function main() {
     assert(id, 'Project extension must be loaded in Chrome.');
     await page.goto('chrome-extension://' + id + '/local.html');
     for (const forceFp32 of [false, true]) {
-      const outputs = [];
-      for (const version of ['4.25', '4.9']) {
-        const modelId = version === '4.25' ? undefined : version;
-        const result = await page.evaluate(checkModel, {modelId, forceFp32});
-        assert.equal(result.modelId, version);
-        assert.equal(result.name, 'Practical-RIFE v' + version);
-        if (forceFp32) assert.equal(result.precision, 'FP32');
-        assert(result.heldPrevious, 'A hard cut should preserve the complete preceding frame.');
-        result.centers.forEach((x, i) => assert(Math.abs(x - (186.5 + i * 3)) <= 1,
-          'Interpolated object should advance at the requested time.'));
-        outputs.push(result.digests);
-        console.log(result.name, result.precision, result.centers);
-      }
-      assert.notDeepEqual(outputs[0], outputs[1], 'Switching weights must change the inferred pixels.');
+      const result = await page.evaluate(checkModel, forceFp32);
+      assert.equal(result.modelId, '4.25');
+      assert.equal(result.name, 'Practical-RIFE v4.25');
+      if (forceFp32) assert.equal(result.precision, 'FP32');
+      assert(result.heldPrevious, 'A hard cut should preserve the complete preceding frame.');
+      result.centers.forEach((x, i) => assert(Math.abs(x - (186.5 + i * 3)) <= 1,
+        'Interpolated object should advance at the requested time.'));
+      console.log(result.name, result.precision, result.centers);
     }
-    const rejected = await page.evaluate(async () => {
-      try { await YTRifeEngine.create(128, 128, 'unknown'); return false; }
-      catch { return true; }
-    });
-    assert(rejected, 'Unknown model IDs must be rejected.');
+    await assert.rejects(page.evaluate(() => YTRifeEngine.create(128, 128, 'unknown')),
+      /지원하지 않는 RIFE 모델/);
   } finally { await context.close(); }
 }
 

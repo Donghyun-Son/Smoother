@@ -1,9 +1,9 @@
-// Full-size SDR interpolation using the selected bundled Practical-RIFE network.
+// Full-size SDR interpolation using the bundled Practical-RIFE v4.25 network.
 // No page canvas is displayed. The output is a VideoFrame for the WebCodecs encoder.
 (() => {
   "use strict";
-  const defaultModel = "4.25";
-  const models = Object.freeze({"4.25": "Practical-RIFE v4.25", "4.9": "Practical-RIFE v4.9"});
+  const modelId = "4.25";
+  const modelName = "Practical-RIFE v" + modelId;
 
   // Flow estimation runs at a reduced resolution; both warps sample the original frames.
   // The coarsest block runs at 1/16 scale and downsamples twice.
@@ -105,8 +105,8 @@
     return response[parse]();
   }
 
-  async function create(width, height, modelId = defaultModel) {
-    if (typeof modelId !== "string" || !Object.hasOwn(models, modelId)) {
+  async function create(width, height, requestedModel = modelId) {
+    if (requestedModel !== modelId) {
       throw new Error("지원하지 않는 RIFE 모델입니다.");
     }
     if (![width, height].every((n) => Number.isInteger(n) && n > 0)) {
@@ -118,39 +118,36 @@
     if (width > adapter.limits.maxTextureDimension2D || height > adapter.limits.maxTextureDimension2D) {
       throw new Error("입력 영상이 GPU의 최대 텍스처 크기를 초과했습니다.");
     }
-    const stem = "rife" + modelId.replace(".", "");
     const [bytes, index] = await Promise.all([
-      loadAsset(stem + ".bin", "arrayBuffer"), loadAsset(stem + ".json", "json"),
+      loadAsset("rife425.bin", "arrayBuffer"), loadAsset("rife425.json", "json"),
     ]);
-    const recurrent = modelId === "4.25";
-    const finalBlock = recurrent ? "block4" : "block3";
-    if (bytes.byteLength !== (recurrent ? 22659104 : 21300048) ||
-        index[recurrent ? "encode.cnn3.weight" : "encode.1.weight"]?.shape[1] !== 4 ||
-        index[finalBlock + ".conv0.0.0.weight"]?.shape[1] !== (recurrent ? 28 : 20) ||
-        index[finalBlock + ".lastconv.0.weight"]?.shape[1] !== (recurrent ? 52 : 24)) {
-      throw new Error(models[modelId] + " 모델 파일을 확인해 주세요.");
+    if (bytes.byteLength !== 22659104 ||
+        index["encode.cnn3.weight"]?.shape[1] !== 4 ||
+        index["block4.conv0.0.0.weight"]?.shape[1] !== 28 ||
+        index["block4.lastconv.0.weight"]?.shape[1] !== 52) {
+      throw new Error(modelName + " 모델 파일을 확인해 주세요.");
     }
     const weights = new Float32Array(bytes);
     if (adapter.features.has("shader-f16") && typeof Float16Array !== "undefined") {
       try {
-        return await createOnAdapter(adapter, ["shader-f16"], width, height, weights, index, modelId);
+        return await createOnAdapter(adapter, ["shader-f16"], width, height, weights, index);
       } catch (error) {
         // A driver can advertise f16 but fail to compile one of the kernels.
         // An adapter may only grant one device, so get another for the FP32 path.
         const fallback = await requestAdapter();
         if (!fallback) throw error;
-        return createOnAdapter(fallback, [], width, height, weights, index, modelId);
+        return createOnAdapter(fallback, [], width, height, weights, index);
       }
     }
-    return createOnAdapter(adapter, [], width, height, weights, index, modelId);
+    return createOnAdapter(adapter, [], width, height, weights, index);
   }
 
-  async function createOnAdapter(adapter, requiredFeatures, width, height, weights, index, modelId) {
+  async function createOnAdapter(adapter, requiredFeatures, width, height, weights, index) {
     const device = await adapter.requestDevice({ requiredFeatures });
     try {
       device.pushErrorScope("validation");
       device.pushErrorScope("out-of-memory");
-      const engine = buildEngine(device, width, height, weights, index, modelId);
+      const engine = buildEngine(device, width, height, weights, index);
       const memoryError = await device.popErrorScope();
       const validationError = await device.popErrorScope();
       if (memoryError || validationError) throw new Error((memoryError || validationError).message);
@@ -161,13 +158,13 @@
     }
   }
 
-  function buildEngine(device, width, height, weights, index, modelId) {
+  function buildEngine(device, width, height, weights, index) {
     const [modelWidth, modelHeight] = inferenceSize(width, height);
     const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext("webgpu");
     const format = navigator.gpu.getPreferredCanvasFormat();
     context.configure({ device, format, colorSpace: "srgb", alphaMode: "opaque" });
-    const network = new globalThis.FrameBoostRife.RifeNetwork(device, weights, index, modelId === "4.25");
+    const network = new globalThis.FrameBoostRife.RifeNetwork(device, weights, index);
     network.configure(modelWidth, modelHeight);
     let lastFraction = 0.5; // configure() initializes each timestep uniform to 0.5.
     const compute = (code) => device.createComputePipeline({
@@ -276,7 +273,7 @@
       }
     }
     return {
-      modelWidth, modelHeight, modelId, modelName: models[modelId], backend: "WebGPU",
+      modelWidth, modelHeight, modelId, modelName, backend: "WebGPU",
       precision: device.features.has("shader-f16") ? "FP16 / FP32" : "FP32",
       get reusable() { return !closed && !gpuError && !pending; },
       interpolate,
@@ -296,5 +293,5 @@
     };
   }
 
-  globalThis.YTRifeEngine = Object.freeze({create, models, defaultModel, modelName: models[defaultModel]});
+  globalThis.YTRifeEngine = Object.freeze({create, modelName});
 })();

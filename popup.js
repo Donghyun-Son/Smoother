@@ -52,7 +52,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   if (rank > best) { best = rank; render(info); }
 });
 function render(state) {
-  RifeSettingsUI.showEngine(state?.modelName, state?.backendName, state?.precision, state?.kind);
+  RifeSettingsUI.showBackend(state?.backendName, state?.precision, state?.kind);
   directFile = state?.localFile === true;
   byId('open-file').textContent = directFile ? '이 파일을 보간해서 열기' : '로컬 동영상 열기';
   byId('detail').textContent = state?.detail || '영상 페이지를 새로고침해 주세요. PC의 파일은 아래 버튼으로 열 수 있습니다. 브라우저 내부 설정 페이지에서는 실행되지 않습니다.';

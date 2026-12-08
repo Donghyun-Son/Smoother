@@ -1,4 +1,4 @@
-// Practical-RIFE v4.25 and v4.9 inference in WGSL, adapted from FrameBoost.
+// Practical-RIFE v4.25 inference in WGSL, adapted from FrameBoost.
 // Input is two frames, output is bidirectional flow and a blend mask anchored at the requested time.
 // Convolutions group channels by four. With shader-f16, weights and intermediate activations
 // use half precision. Biases, accumulation across input groups, flow, masks and warping use FP32.
@@ -12,7 +12,7 @@
 
   const group4 = (channels) => Math.ceil(channels / 4);
 
-  function convShader({ inChannels, outChannels, stride, activation, residual, half, floatInput }) {
+  function convShader({ inChannels, outChannels, stride, residual, half, floatInput }) {
     const ic = group4(inChannels);
     const oc = group4(outChannels);
     const vector = half ? "vec4h" : "vec4f";
@@ -48,7 +48,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
     }
   }
   ${residual ? "acc = acc * extra[OC + o] + vec4f(src[o * plane + oy * d.inW + ox]);" : ""}
-  ${activation ? "acc = max(acc, acc * 0.2);" : ""}
+  acc = max(acc, acc * 0.2);
   dst[o * d.outW * d.outH + oy * d.outW + ox] = ${vector}(acc);
 }`;
   }
@@ -137,7 +137,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
 }`;
 
   // Network input of one block: the frames and the current estimate, resized to the block's scale.
-  const prepShader = (first, recurrent) => /* wgsl */ `
+  const prepShader = (first) => /* wgsl */ `
 struct Dim { w: i32, h: i32, outW: i32, outH: i32, scale: f32, t: f32 }
 @group(0) @binding(0) var<uniform> d: Dim;
 @group(0) @binding(1) var<storage, read> a: array<vec4f>;
@@ -145,13 +145,12 @@ struct Dim { w: i32, h: i32, outW: i32, outH: i32, scale: f32, t: f32 }
 @group(0) @binding(3) var<storage, read_write> dst: array<vec4f>;
 ${first ? "" : `
 @group(0) @binding(4) var<storage, read> flow: array<vec4f>;
-@group(0) @binding(5) var<storage, read> mask: array<f32>;`}
-${!first && recurrent ? `
+@group(0) @binding(5) var<storage, read> mask: array<f32>;
 @group(0) @binding(6) var<storage, read> features: array<vec4f>;
 fn sampleFeatures(offset: i32, corners: vec4i, w: vec2f) -> vec4f {
   let i = corners + vec4i(offset);
   return mix(mix(features[i.x], features[i.y], w.x), mix(features[i.z], features[i.w], w.x), w.y);
-}` : ""}
+}`}
 ${FRAME_SAMPLERS}
 @compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
 fn main(@builtin(global_invocation_id) g: vec3u) {
@@ -187,10 +186,10 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   dst[i + plane] = vec4f(b0.yz, a0.w, a1.x);
   dst[i + plane * 2] = vec4f(a1.yz, b0.w, b1.x);
   dst[i + plane * 3] = vec4f(b1.yz, d.t, m);
-  ${!first && recurrent ? `
+  ${first ? "" : `
   dst[i + plane * 4] = sampleFeatures(0, corners, vec2f(fx, fy));
-  dst[i + plane * 5] = sampleFeatures(d.w * d.h, corners, vec2f(fx, fy));` : ""}
-  ${first ? "" : `dst[i + plane * ${recurrent ? 6 : 4}] = f / d.scale;`}
+  dst[i + plane * 5] = sampleFeatures(d.w * d.h, corners, vec2f(fx, fy));
+  dst[i + plane * 6] = f / d.scale;`}
 }`;
 
   // Each group of four decoder channels supplies the four spatial phases of one
@@ -314,19 +313,17 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   }
 
   class RifeNetwork {
-    constructor(device, weights, index, recurrent = true) {
+    constructor(device, weights, index) {
       this.device = device;
-      // v4.25 refines eight features between its five blocks. v4.9 refines
-      // only flow and mask, with a two-layer head and four blocks.
-      this.recurrent = recurrent;
-      this.blockScales = recurrent ? [16, 8, 4, 2, 1] : [8, 4, 2, 1];
+      // Each block refines the preceding estimate at twice the resolution.
+      this.blockScales = [16, 8, 4, 2, 1];
       const half = device.features.has("shader-f16") && typeof Float16Array !== "undefined";
       const WeightArray = half ? Float16Array : Float32Array;
       this.activationBytes = WeightArray.BYTES_PER_ELEMENT;
       this.pipelines = new Map();
       this.layers = { blocks: [] };
       const buffer = (data) => this.#upload(data);
-      const conv = (name, activation, residual, stride, floatInput = false) => {
+      const conv = (name, residual, stride, floatInput = false) => {
         const entry = index[`${name}.weight`];
         const [outChannels, inChannels] = entry.shape;
         return {
@@ -334,8 +331,8 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
           outChannels,
           weight: buffer(packWeights(weights, entry, false, WeightArray)),
           extra: buffer(packExtra(weights, index, `${name}.bias`, residual ? name.replace(/\.conv$/, ".beta") : null, outChannels)),
-          pipeline: this.#pipeline(`conv${inChannels}-${outChannels}-${stride}-${activation}-${residual}-${floatInput}`, () =>
-            convShader({ inChannels, outChannels, stride, activation, residual, half, floatInput }),
+          pipeline: this.#pipeline(`conv${inChannels}-${outChannels}-${stride}-${residual}-${floatInput}`, () =>
+            convShader({ inChannels, outChannels, stride, residual, half, floatInput }),
           ),
         };
       };
@@ -350,27 +347,24 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
           pipeline: this.#pipeline(`deconv${inChannels}-${outChannels}`, () => transposeShader({ inChannels, outChannels, half })),
         };
       };
-      this.layers.head = recurrent ? [
-        conv("encode.cnn0", true, false, 2, true),
-        conv("encode.cnn1", true, false, 1),
-        conv("encode.cnn2", true, false, 1),
+      this.layers.head = [
+        conv("encode.cnn0", false, 2, true),
+        conv("encode.cnn1", false, 1),
+        conv("encode.cnn2", false, 1),
         deconv("encode.cnn3"),
-      ] : [
-        conv("encode.0", false, false, 2, true),
-        deconv("encode.1"),
       ];
       this.blockScales.forEach((_, b) => {
         const prefix = `block${b}`;
         this.layers.blocks.push({
-          conv0: conv(`${prefix}.conv0.0.0`, true, false, 2, true),
-          conv1: conv(`${prefix}.conv0.1.0`, true, false, 2),
-          residual: Array.from({ length: 8 }, (_, r) => conv(`${prefix}.convblock.${r}.conv`, true, true, 1)),
+          conv0: conv(`${prefix}.conv0.0.0`, false, 2, true),
+          conv1: conv(`${prefix}.conv0.1.0`, false, 2),
+          residual: Array.from({ length: 8 }, (_, r) => conv(`${prefix}.convblock.${r}.conv`, true, 1)),
           last: deconv(`${prefix}.lastconv.0`),
         });
       });
       this.warpPipeline = this.#pipeline("warp", () => WARP_SHADER);
-      this.prepFirst = this.#pipeline("prep-first", () => prepShader(true, this.recurrent));
-      this.prepNext = this.#pipeline("prep-next", () => prepShader(false, this.recurrent));
+      this.prepFirst = this.#pipeline("prep-first", () => prepShader(true));
+      this.prepNext = this.#pipeline("prep-next", () => prepShader(false));
       this.packPipeline = this.#pipeline("pack", () => PACK_SHADER);
       this.owned = [];
     }
@@ -387,13 +381,13 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
 
       this.flow = tensor(width, height, 4);
       this.mask = this.#tensor(width * height * 4);
-      this.features = this.recurrent ? tensor(width, height, 8) : null;
+      this.features = tensor(width, height, 8);
       this.warpedA = tensor(width, height, 8);
       this.warpedB = tensor(width, height, 8);
       const halfW = Math.ceil(width / 2);
       const halfH = Math.ceil(height / 2);
       this.encodeHalf = activation(halfW, halfH, 16);
-      this.encodeScratch = this.recurrent ? activation(halfW, halfH, 16) : null;
+      this.encodeScratch = activation(halfW, halfH, 16);
       this.encodeFeat = tensor(width, height, 4);
       this.encodeGroups = {
         dim0: uniform([width, height, halfW, halfH]),
@@ -418,7 +412,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
         const c = layer.conv1.outChannels;
         const res0 = activation(w4, h4, c);
         const res1 = activation(w4, h4, c);
-        const carryFeatures = this.recurrent && b < this.blockScales.length - 1;
+        const carryFeatures = b < this.blockScales.length - 1;
         const rawChannels = carryFeatures ? 52 : 20;
         const raw = tensor(w2, h2, rawChannels);
         const shuffled = tensor(w, h, carryFeatures ? 16 : 8);
@@ -430,7 +424,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
         conv(layer.conv1, half, res0, uniform([w2, h2, w4, h4]), w4, h4);
         const resDim = uniform([w4, h4, w4, h4]);
         layer.residual.forEach((r, i) => conv(r, i % 2 ? res1 : res0, i % 2 ? res0 : res1, resDim, w4, h4));
-        // Each v4.9 block and the last v4.25 block contribute only flow and mask.
+        // The final block contributes only flow and mask.
         const last = layer.last;
         steps.push(this.#step(last.pipeline, group(last, res0, raw, uniform([w4, h4, w2, h2])),
           w2, h2, w2 * h2 * c * rawChannels * 4, group4(rawChannels)));
@@ -478,12 +472,12 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
           return this.#step(layer.pipeline, this.#convGroup(layer, src, dim, dst), outW, outH, cost, group4(layer.outChannels));
         };
         const {dim0, dimHalf, dim1} = this.encodeGroups;
-        bound = [step(head[0], rgb, dim0, this.encodeHalf, halfW, halfH, 9)];
-        if (this.recurrent) {
-          bound.push(step(head[1], this.encodeHalf, dimHalf, this.encodeScratch, halfW, halfH, 9),
-                     step(head[2], this.encodeScratch, dimHalf, this.encodeHalf, halfW, halfH, 9));
-        }
-        bound.push(step(head.at(-1), this.encodeHalf, dim1, this.encodeFeat, w, h, 4));
+        bound = [
+          step(head[0], rgb, dim0, this.encodeHalf, halfW, halfH, 9),
+          step(head[1], this.encodeHalf, dimHalf, this.encodeScratch, halfW, halfH, 9),
+          step(head[2], this.encodeScratch, dimHalf, this.encodeHalf, halfW, halfH, 9),
+          step(head[3], this.encodeHalf, dim1, this.encodeFeat, w, h, 4),
+        ];
         groups.set(rgb, bound);
       }
       const pack = this.#group(this.packPipeline, [this.packDim, rgb, this.encodeFeat, frame]);
@@ -503,10 +497,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
         let prep = byB.get(b);
         if (!prep) {
           const inputs = [block.prepDim, a, b, block.input];
-          if (!block.first) {
-            inputs.push(this.flow, this.mask);
-            if (this.recurrent) inputs.push(this.features);
-          }
+          if (!block.first) inputs.push(this.flow, this.mask, this.features);
           prep = this.#group(pipeline, inputs);
           byB.set(b, prep);
         }

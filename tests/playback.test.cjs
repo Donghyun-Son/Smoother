@@ -62,10 +62,10 @@ async function player(targetFps, preferences = {}) {
         }
       };
     }},
-    YTRifeEngine: {defaultModel: '4.25', models: {'4.25': 'Practical-RIFE v4.25', '4.9': 'Practical-RIFE v4.9'},
-      async create(width, height, model) {
+    YTRifeEngine: {modelName: 'Practical-RIFE v4.25', async create(...args) {
+      assert.deepEqual(args, [source.videoWidth, source.videoHeight]);
       const engine = {
-        backend: 'WebGPU', modelName: this.models[model], reusable: true, resets: 0,
+        backend: 'WebGPU', modelName: this.modelName, reusable: true, resets: 0,
         async interpolate(a, b, time, fraction) {
           assert(!this.closed && !this.busy && !a.closed && !b.closed && fraction > 0 && fraction < 1);
           this.busy = true;
@@ -167,8 +167,8 @@ test('long stable spans refine fractional FPS without repeatedly restarting the 
   assert.equal(strict.outputs.length, 1);
 });
 
-test('a model switch releases the previous GPU engine and resets timing statistics', async () => {
-  const p = await player(48);
+test('legacy model preferences are ignored at startup and during playback', async () => {
+  const p = await player(48, {rifeModel: '4.9'});
   const feed = async start => {
     for (let i = start; i < start + 18; i++) {
       p.frame(Math.round(i * 1e6 / 24));
@@ -179,14 +179,14 @@ test('a model switch releases the previous GPU engine and resets timing statisti
   const first = p.status();
   assert.equal(first.modelName, 'Practical-RIFE v4.25');
   assert(first.interpolationCount > 0 && first.interpolationTotalMs > 0);
-  p.change('rifeModel', '4.9');
-  await settle();
-  assert(p.engines[0].closed);
+  p.change('rifeModel', undefined);
   await feed(18);
   const next = p.status();
-  assert.equal(next.backendName, 'WebGPU');
-  assert.equal(next.modelName, 'Practical-RIFE v4.9');
-  assert.equal(next.interpolationCount, first.interpolationCount);
+  assert.equal(next.modelName, first.modelName);
+  assert(next.interpolationCount > first.interpolationCount);
+  assert.equal(p.engines.length, 1);
+  assert(!p.engines[0].closed);
+  assert.equal(p.outputs.length, 1);
 });
 
 test('gaps, encoder pressure, pending frames and a live target change', async () => {
