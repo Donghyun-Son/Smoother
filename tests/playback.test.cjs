@@ -1,0 +1,401 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
+const {test} = require('node:test');
+const {runInNewContext} = require('node:vm');
+
+const playback = readFileSync(join(__dirname, '..', 'playback.js'), 'utf8');
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+// Drive the actual content script through frame callbacks and storage changes.
+// The GPU and encoder doubles record which media timestamps reach each stage.
+async function player(targetFps, preferences = {}) {
+  const writes = [], inferences = [], frames = [], engines = [], outputs = [];
+  const timers = new Map();
+  let callback, storageListener, messageListener, frameNumber = 0;
+  let pressure = false, gpuWait;
+  const source = Object.assign(new EventTarget(), {
+    videoWidth: 64, videoHeight: 64, playbackRate: 1, readyState: 4,
+    getRootNode: () => ({}),
+    requestVideoFrameCallback(fn) { callback = fn; return frameNumber; },
+    cancelVideoFrameCallback() { callback = null; }
+  });
+  class Frame {
+    constructor(_, {timestamp}) { this.timestamp = timestamp; this.colorSpace = {}; frames.push(this); }
+    close() { assert(!this.closed, 'frame closed twice'); this.closed = true; }
+  }
+  const context = {
+    location: new URL('https://example.test/player'), URLSearchParams, performance, AbortController,
+    document: {documentElement: {dataset: {}}, addEventListener() {}}, window: {addEventListener() {}},
+    setTimeout(fn, ms) { const id = {}; timers.set(id, {fn, ms}); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    VideoFrame: Frame, VideoEncoder: class {}, MediaSource: class {},
+    OffscreenCanvas: class { getContext() { return {drawImage() {}}; } }, navigator: {gpu: {}},
+    chrome: {
+      runtime: {id: 'extension', onMessage: {addListener(fn) { messageListener = fn; }}},
+      storage: {local: {async get(defaults) { return {...defaults, enabled: true, targetFps, ...preferences}; }},
+        onChanged: {addListener(fn) { storageListener = fn; }}}
+    },
+    NativeRifeSites: {findVideo: () => source, isAdVideo: () => false, disconnect() {}},
+    NativeRifePresentation: {create: () => ({
+      video: {
+        readyState: 2, probe: null,
+        requestVideoFrameCallback(fn) { this.probe = fn; return 1; },
+        cancelVideoFrameCallback() { this.probe = null; }
+      },
+      show() {}, hide() {}, position() {}, close() {}
+    })},
+    YTRifeNativeOutput: {supportsDirect: () => true, create: async options => {
+      outputs.push(options);
+      return {
+        canWrite: () => !pressure,
+        setInputFps(fps) { options.measuredFps = fps; },
+        stats: () => ({outputMode: options.outputMode, presented: writes.length, lagMs: 20}),
+        close() {},
+        write(frame, time, duration) {
+          assert(!frame.closed);
+          if (pressure) return false;
+          writes.push({time, duration});
+          return true;
+        }
+      };
+    }},
+    YTRifeEngine: {defaultModel: '4.25', models: {'4.25': 'Practical-RIFE v4.25', '4.9': 'Practical-RIFE v4.9'},
+      async create(width, height, model) {
+      const engine = {
+        backend: 'WebGPU', modelName: this.models[model], reusable: true, resets: 0,
+        async interpolate(a, b, time, fraction) {
+          assert(!this.closed && !this.busy && !a.closed && !b.closed && fraction > 0 && fraction < 1);
+          this.busy = true;
+          inferences.push(fraction);
+          if (gpuWait) await gpuWait;
+          assert(!a.closed && !b.closed && !this.closed);
+          this.busy = false;
+          return new Frame(null, {timestamp: time});
+        },
+        resetInputs() { assert(!this.busy); this.resets++; },
+        close() { assert(!this.busy && !this.closed); this.closed = true; }
+      };
+      engines.push(engine);
+      return engine;
+    }}
+  };
+  runInNewContext(playback, context);
+  await settle();
+  return {
+    writes, inferences, frames, engines, outputs, source,
+    frame(us, count = 1) {
+      source.currentTime = us / 1e6;
+      frameNumber += count;
+      callback?.(0, {mediaTime: us / 1e6, presentedFrames: frameNumber});
+    },
+    event(name) { source.dispatchEvent(new Event(name)); },
+    poll() {
+      const entry = [...timers].find(([, timer]) => timer.ms === 300 || timer.ms === 850);
+      if (entry) { timers.delete(entry[0]); entry[1].fn(); }
+    },
+    expireWarm() { for (const [id, timer] of timers) if (timer.ms === 5000) { timers.delete(id); timer.fn(); } },
+    change(key, value) { storageListener({[key]: {newValue: value}}, 'local'); },
+    status() { let result; messageListener({type: 'rife-status'}, {}, state => { result = state; }); return result; },
+    setPressure(value) { pressure = value; },
+    holdInference() {
+      let release;
+      gpuWait = new Promise(resolve => { release = resolve; });
+      return () => { gpuWait = null; release(); };
+    }
+  };
+}
+
+test('fixed and automatic targets follow the media clock over many source intervals', async () => {
+  for (const [fps, target] of [[24, 60], [24000 / 1001, 59.94], [30, 'auto'], [30, 75.5], [24, 240]]) {
+    const p = await player(target);
+    for (let i = 0; i <= 248; i++) { p.frame(Math.round(i * 1e6 / fps)); await settle(); }
+    const period = 1e6 / (target === 'auto' ? 2 * fps : target);
+    assert(p.inferences.length > 0);
+    for (const [i, {time, duration}] of p.writes.entries()) {
+      assert(Math.abs(time - p.writes[0].time - i * period) <= 1.5);
+      assert(Math.abs(duration - period) <= 1.5);
+    }
+    assert.equal(p.writes.length, Math.round(240 * (1e6 / period) / fps) + 1);
+    if (fps === 24 && target === 60) {
+      assert.deepEqual(p.inferences.slice(0, 4).map(f => Math.round(f * 10) / 10), [.4, .8, .2, .6]);
+    }
+    p.change('enabled', false);
+    assert(p.frames.every(frame => frame.closed));
+  }
+});
+
+test('same or lower target keeps the source, including millisecond-quantized video', async () => {
+  for (const target of [30, 60]) {
+    const p = await player(target);
+    for (let i = 0; i < 12; i++) { p.frame(1000 * Math.round(i * 1000 / 60)); await settle(); }
+    assert.equal(p.status().kind, 'original');
+    assert.equal(p.engines.length, 0);
+  }
+});
+
+test('long stable spans refine fractional FPS without repeatedly restarting the output', async () => {
+  const aligned = await player(60);
+  for (let i = 0; i < 420; i++) {
+    aligned.frame(1000 * Math.round(i * 1000 / (30000 / 1001)));
+    await settle();
+  }
+  assert(Math.abs(aligned.status().inputFps - 30000 / 1001) < .008);
+  assert(Math.abs(aligned.status().targetFps - 60000 / 1001) < .016);
+  assert.equal(aligned.outputs.length, 1);
+  assert.equal(aligned.inferences.length, 411);
+
+  const strict = await player(60, {alignFps: false});
+  let time = 0;
+  const feed = async fps => {
+    for (let i = 0; i < 380; i++) {
+      time += 1000 / fps;
+      strict.frame(1000 * Math.round(time));
+      await settle();
+    }
+  };
+  await feed(60);
+  assert.equal(strict.engines.length, 0);
+  await feed(60000 / 1001);
+  assert(strict.inferences.length > 0);
+  assert.equal(strict.status().targetFps, 60);
+  assert.equal(strict.outputs.length, 1);
+  await feed(60);
+  assert.equal(strict.status().kind, 'original');
+  assert.equal(strict.outputs.length, 1);
+});
+
+test('a model switch releases the previous GPU engine and resets timing statistics', async () => {
+  const p = await player(48);
+  const feed = async start => {
+    for (let i = start; i < start + 18; i++) {
+      p.frame(Math.round(i * 1e6 / 24));
+      await settle();
+    }
+  };
+  await feed(0);
+  const first = p.status();
+  assert.equal(first.modelName, 'Practical-RIFE v4.25');
+  assert(first.interpolationCount > 0 && first.interpolationTotalMs > 0);
+  p.change('rifeModel', '4.9');
+  await settle();
+  assert(p.engines[0].closed);
+  await feed(18);
+  const next = p.status();
+  assert.equal(next.backendName, 'WebGPU');
+  assert.equal(next.modelName, 'Practical-RIFE v4.9');
+  assert.equal(next.interpolationCount, first.interpolationCount);
+});
+
+test('gaps, encoder pressure, pending frames and a live target change', async () => {
+  const p = await player(60);
+  const feed = i => p.frame(Math.round(i * 1e6 / 24));
+  for (let i = 0; i < 10; i++) { feed(i); await settle(); }
+  const count = p.inferences.length;
+  feed(15); await settle();
+  assert.equal(p.inferences.length, count);
+  p.setPressure(true); feed(16); await settle(); p.setPressure(false);
+  assert.equal(p.inferences.length, count);
+
+  const release = p.holdInference();
+  for (let i = 17; i <= 50; i++) feed(i);
+  assert.equal(p.inferences.length, count + 1);
+  assert.equal(p.frames.filter(frame => !frame.closed).length, 3); // Active pair and newest pending input.
+  const emitted = p.writes.length;
+  p.change('targetFps', 120); release(); await settle();
+  assert.equal(p.writes.length, emitted);
+  assert(!p.engines[0].closed && p.frames.every(frame => frame.closed));
+
+  for (let i = 51; i <= 80; i++) { feed(i); await settle(); }
+  assert(Math.abs(p.status().targetFps - 120) < .01);
+  assert(p.writes.length > emitted);
+  assert.equal(p.engines.length, 1);
+});
+
+test('near-integer alignment snaps fractional rates; strict mode retains its output clock', async () => {
+  const feed = async (p, fps) => {
+    for (let n = 0; n < 721; n++) { p.frame(Math.round(n * 1e6 / fps)); await settle(); }
+  };
+  const ntsc = 30000 / 1001;
+  const aligned = await player(60);
+  await feed(aligned, ntsc);
+  assert(Math.abs(aligned.status().targetFps - 2 * ntsc) < .001);
+  assert(aligned.inferences.every(t => Math.abs(t - 0.5) < .0001));
+  const strict = await player(60, {alignFps: false});
+  await feed(strict, ntsc);
+  assert.equal(strict.status().targetFps, 60);
+  assert(strict.inferences.length > aligned.inferences.length * 1.9);
+
+  const nearSource = await player(60);
+  await feed(nearSource, 2 * ntsc);
+  assert.equal(nearSource.status().kind, 'original');
+  assert.equal(nearSource.engines.length, 0);
+});
+
+test('sustained VFR transitions enter and leave original bypass and retarget auto output', async () => {
+  for (const target of [60, 'auto', 120]) {
+    const p = await player(target);
+    let time = 0;
+    const feed = async fps => {
+      for (let i = 0; i < 40; i++) { time += 1e6 / fps; p.frame(Math.round(time)); await settle(); }
+    };
+    await feed(60);
+    if (target === 60) assert.equal(p.status().kind, 'original');
+    const firstCount = p.inferences.length;
+    await feed(24);
+    assert(Math.abs(p.status().inputFps - 24) < .001);
+    assert(Math.abs(p.status().targetFps - (target === 'auto' ? 48 : target)) < .001);
+    assert(p.inferences.length > firstCount);
+    const slowCount = p.inferences.length;
+    await feed(60);
+    if (target === 60) {
+      assert.equal(p.status().kind, 'original');
+      const stopped = p.inferences.length;
+      await feed(60);
+      assert.equal(p.inferences.length, stopped);
+    } else {
+      assert(Math.abs(p.status().targetFps - 120) < .001);
+      assert(p.inferences.length > slowCount);
+      assert.equal(p.engines.length, 1);
+    }
+    p.change('enabled', false);
+    await settle();
+    assert(p.frames.every(f => f.closed));
+  }
+});
+
+test('skipped compositor callbacks do not masquerade as a slower source', async () => {
+  const p = await player(120);
+  let time = 0;
+  for (let i = 0; i < 20; i++) { time += 1e6 / 60; p.frame(Math.round(time)); await settle(); }
+  const n = p.inferences.length;
+  for (let i = 0; i < 16; i++) { time += 2e6 / 60; p.frame(Math.round(time), 2); await settle(); }
+  assert(Math.abs(p.status().inputFps - 60) < .001);
+  assert.equal(p.inferences.length, n);
+  assert.equal(p.outputs.length, 1);
+});
+
+test('interleaved VFR leaves original bypass and uses an evenly spaced fixed timeline', async () => {
+  const p = await player(60, {outputMode: 'lowLatency'});
+  let us = 0;
+  const feed = async fps => {
+    us += 1e6 / fps; p.frame(Math.round(us)); await settle();
+  };
+  for (let i = 0; i < 25; i++) await feed(60);
+  assert.equal(p.status().kind, 'original');
+  for (let i = 0; i < 54; i++) await feed(i % 2 ? 60 : 24);
+  const start = p.writes.length, generated = p.inferences.length;
+  for (let i = 0; i < 120; i++) await feed(i % 2 ? 60 : 24);
+  assert.equal(p.outputs.length, 1);
+  assert.equal(p.engines.length, 1);
+  assert(Math.abs(p.outputs[0].measuredFps - 2 / (1 / 24 + 1 / 60)) < .001);
+  const writes = p.writes.slice(start);
+  assert.equal(writes.length, 210);
+  assert(p.inferences.length > generated);
+  for (let i = 1; i < writes.length; i++) {
+    assert(Math.abs(writes[i].time - writes[i - 1].time - 1e6 / 60) <= 1);
+  }
+});
+
+test('loss of a parked device and a replaced media stream both invalidate warm reuse', async () => {
+  const p = await player(60);
+  const feed = async (from, count) => {
+    for (let n = from; n < from + count; n++) { p.frame(Math.round(n * 1e6 / 30)); await settle(); }
+  };
+  await feed(0, 20);
+  p.source.paused = true; p.event('pause');
+  p.engines[0].reusable = false;
+  p.source.paused = false; p.event('playing'); await settle();
+  await feed(20, 3);
+  assert(p.engines[0].closed && p.engines.length === 2);
+  p.source.paused = true; p.event('pause');
+  p.source.srcObject = {};
+  p.source.paused = false; p.event('playing');
+  await feed(0, 15);
+  assert(p.engines[1].closed && p.engines.length === 3);
+  p.source.paused = true; p.event('pause');
+  p.change('enabled', false); await settle();
+  assert(p.engines[2].closed);
+});
+
+test('the VFR gap envelope follows recurring slow frames even when the mean rate is unchanged', async () => {
+  const p = await player(60);
+  let time = 0;
+  const feed = async (delta, count = 1) => { time += delta; p.frame(time, count); await settle(); };
+  for (let i = 0; i < 80; i++) await feed(i % 2 ? 30000 : 60000);
+  for (let i = 0; i < 32; i++) await feed(i % 2 ? 10000 : 80000);
+  const start = p.writes.length;
+  for (let i = 0; i < 120; i++) await feed(i % 2 ? 10000 : 80000);
+  assert.equal(p.writes.length - start, 324);
+  assert.equal(p.outputs.length, 1);
+  const n = p.inferences.length;
+  await feed(300000);
+  await feed(80000, 2);
+  assert.equal(p.inferences.length, n);
+});
+
+test('warm pause, seek and output switch reuse weights; idle expiry releases them', async () => {
+  const p = await player(60);
+  const feed = async (from, count) => {
+    for (let n = from; n < from + count; n++) { p.frame(Math.round(n * 1e6 / 30)); await settle(); }
+  };
+  await feed(0, 25);
+  p.source.paused = true; p.event('pause');
+  await settle();
+  assert(!p.engines[0].closed);
+  assert(p.frames.every(f => f.closed));
+  p.source.paused = false; p.event('playing');
+  await settle();
+  await feed(900, 2);
+  assert.equal(p.status().interpolationCount, 1);
+  p.source.seeking = true; p.event('seeking');
+  p.source.seeking = false; p.event('seeked');
+  await settle();
+  await feed(0, 2);
+  assert.equal(p.status().interpolationCount, 1);
+  p.change('outputMode', 'lowLatency');
+  await settle();
+  assert.equal(p.status().outputMode, 'lowLatency');
+  assert.equal(p.status().lagMs, 20);
+  assert.equal(p.engines.length, 1);
+  p.source.paused = true; p.event('pause'); p.expireWarm();
+  await settle();
+  assert(p.engines[0].closed);
+  p.source.paused = false; p.event('playing');
+  await feed(60, 20);
+  assert.equal(p.engines.length, 2);
+});
+
+test('polling a stalled source leaves its engine parked until media resumes', async () => {
+  const p = await player(60);
+  for (let i = 0; i < 20; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  p.source.readyState = 2;
+  p.event('waiting'); p.poll(); p.poll();
+  await settle();
+  assert.equal(p.status().kind, 'waiting');
+  assert.equal(p.outputs.length, 1);
+  p.source.readyState = 4;
+  p.event('playing'); await settle();
+  assert.equal(p.outputs.length, 2);
+  assert.equal(p.engines.length, 1);
+});
+
+test('the first presented frames reveal output before the monitor timer and disarm the probe', async () => {
+  const p = await player(60);
+  for (let i = 0; i < 15; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  assert.equal(p.status().kind, 'warming');
+  const video = p.outputs[0].video;
+  const probe = video.probe;
+  video.probe = null;
+  probe();
+  assert.equal(p.status().kind, 'running');
+  assert.equal(video.probe, null);
+  p.source.paused = true; p.event('pause');
+  p.source.paused = false; p.event('playing'); await settle();
+  const resumed = p.outputs[1].video;
+  assert.equal(typeof resumed.probe, 'function');
+  p.change('enabled', false);
+  assert.equal(resumed.probe, null);
+});

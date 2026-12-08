@@ -1,0 +1,37 @@
+Practical-RIFE v4.25 (full), released 2024-09-19 by hzwer
+https://github.com/hzwer/Practical-RIFE/blob/bbfd2ea90910789a860ea3e2b32a240cd577b75e/README.md#trained-model
+Official release ZIP: https://drive.google.com/file/d/1ZKjcbmt1hypiFprJPIKW0Tt0lr_2i7bg/view
+The upstream Trained Model section licenses its linked downloads under MIT.
+License: engine/models/LICENSE, https://github.com/hzwer/Practical-RIFE/blob/bbfd2ea90910789a860ea3e2b32a240cd577b75e/LICENSE
+
+The archive contains the trained checkpoint train_log/flownet.pkl, the IFNet
+definition in train_log/IFNet_HDv3.py and the inference scales in
+train_log/RIFE_HDv3.py. The WebGPU implementation uses 158 inference tensors,
+including all five refinement blocks and the shared feature encoder.
+
+To regenerate the bundled tensors with Python and PyTorch:
+    python tools/pack_rife425.py <path-to-official-release.zip>
+The converter retains each tensor's original float32 values and shape,
+strips the module. prefix and omits the training-only teacher and caltime
+parameters. Offsets in the JSON index are counted in little-endian float32
+elements from the start of the binary.
+
+SHA-256
+  Official ZIP         e63d481b7ae5d4a4e6ad7ac5b410ff78f3bf7be3b51b2e38ca8152747abde5b4
+  train_log/flownet.pkl 6615790efd627772917205db291f51cd392528a157ecbb2ecaeec3bff8eb6de2
+  models/rife425.bin    538acfbf75de1708c0e368eb88384eba0e3df29815eac86709b6eab45da2f0a9
+  models/rife425.json   e43aabadcd2c9023823525bdcce2aa2fefbd1a93a883e3be2fba7120e24137f3
+
+Practical-RIFE v4.9, bundled weights and index from FrameBoost:
+https://github.com/whaleinblack/frameboost/tree/0ae1a56232de98bdba1134e45b7a20af1f89df01
+Upstream model: https://github.com/hzwer/Practical-RIFE
+License: engine/models/LICENSE-rife49 (MIT). The v4.9 network uses a two-layer
+encoder and four refinement blocks. Its packed index uses the same float32 units.
+
+SHA-256
+  models/rife49.bin     36cbf1316e4e6a2033253fb6a168bef6809a972df09674e283c8ecf74502b741
+  models/rife49.json    b0f8339fea83ef57edb56703192719da037b8a340b63d96b626d13030e5f7492
+
+engine/rife.js is adapted from the FrameBoost WebGPU implementation, with
+local architecture and mixed-precision changes. MIT, engine/LICENSE-FrameBoost.txt.
+https://github.com/whaleinblack/frameboost/tree/0ae1a56232de98bdba1134e45b7a20af1f89df01

@@ -1,0 +1,296 @@
+// Keep the page's video as its audio/interaction master. The sibling only
+// presents the native decoder's output. It never takes a place in page layout.
+(() => {
+  'use strict';
+
+  const marker = 'data-yt-rife-decoding';
+  function set(style, name, value) {
+    if (style.getPropertyValue(name) !== value || style.getPropertyPriority(name) !== 'important') {
+      style.setProperty(name, value, 'important');
+    }
+  }
+
+  function borderBox(css, axis, fallback) {
+    let size = parseFloat(css[axis]);
+    if (!Number.isFinite(size)) return fallback;
+    if (css.boxSizing === 'content-box') {
+      for (const side of axis === 'width' ? ['Left', 'Right'] : ['Top', 'Bottom']) {
+        size += parseFloat(css['padding' + side]) || 0;
+        size += parseFloat(css['border' + side + 'Width']) || 0;
+      }
+    }
+    return size;
+  }
+
+  function create(source) {
+    const doc = source.ownerDocument;
+    const win = doc.defaultView;
+    const host = doc.createElement('span');
+    host.id = 'yt-rife-output';
+    host.setAttribute('data-native-rife-output', '');
+    host.setAttribute('aria-hidden', 'true');
+    host.style.cssText = 'all:initial!important;display:block!important;position:absolute!important;box-sizing:border-box!important;pointer-events:none!important;overflow:hidden!important;opacity:0!important;margin:0!important;min-width:0!important;min-height:0!important;max-width:none!important;max-height:none!important;';
+    const shadow = host.attachShadow({mode: 'open'});
+    const video = doc.createElement('video');
+    video.setAttribute('data-native-rife-output', '');
+    video.style.cssText = 'all:initial;display:block;width:100%;height:100%;margin:0;pointer-events:none;';
+    video.muted = video.defaultMuted = true;
+    video.playsInline = true;
+    video.disablePictureInPicture = true;
+    video.disableRemotePlayback = true;
+    video.tabIndex = -1;
+    shadow.append(video);
+
+    let requested = false, visible = false, closed = false, layoutOK = false;
+    let savedOpacity, savedPriority, pictureOpacity = '1';
+    const originalMarker = source.getAttribute(marker);
+    let interactionUntil = 0, overControls = false, interactionTimer, raf;
+    let attemptedFullscreenLayer = false;
+    const events = new AbortController();
+    const on = (element, type, handler, capture = false) =>
+      element?.addEventListener(type, handler, {signal: events.signal, capture, passive: true});
+    const ro = new ResizeObserver(schedule);
+    let observedParent = null;
+    ro.observe(source);
+
+    // A showing native cue is part of the original <video>'s rendering. Mirror
+    // the current text onto the new native element, or leave the original visible
+    // for an unsupported track. Page-drawn caption elements stay in place.
+    const cueEvents = new Map();
+    let outputTrack, previousCues = [], captionsReadable = true;
+    function updateCaptions() {
+      const active = [];
+      captionsReadable = true;
+      try {
+        for (const track of source.textTracks) {
+          if (track.mode !== 'showing') continue;
+          if (!track.activeCues) { captionsReadable = false; continue; }
+          for (const cue of track.activeCues) {
+            if (typeof cue.text !== 'string') captionsReadable = false;
+            else active.push(cue);
+          }
+        }
+        if (active.length !== previousCues.length || active.some((cue, i) => previousCues[i] !== cue)) {
+          if (!outputTrack) outputTrack = video.addTextTrack('captions', 'Original captions');
+          outputTrack.mode = 'showing';
+          for (const cue of Array.from(outputTrack.cues ?? [])) outputTrack.removeCue(cue);
+          for (const sourceCue of active) {
+            const cue = new VTTCue(0, 1e9, sourceCue.text);
+            for (const key of ['vertical', 'snapToLines', 'line', 'lineAlign', 'position',
+              'positionAlign', 'size', 'align']) {
+              if (sourceCue[key] !== undefined) cue[key] = sourceCue[key];
+            }
+            outputTrack.addCue(cue);
+          }
+          previousCues = active;
+        }
+      } catch { captionsReadable = false; }
+      refresh();
+    }
+    function watchTracks() {
+      const tracks = new Set(Array.from(source.textTracks));
+      for (const [track, fn] of cueEvents) {
+        if (!tracks.has(track)) {
+          track.removeEventListener('cuechange', fn);
+          cueEvents.delete(track);
+        }
+      }
+      for (const track of tracks) {
+        if (!cueEvents.has(track)) {
+          track.addEventListener('cuechange', updateCaptions);
+          cueEvents.set(track, updateCaptions);
+        }
+      }
+      updateCaptions();
+    }
+
+    function isNativeFullscreen() {
+      const root = source.getRootNode();
+      return doc.fullscreenElement === source || root.fullscreenElement === source;
+    }
+
+    function placeFullscreenLayer(fullscreen) {
+      if (fullscreen && !attemptedFullscreenLayer) {
+        attemptedFullscreenLayer = true;
+        if (typeof host.showPopover !== 'function') return;
+        // A sibling normally sits below a fullscreen <video> in the top layer.
+        // A manual popover can draw above it without replacing its fullscreen
+        // session. The presentation accepts no pointer events or focus.
+        try {
+          host.popover = 'manual';
+          host.showPopover();
+        } catch { /* If the browser refuses, the original stays visible. */ }
+      } else if (!fullscreen && attemptedFullscreenLayer) {
+        attemptedFullscreenLayer = false;
+        if (host.hasAttribute('popover')) {
+          try { host.hidePopover(); } catch { /* Detached by site or browser. */ }
+          host.removeAttribute('popover');
+        }
+      }
+    }
+
+    function canCover() {
+      const root = source.getRootNode();
+      const nativeFullscreen = isNativeFullscreen();
+      const pip = doc.pictureInPictureElement === source || root.pictureInPictureElement === source;
+      const layerReady = !nativeFullscreen || (host.popover === 'manual' && host.matches(':popover-open'));
+      const nativeControls = source.controls || nativeFullscreen;
+      return requested && !closed && layoutOK && captionsReadable && layerReady && !pip &&
+        (!nativeControls || (!overControls && performance.now() >= interactionUntil));
+    }
+
+    function refresh() {
+      const cover = canCover();
+      if (cover === visible) return;
+      visible = cover;
+      if (cover) {
+        savedOpacity = source.style.getPropertyValue('opacity');
+        savedPriority = source.style.getPropertyPriority('opacity');
+        pictureOpacity = win.getComputedStyle(source).opacity;
+        source.setAttribute(marker, '');
+        set(source.style, 'opacity', '0');
+        set(host.style, 'opacity', pictureOpacity);
+      } else {
+        set(host.style, 'opacity', '0');
+        if (source.style.getPropertyValue('opacity') === '0' && source.style.getPropertyPriority('opacity') === 'important') {
+          if (savedOpacity) source.style.setProperty('opacity', savedOpacity, savedPriority);
+          else source.style.removeProperty('opacity');
+        }
+        if (originalMarker === null) source.removeAttribute(marker);
+        else source.setAttribute(marker, originalMarker);
+      }
+    }
+
+    function schedule() {
+      if (!closed && !raf) raf = win.requestAnimationFrame(() => { raf = 0; position(); });
+    }
+
+    function position() {
+      if (closed) return;
+      if (!source.isConnected || !source.parentNode) {
+        layoutOK = false;
+        refresh();
+        return;
+      }
+      if (host.parentNode !== source.parentNode) {
+        source.after(host);
+        if (observedParent) ro.unobserve(observedParent);
+        observedParent = source.parentElement || source.getRootNode().host;
+        if (observedParent) ro.observe(observedParent);
+      }
+      if (host.slot !== source.slot) host.slot = source.slot;
+      const nativeFullscreen = isNativeFullscreen();
+      placeFullscreenLayer(nativeFullscreen);
+      const css = win.getComputedStyle(source);
+      const rect = source.getBoundingClientRect();
+      layoutOK = rect.width > 1 && rect.height > 1 && css.visibility === 'visible' && css.display !== 'none';
+      if (!layoutOK) { refresh(); return; }
+      if (visible && (source.style.getPropertyValue('opacity') !== '0' ||
+          source.style.getPropertyPriority('opacity') !== 'important')) {
+        // The site changed its own opacity while the overlay was showing.
+        // Save that new value so turning the extension off restores it.
+        savedOpacity = source.style.getPropertyValue('opacity');
+        savedPriority = source.style.getPropertyPriority('opacity');
+        pictureOpacity = css.opacity;
+        set(source.style, 'opacity', '0');
+        set(host.style, 'opacity', pictureOpacity);
+      }
+      const style = host.style;
+      set(style, 'position', nativeFullscreen || css.position === 'fixed' ? 'fixed' : 'absolute');
+      set(style, 'width', borderBox(css, 'width', source.offsetWidth) + 'px');
+      set(style, 'height', borderBox(css, 'height', source.offsetHeight) + 'px');
+      for (const name of ['z-index', 'transform', 'transform-origin', 'translate', 'rotate', 'scale',
+        'clip-path', 'filter', 'border-radius', 'background-color', 'padding',
+        'border-top', 'border-right', 'border-bottom', 'border-left']) {
+        set(style, name, css.getPropertyValue(name));
+      }
+      set(video.style, 'object-fit', css.objectFit);
+      set(video.style, 'object-position', css.objectPosition);
+      // Siblings usually share an offset parent, even inside a scrolling or
+      // transformed player. Offsets use its pre-transform, padding-box units.
+      let left = source.offsetLeft, top = source.offsetTop;
+      set(style, 'left', left + 'px');
+      set(style, 'top', top + 'px');
+      const actual = host.getBoundingClientRect();
+      const dx = rect.left - actual.left, dy = rect.top - actual.top;
+      if (Math.abs(dx) > 0.75 || Math.abs(dy) > 0.75) {
+        // Sticky/fixed positions, writing modes and transformed containing
+        // blocks can use different origins. Measure both local axes, then map
+        // the viewport error back into CSS coordinates without moving the video.
+        set(style, 'left', (left + 32) + 'px');
+        const x = host.getBoundingClientRect();
+        set(style, 'left', left + 'px');
+        set(style, 'top', (top + 32) + 'px');
+        const y = host.getBoundingClientRect();
+        const ax = (x.left - actual.left) / 32, ay = (x.top - actual.top) / 32;
+        const bx = (y.left - actual.left) / 32, by = (y.top - actual.top) / 32;
+        const det = ax * by - bx * ay;
+        if (Math.abs(det) > 0.001) {
+          left += (by * dx - bx * dy) / det;
+          top += (ax * dy - ay * dx) / det;
+        }
+        set(style, 'left', left + 'px');
+        set(style, 'top', top + 'px');
+      }
+      refresh();
+    }
+
+    function interaction(e) {
+      if (!source.controls && !isNativeFullscreen()) return;
+      if (e.type === 'pointerleave' || e.type === 'blur') {
+        overControls = false;
+        interactionUntil = 0;
+      } else {
+        if (e.type.startsWith('pointer')) {
+          const rect = source.getBoundingClientRect();
+          // Keep the original visible as long as the pointer is over the
+          // browser's native controls, including when the pointer stops moving.
+          overControls = e.pointerType !== 'touch' && e.clientY >= rect.bottom - Math.min(65, rect.height / 3);
+        }
+        interactionUntil = performance.now() + 3200;
+      }
+      clearTimeout(interactionTimer);
+      if (interactionUntil) interactionTimer = setTimeout(refresh, 3250);
+      refresh();
+    }
+
+    function close() {
+      if (closed) return;
+      closed = true;
+      requested = false;
+      refresh();
+      ro.disconnect();
+      events.abort();
+      for (const [track, fn] of cueEvents) track.removeEventListener('cuechange', fn);
+      cueEvents.clear();
+      clearTimeout(interactionTimer);
+      if (raf) win.cancelAnimationFrame(raf);
+      placeFullscreenLayer(false);
+      host.remove();
+    }
+
+    on(source.textTracks, 'addtrack', watchTracks);
+    on(source.textTracks, 'removetrack', watchTracks);
+    on(source.textTracks, 'change', updateCaptions);
+    for (const type of ['pointerenter', 'pointermove', 'pointerdown', 'pointerup', 'pointerleave',
+      'focus', 'blur', 'keydown', 'contextmenu']) on(source, type, interaction, true);
+    for (const type of ['enterpictureinpicture', 'leavepictureinpicture', 'resize']) on(source, type, schedule);
+    on(doc, 'fullscreenchange', schedule, true);
+    on(host, 'toggle', schedule);
+    on(doc, 'scroll', schedule, true);
+    const tree = source.getRootNode();
+    if (tree !== doc) on(tree, 'scroll', schedule, true);
+    on(win, 'resize', schedule);
+    on(win.visualViewport, 'resize', schedule);
+    position();
+    watchTracks();
+    return {
+      host, video, position, close,
+      show() { requested = true; refresh(); },
+      hide() { requested = false; refresh(); },
+      get visible() { return visible; }
+    };
+  }
+
+  globalThis.NativeRifePresentation = Object.freeze({ create });
+})();

@@ -1,0 +1,21 @@
+:root { color-scheme: light dark; font: 13px/1.55 system-ui, sans-serif; }
+body { min-width: 310px; margin: 0; }
+main { padding: 16px; }
+header { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+h1 { margin: 0; font-size: 18px; }
+button, label, input[type="checkbox"] { cursor: pointer; }
+button, input { font: inherit; }
+button:disabled { cursor: default; }
+#fps-setting { display: flex; align-items: center; gap: 6px; margin-top: 14px; }
+.playback-settings { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 12px; margin-top: 14px; }
+.playback-settings select { font: inherit; }
+.align-setting { display: inline-block; margin-top: 6px; }
+#fps-setting label { margin-right: auto; }
+#target-fps { width: 6.5em; }
+input { vertical-align: middle; accent-color: #2a905a; }
+p { margin: 12px 0; overflow-wrap: anywhere; }
+dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; font-variant-numeric: tabular-nums; }
+dl[hidden] { display: none; }
+dd { text-align: right; margin: 0; overflow-wrap: anywhere; }
+.hint { font-size: 12px; margin-bottom: 0; opacity: .76; }
+#open-file { margin-top: 14px; padding: 5px 10px; font: inherit; cursor: pointer; }

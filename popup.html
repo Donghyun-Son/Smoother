@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>Smoother</title>
+<link rel="stylesheet" href="popup.css">
+<script defer src="engine/adapter.js"></script>
+<script defer src="settings-ui.js"></script>
+<script defer src="popup.js"></script></head>
+<body><main>
+  <header><h1>Smoother</h1><label><input type="checkbox" id="enabled"> 자동 적용</label></header>
+  <div class="playback-settings">
+    <label for="rife-model">RIFE 버전</label><select id="rife-model" disabled></select>
+    <label for="output-mode">출력 방식</label>
+    <select id="output-mode" disabled><option value="compatibility">호환 출력 (기본)</option><option value="lowLatency">저지연 출력</option></select>
+  </div>
+  <form id="fps-setting">
+    <label for="target-fps">목표 FPS</label>
+    <input type="number" id="target-fps" min="1" max="240" step="any" placeholder="자동 (2×)" list="fps-presets" disabled>
+    <datalist id="fps-presets"><option value="48"><option value="60"><option value="90"><option value="120"><option value="144"><option value="240"></datalist>
+    <button id="apply-fps" type="submit" disabled>적용</button>
+    <button id="auto-fps" type="button" disabled>자동 (2×)</button>
+  </form>
+  <label class="align-setting"><input id="align-fps" type="checkbox" disabled> 고정 목표를 가까운 원본 FPS 배수에 맞춤</label>
+  <p id="fps-error" role="alert" hidden></p>
+  <p id="detail" role="status">탭 상태를 확인하는 중…</p>
+  <dl>
+    <dt id="model-label">선택 모델</dt><dd id="model"></dd>
+    <dt>추론 백엔드</dt><dd id="backend"></dd>
+  </dl>
+  <dl id="stats" hidden>
+    <dt>입력 → 목표</dt><dd id="rate"></dd>
+    <dt>기본 플레이어 출력</dt><dd id="actual"></dd>
+    <dt>평균 보간 시간</dt><dd id="interpolation"></dd>
+    <dt>보간 프레임</dt><dd id="generated"></dd>
+    <dt>실제 출력 방식</dt><dd id="codec"></dd>
+    <dt>영상 지연 추정</dt><dd id="delay"></dd>
+  </dl>
+  <p class="hint">RTX Video HDR과 VSR 상태는 NVIDIA 앱의 시스템 → 비디오에서 확인하세요.</p>
+  <button type="button" id="open-file">로컬 동영상 열기</button>
+</main></body></html>
