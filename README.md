@@ -22,4 +22,4 @@ Smoother는 Chrome과 Edge에서 동영상을 재생할 때 중간 프레임을 
 
 WebGPU를 지원하는 환경에서 SDR 영상을 보간합니다. HDR 영상과 DRM으로 보호된 영상은 원본으로 재생합니다.
 
-[RIFE 모델과 WebGPU 구현의 출처 및 라이선스](engine/SOURCES.txt)
+[MIT 라이선스](LICENSE) · [RIFE 모델과 WebGPU 구현의 출처 및 라이선스](engine/SOURCES.txt)
