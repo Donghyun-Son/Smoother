@@ -1,0 +1,65 @@
+// Smoother's scripts run in web pages only while Auto-apply is on, with access to sites that
+// the user granted. Chrome asks for that access when the popup requests it, and showing its
+// dialog may close the popup: this script then finishes turning Auto-apply on.
+'use strict';
+
+const sites = {origins: ['https://*/*', 'http://*/*']};
+const scripts = ['messages.js', 'engine/rife.js', 'engine/adapter.js', 'direct-output.js', 'native-output.js',
+  'media-sites.js', 'presentation.js', 'playback.js'];
+const id = 'smoother';
+
+// Pages that are already open get the scripts now, in the frames that do not have them.
+async function addToOpenTabs() {
+  for (const tab of await chrome.tabs.query({url: sites.origins, discarded: false})) {
+    try {
+      const frames = await chrome.scripting.executeScript({target: {tabId: tab.id, allFrames: true},
+        func: () => globalThis.SmootherLoaded === true});
+      const missing = frames.filter(frame => frame.result !== true).map(frame => frame.frameId);
+      if (missing.length) {
+        await chrome.scripting.executeScript({target: {tabId: tab.id, frameIds: missing}, files: scripts});
+      }
+    } catch { /* A page that extensions may not touch, or a frame that has gone. */ }
+  }
+}
+
+async function apply() {
+  const [{interpolationEnabled}, granted, registered] = await Promise.all([
+    chrome.storage.local.get({interpolationEnabled: false}),
+    chrome.permissions.contains(sites),
+    chrome.scripting.getRegisteredContentScripts({ids: [id]})
+  ]);
+  const wanted = interpolationEnabled === true && granted;
+  // Auto-apply cannot stay on without access, as after the user withdrew it.
+  if (interpolationEnabled === true && !granted) await chrome.storage.local.set({interpolationEnabled: false});
+  if (wanted && !registered.length) {
+    await chrome.scripting.registerContentScripts([{id, matches: sites.origins, js: scripts, allFrames: true,
+      matchOriginAsFallback: true, runAt: 'document_idle'}]);
+    await addToOpenTabs();
+  } else if (!wanted && registered.length) {
+    await chrome.scripting.unregisterContentScripts({ids: [id]});
+  }
+}
+
+// One change at a time: events can follow each other faster than a change completes.
+let pending = Promise.resolve();
+function sync() {
+  pending = pending.then(apply).catch(error => console.warn('Smoother could not update its page scripts.', error));
+  return pending;
+}
+
+// An update can drop the registration, and a restart can find access withdrawn.
+chrome.runtime.onInstalled.addListener(sync);
+chrome.runtime.onStartup.addListener(sync);
+chrome.permissions.onRemoved.addListener(sync);
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.interpolationEnabled) sync();
+});
+chrome.permissions.onAdded.addListener(async () => {
+  // The popup notes when it asks. Access that was granted some other way turns nothing on.
+  const {enableRequested} = await chrome.storage.session.get('enableRequested');
+  if (Date.now() - enableRequested < 120000 && await chrome.permissions.contains(sites)) {
+    await chrome.storage.session.remove('enableRequested');
+    await chrome.storage.local.set({interpolationEnabled: true});
+  }
+  return sync();
+});

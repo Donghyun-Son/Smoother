@@ -12,7 +12,7 @@ Smoother makes motion in web video smoother in Chrome and Edge by generating in-
 1. Clone this repository, or download it as a ZIP and extract it.
 2. Open `chrome://extensions` in Chrome and turn on **Developer mode**. In Edge, open `edge://extensions`.
 3. Click **Load unpacked** and select the folder that contains `manifest.json`.
-4. Reload the video tabs that are already open.
+4. After you reload the extension, reload the video tabs that were open.
 
 When a push to `main` raises the version in `manifest.json`, GitHub Actions runs the tests, builds the ZIP for the Web Store and attaches it to the [release](https://github.com/Donghyun-Son/Smoother/releases) of that version. `tools/package.sh` builds the same ZIP locally.
 
@@ -38,7 +38,7 @@ The text of the interface is in `_locales`, in English and Korean. When you add 
 
 ## Usage
 
-- Interpolation is off at first. Read the note on data handling in the popup and turn on **Auto-apply**. From then on, playing a video on a web page or in an embedded player starts interpolation automatically. Turning the same setting off stops both the search for videos and interpolation.
+- Interpolation is off at first. Read the note on data handling in the popup and turn on **Auto-apply**. Chrome then asks for access to all sites, which Smoother needs to find videos. While Auto-apply is off, Smoother runs nothing in web pages. From then on, playing a video on a web page or in an embedded player starts interpolation automatically. Turning the same setting off stops both the search for videos and interpolation.
 - The default target is twice the original FPS. Where the display's refresh rate is no higher than the original FPS, the display cannot show more frames, and the original plays. At a playback speed other than 1×, the original FPS multiplied by the speed is what counts. A value that you set under **Target FPS** in the popup is followed whatever the refresh rate.
 - Turning off **Use on this site** in the popup stops Smoother from looking for videos on that site.
 

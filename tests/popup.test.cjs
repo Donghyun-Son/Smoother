@@ -11,8 +11,8 @@ const code = readFileSync(join(__dirname, '..', 'popup.js'), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // The popup with stored settings, in front of a tab whose page reports the given state.
-async function popup(stored, state, locale = 'en') {
-  const elements = new Map(), changed = [];
+async function popup(stored, state, locale = 'en', grant = true) {
+  const elements = new Map(), changed = [], session = {}, requests = [];
   let onMessage;
   const element = id => {
     if (!elements.has(id)) elements.set(id, Object.assign(new EventTarget(), {textContent: '', hidden: false, checked: false, disabled: false}));
@@ -22,7 +22,17 @@ async function popup(stored, state, locale = 'en') {
     document: {getElementById: element}, SmootherText: text(locale), RifeSettingsUI: {showBackend() {}},
     crypto: {randomUUID: () => 'request'}, setInterval: () => 1, clearInterval() {},
     chrome: {
+      permissions: {
+        async request(permissions) {
+          requests.push({origins: Array.from(permissions.origins), noted: 'enableRequested' in session});
+          return grant;
+        }
+      },
       storage: {
+        session: {
+          async set(values) { Object.assign(session, values); },
+          async remove(key) { delete session[key]; }
+        },
         local: {
           async get(defaults) { return {...defaults, ...stored}; },
           async set(values) {
@@ -46,7 +56,7 @@ async function popup(stored, state, locale = 'en') {
   runInNewContext(code, context);
   await settle();
   return {
-    element,
+    element, requests, session, stored,
     // The list as the popup saved it.
     sites: () => Array.from(stored.disabledSites ?? []),
     async toggle(id, checked) {
@@ -94,4 +104,23 @@ test('the popup shows playback figures in the language of the browser', async ()
   assert.equal(ko.element('site-label').textContent, '이 사이트(example.test)에서 사용');
   assert.deepEqual(shown(ko), {rate: '29.97 → 59.94 fps', actual: '59.9 fps', interpolation: '측정 중',
     generated: (1234).toLocaleString() + '장', codec: '저지연 · 동영상 트랙', delay: '95 ms'});
+});
+
+test('turning Auto-apply on asks for access to all sites first', async () => {
+  const p = await popup({interpolationEnabled: false}, null);
+  await p.toggle('enabled', true);
+  // The note for the background script is there when Chrome asks, and gone after the answer.
+  assert.deepEqual(p.requests, [{origins: ['https://*/*', 'http://*/*'], noted: true}]);
+  assert.equal(p.stored.interpolationEnabled, true);
+  assert(!('enableRequested' in p.session));
+  await p.toggle('enabled', false);
+  assert.equal(p.stored.interpolationEnabled, false);
+  assert.equal(p.requests.length, 1);
+
+  const refused = await popup({interpolationEnabled: false}, null, 'en', false);
+  await refused.toggle('enabled', true);
+  assert.equal(refused.stored.interpolationEnabled, false);
+  assert.equal(refused.element('enabled').checked, false);
+  assert.match(refused.element('detail').textContent, /needs access to sites/);
+  assert(!('enableRequested' in refused.session));
 });

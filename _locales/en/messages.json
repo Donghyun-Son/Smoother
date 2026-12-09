@@ -16,7 +16,7 @@
     "description": "Label of the switch that turns interpolation on for all sites."
   },
   "dataUse": {
-    "message": "When Auto-apply is on, Smoother finds the playing video from page and video addresses and from how you operate the player. Frames are interpolated on your device's GPU, and captions are shown over the video. Only the playback settings and the list of sites you turned off are stored, and none of this is sent anywhere."
+    "message": "Turning Auto-apply on asks for access to all sites. Smoother then finds the playing video from page and video addresses and from how you operate the player. Frames are interpolated on your device's GPU, and captions are shown over the video. Only the playback settings and the list of sites you turned off are stored, and none of this is sent anywhere."
   },
   "privacyPolicy": {
     "message": "Privacy policy"
@@ -124,6 +124,9 @@
   },
   "saveEnabledFailed": {
     "message": "Could not save the Auto-apply setting. Try again."
+  },
+  "siteAccessNeeded": {
+    "message": "Smoother needs access to sites to find and interpolate videos. Turn Auto-apply on again and allow it."
   },
   "saveSiteFailed": {
     "message": "Could not save the site setting. Try again."

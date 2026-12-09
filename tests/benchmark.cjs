@@ -42,8 +42,18 @@ function prepare(source, parent, name) {
   }});
   const manifestPath = join(dir, 'manifest.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  const scripts = manifest.content_scripts.find(entry => entry.js?.includes('playback.js')).js;
-  scripts.splice(scripts.indexOf('playback.js'), 0, 'benchmark-probe.js');
+  const scripts = manifest.content_scripts?.find(entry => entry.js?.includes('playback.js')).js;
+  if (scripts) {
+    scripts.splice(scripts.indexOf('playback.js'), 0, 'benchmark-probe.js');
+  } else {
+    // The background script adds the scripts to pages once the user grants access to sites.
+    // No test can answer Chrome's question, so this copy has the access from the start.
+    manifest.host_permissions = manifest.optional_host_permissions;
+    delete manifest.optional_host_permissions;
+    const background = join(dir, 'background.js'), code = fs.readFileSync(background, 'utf8');
+    if (!code.includes("'playback.js'")) throw Error('Expected the background script to name playback.js.');
+    fs.writeFileSync(background, code.replace("'playback.js'", "'benchmark-probe.js', 'playback.js'"));
+  }
   fs.copyFileSync(join(__dirname, 'benchmark-probe.js'), join(dir, 'benchmark-probe.js'));
   fs.writeFileSync(join(dir, 'probe-controller.html'), '<!doctype html><title>RIFE benchmark</title>');
   fs.writeFileSync(manifestPath, JSON.stringify(manifest));
@@ -74,6 +84,8 @@ async function trial(label, dir, mode) {
     if (!id) throw Error('Test extension did not load.');
     await ctl.goto('chrome-extension://' + id + '/probe-controller.html');
     await ctl.evaluate(outputMode => chrome.storage.local.set({interpolationEnabled: true, targetFps: 60, alignFps: true, outputMode}), mode);
+    // Before a page loads, the background script has to register the scripts for it.
+    await ctl.waitForFunction(async () => !chrome.scripting || (await chrome.scripting.getRegisteredContentScripts()).length > 0);
     await page.goto('http://127.0.0.1:' + server.address().port);
     await page.bringToFront();
     const tabId = await ctl.evaluate(async () => (await chrome.tabs.query({active: true, currentWindow: true}))[0].id);

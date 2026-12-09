@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 files=(
-  manifest.json LICENSE messages.js _locales/en/messages.json _locales/ko/messages.json
+  manifest.json LICENSE background.js messages.js _locales/en/messages.json _locales/ko/messages.json
   engine/rife.js engine/adapter.js engine/SOURCES.txt engine/LICENSE-FrameBoost.txt
   engine/models/rife425.bin engine/models/rife425.json engine/models/LICENSE
   direct-output.js native-output.js media-sites.js presentation.js playback.js
@@ -18,7 +18,9 @@ files=(
 node -e '
   const manifest = require("./manifest.json"), packaged = new Set(process.argv.slice(1));
   const referenced = [
-    ...manifest.content_scripts.flatMap(script => [...(script.js || []), ...(script.css || [])]),
+    manifest.background?.service_worker,
+    // The scripts that the background script adds to pages.
+    ...[...require("fs").readFileSync("background.js", "utf8").matchAll(/\x27([\w\/.-]+\.js)\x27/g)].map(match => match[1]),
     ...Object.values(manifest.icons || {}),
     manifest.action?.default_popup,
     manifest.default_locale && `_locales/${manifest.default_locale}/messages.json`,

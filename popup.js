@@ -58,10 +58,23 @@ chrome.storage.local.get({interpolationEnabled: false, disabledSites: []}).then(
   if (!receivedChange) showEnabled(interpolationEnabled === true);
   toggle.disabled = false;
 }).catch(() => { byId('detail').textContent = t('loadEnabledFailed'); });
+const allSites = {origins: ['https://*/*', 'http://*/*']};
 toggle.addEventListener('change', async () => {
   const enabled = toggle.checked;
   toggle.disabled = true;
   try {
+    if (enabled) {
+      // Chrome asks the user, and its dialog may close this popup before the answer. The note
+      // lets the background script turn Auto-apply on in that case.
+      chrome.storage.session.set({enableRequested: Date.now()});
+      const granted = await chrome.permissions.request(allSites);
+      await chrome.storage.session.remove('enableRequested');
+      if (!granted) {
+        showEnabled(false);
+        byId('detail').textContent = t('siteAccessNeeded');
+        return;
+      }
+    }
     await chrome.storage.local.set({interpolationEnabled: enabled});
   } catch {
     showEnabled(!enabled);

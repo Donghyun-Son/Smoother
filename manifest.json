@@ -6,7 +6,11 @@
   "default_locale": "en",
   "minimum_chrome_version": "125",
   "description": "__MSG_extDescription__",
-  "permissions": ["storage"],
+  "permissions": ["storage", "scripting"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",
@@ -17,13 +21,6 @@
     "default_title": "Smoother",
     "default_popup": "popup.html"
   },
-  "content_scripts": [{
-    "matches": ["https://*/*", "http://*/*"],
-    "all_frames": true,
-    "match_origin_as_fallback": true,
-    "js": ["messages.js", "engine/rife.js", "engine/adapter.js", "direct-output.js", "native-output.js", "media-sites.js", "presentation.js", "playback.js"],
-    "run_at": "document_idle"
-  }],
   "web_accessible_resources": [{
     "resources": ["engine/models/rife425.bin", "engine/models/rife425.json"],
     "matches": ["https://*/*", "http://*/*"]

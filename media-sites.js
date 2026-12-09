@@ -1,6 +1,8 @@
 // One discovery instance per document, including cross-origin player frames with site access.
 (() => {
   'use strict';
+  // Scripts that arrive twice in a frame must not replace the observers in use.
+  if (globalThis.NativeRifeSites) return;
 
   const ownOutput = '#yt-rife-output, [data-native-rife-output]';
   const nativeShadowHosts = new Set('article aside blockquote body div footer h1 h2 h3 h4 h5 h6 header main nav p section span'.split(' '));

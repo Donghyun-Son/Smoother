@@ -1,5 +1,9 @@
 (() => {
   'use strict';
+  // The background script adds these scripts to pages that are already open, and tells from
+  // this mark which frames have them. A frame must not get a second player.
+  if (globalThis.SmootherLoaded) return;
+  globalThis.SmootherLoaded = true;
   const t = SmootherText;
 
   let enabled = false;
