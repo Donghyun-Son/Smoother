@@ -135,12 +135,16 @@ fn warped(i: i32) -> Warped {
   // After the first block both frames are warped along the current flow, but only at the
   // full-resolution pixels this block samples. That equals resizing fully warped frames,
   // without writing and reading back two full-resolution frames per block.
-  const prepShader = (first) => /* wgsl */ `
+  // Keep warp arithmetic in FP32. Store its result at the precision conv0 consumes
+  // so that each convolution tap can load the rounded value directly.
+  const prepShader = (first, half) => /* wgsl */ `
+${half ? "enable f16;" : ""}
+alias InputGroup = ${half ? "vec4h" : "vec4f"};
 struct Dim { w: i32, h: i32, outW: i32, outH: i32, scale: f32, t: f32 }
 @group(0) @binding(0) var<uniform> d: Dim;
 @group(0) @binding(1) var<storage, read> a: array<vec4f>;
 @group(0) @binding(2) var<storage, read> b: array<vec4f>;
-@group(0) @binding(3) var<storage, read_write> dst: array<vec4f>;
+@group(0) @binding(3) var<storage, read_write> dst: array<InputGroup>;
 ${first ? "" : `
 @group(0) @binding(4) var<storage, read> flow: array<vec4f>;
 @group(0) @binding(5) var<storage, read> mask: array<f32>;
@@ -196,14 +200,14 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   }
   let i = oy * d.outW + ox;
   let plane = d.outW * d.outH;
-  dst[i] = vec4f(a0.xyz, b0.x);
-  dst[i + plane] = vec4f(b0.yz, a0.w, a1.x);
-  dst[i + plane * 2] = vec4f(a1.yz, b0.w, b1.x);
-  dst[i + plane * 3] = vec4f(b1.yz, d.t, m);
+  dst[i] = InputGroup(vec4f(a0.xyz, b0.x));
+  dst[i + plane] = InputGroup(vec4f(b0.yz, a0.w, a1.x));
+  dst[i + plane * 2] = InputGroup(vec4f(a1.yz, b0.w, b1.x));
+  dst[i + plane * 3] = InputGroup(vec4f(b1.yz, d.t, m));
   ${first ? "" : `
-  dst[i + plane * 4] = sampleFeatures(0, corners, vec2f(fx, fy));
-  dst[i + plane * 5] = sampleFeatures(d.w * d.h, corners, vec2f(fx, fy));
-  dst[i + plane * 6] = f / d.scale;`}
+  dst[i + plane * 4] = InputGroup(sampleFeatures(0, corners, vec2f(fx, fy)));
+  dst[i + plane * 5] = InputGroup(sampleFeatures(d.w * d.h, corners, vec2f(fx, fy)));
+  dst[i + plane * 6] = InputGroup(f / d.scale);`}
 }`;
 
   // Each group of four decoder channels supplies the four spatial phases of one
@@ -337,12 +341,12 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       this.pipelines = new Map();
       this.layers = { blocks: [] };
       const buffer = (data) => this.#upload(data);
-      const conv = (name, residual, stride, floatInput = false) => {
+      const conv = (name, residual, stride, input) => {
         const entry = index[`${name}.weight`];
         const [outChannels, inChannels] = entry.shape;
-        // Only the FP32 block inputs are large enough for repeated reads to dominate. The rgb input
-        // has a single input group, and there the split kernel did not round like the original.
-        const groups = floatInput && group4(inChannels) > 1 && group4(outChannels) % 4 === 0 ? 4 : 1;
+        const floatInput = input === "rgb";
+        // Group the block outputs for input reuse. The RGB head keeps its original summation order.
+        const groups = input === "block" && group4(outChannels) % 4 === 0 ? 4 : 1;
         return {
           inChannels,
           outChannels,
@@ -366,7 +370,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
         };
       };
       this.layers.head = [
-        conv("encode.cnn0", false, 2, true),
+        conv("encode.cnn0", false, 2, "rgb"),
         conv("encode.cnn1", false, 1),
         conv("encode.cnn2", false, 1),
         deconv("encode.cnn3"),
@@ -374,14 +378,14 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       this.blockScales.forEach((_, b) => {
         const prefix = `block${b}`;
         this.layers.blocks.push({
-          conv0: conv(`${prefix}.conv0.0.0`, false, 2, true),
+          conv0: conv(`${prefix}.conv0.0.0`, false, 2, "block"),
           conv1: conv(`${prefix}.conv0.1.0`, false, 2),
           residual: Array.from({ length: 8 }, (_, r) => conv(`${prefix}.convblock.${r}.conv`, true, 1)),
           last: deconv(`${prefix}.lastconv.0`),
         });
       });
-      this.prepFirst = this.#pipeline("prep-first", () => prepShader(true));
-      this.prepNext = this.#pipeline("prep-next", () => prepShader(false));
+      this.prepFirst = this.#pipeline("prep-first", () => prepShader(true, half));
+      this.prepNext = this.#pipeline("prep-next", () => prepShader(false, half));
       this.packPipeline = this.#pipeline("pack", () => PACK_SHADER);
       this.owned = [];
     }
@@ -392,8 +396,9 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       this.width = width;
       this.height = height;
       this.scale = scale;
-      const tensor = (w, h, channels) => this.#tensor(w * h * group4(channels) * 16);
-      const activation = (w, h, channels) => this.#tensor(w * h * group4(channels) * 4 * this.activationBytes);
+      const bytes = (w, h, channels, elementBytes = 4) => w * h * group4(channels) * 4 * elementBytes;
+      const tensor = (w, h, channels) => this.#tensor(bytes(w, h, channels));
+      const activation = (w, h, channels) => this.#tensor(bytes(w, h, channels, this.activationBytes));
       const uniform = (values) => this.#uniform(values);
 
       this.flow = tensor(width, height, 4);
@@ -411,7 +416,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       };
       this.packDim = uniform([width, height]);
 
-      this.blocks = this.layers.blocks.map((layer, b) => {
+      const layouts = this.layers.blocks.map((layer, b) => {
         const blockScale = this.blockScales[b] / scale;
         const w = Math.floor(width / blockScale);
         const h = Math.floor(height / blockScale);
@@ -419,32 +424,50 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
         const h2 = Math.ceil(h / 2);
         const w4 = Math.ceil(w2 / 2);
         const h4 = Math.ceil(h2 / 2);
-        const inChannels = layer.conv0.inChannels;
-        const input = tensor(w, h, inChannels);
-        const half = activation(w2, h2, layer.conv0.outChannels);
-        const c = layer.conv1.outChannels;
-        const res0 = activation(w4, h4, c);
-        const res1 = activation(w4, h4, c);
         const carryFeatures = b < this.blockScales.length - 1;
         const rawChannels = carryFeatures ? 52 : 20;
-        const raw = tensor(w2, h2, rawChannels);
-        const shuffled = tensor(w, h, carryFeatures ? 16 : 8);
+        const residualBytes = bytes(w4, h4, layer.conv1.outChannels, this.activationBytes);
+        const aBytes = Math.max(
+          residualBytes,
+          bytes(w, h, layer.conv0.inChannels, this.activationBytes),
+          bytes(w, h, carryFeatures ? 16 : 8),
+        );
+        const bBytes = Math.max(
+          residualBytes,
+          bytes(w2, h2, layer.conv0.outChannels, this.activationBytes),
+          bytes(w2, h2, rawChannels),
+        );
+        return {w, h, w2, h2, w4, h4, blockScale, carryFeatures, rawChannels, aBytes, bBytes};
+      });
+
+      // The convolutions alternate buffers. The decoder consumes the last residual in A,
+      // writes its channels into B, then shuffles into A for the merge.
+      // Only flow, mask and features survive into the next block.
+      const scratchA = this.#tensor(Math.max(...layouts.map(layout => layout.aBytes)));
+      const scratchB = this.#tensor(Math.max(...layouts.map(layout => layout.bBytes)));
+      this.blocks = layouts.map((layout, b) => {
+        const {w, h, w2, h2, w4, h4, blockScale, carryFeatures, rawChannels} = layout;
+        const layer = this.layers.blocks[b];
         const group = (l, src, dst, dim) => this.#convGroup(l, src, dim, dst);
         const steps = [];
         const conv = (l, src, dst, dim, outW, outH) =>
           steps.push(this.#step(l.pipeline, group(l, src, dst, dim), outW, outH, l.dispatchGroups));
-        conv(layer.conv0, input, half, uniform([w, h, w2, h2]), w2, h2);
-        conv(layer.conv1, half, res0, uniform([w2, h2, w4, h4]), w4, h4);
+        conv(layer.conv0, scratchA, scratchB, uniform([w, h, w2, h2]), w2, h2);
+        conv(layer.conv1, scratchB, scratchA, uniform([w2, h2, w4, h4]), w4, h4);
         const resDim = uniform([w4, h4, w4, h4]);
-        layer.residual.forEach((r, i) => conv(r, i % 2 ? res1 : res0, i % 2 ? res0 : res1, resDim, w4, h4));
+        layer.residual.forEach((r, i) => {
+          const src = i % 2 ? scratchB : scratchA;
+          const dst = i % 2 ? scratchA : scratchB;
+          conv(r, src, dst, resDim, w4, h4);
+        });
         // The final block contributes only flow and mask.
         const last = layer.last;
-        steps.push(this.#step(last.pipeline, group(last, res0, raw, uniform([w4, h4, w2, h2])),
+        steps.push(this.#step(last.pipeline, group(last, scratchA, scratchB, uniform([w4, h4, w2, h2])),
           w2, h2, group4(rawChannels)));
         const shuffle = this.#pipeline("shuffle-" + carryFeatures, () => shuffleShader(carryFeatures));
-        steps.push(this.#step(shuffle, this.#group(shuffle, [uniform([w2, h2, w, h]), raw, shuffled]), w, h));
+        steps.push(this.#step(shuffle, this.#group(shuffle, [uniform([w2, h2, w, h]), scratchB, scratchA]), w, h));
         const merge = this.#pipeline("merge-" + carryFeatures, () => mergeShader(carryFeatures));
-        const mergeInputs = [this.#mixedUniform([width, height, w, h], [blockScale, b === 0 ? 0 : 1]), shuffled, this.flow, this.mask];
+        const mergeInputs = [this.#mixedUniform([width, height, w, h], [blockScale, b === 0 ? 0 : 1]), scratchA, this.flow, this.mask];
         if (carryFeatures) mergeInputs.push(this.features);
         steps.push(
           this.#step(
@@ -455,7 +478,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
           ),
         );
         const prepDim = this.#mixedUniform([width, height, w, h], [blockScale, 0.5]);
-        return { steps, input, prepDim, w, h, first: b === 0, prepGroups: new Map() };
+        return { steps, input: scratchA, prepDim, w, h, first: b === 0, prepGroups: new Map() };
       });
     }
 

@@ -26,7 +26,7 @@ async function checkModel(forceFp32) {
     await frame.copyTo(rgb, {format: 'RGBA', colorSpace: 'srgb'});
     return rgb;
   }
-  const a = source(144, 0), b = source(156, 40000);
+  const a = source(144, 0), b = source(156, 40000), c = source(168, 80000);
   ctx.fillStyle = '#fafff2';
   ctx.fillRect(0, 0, width, height);
   const cut = new VideoFrame(canvas, {timestamp: 80000, alpha: 'discard'});
@@ -49,16 +49,26 @@ async function checkModel(forceFp32) {
         centers.push(sum / count);
       } finally { frame.close(); }
     }
+    // The next pair reuses b's encoded features after all the block scratch buffers have been overwritten.
+    async function nextMidpoint() {
+      const frame = await engine.interpolate(b, c, 60000, .5);
+      try { return await pixels(frame); }
+      finally { frame.close(); }
+    }
+    const reused = await nextMidpoint();
+    engine.resetInputs();
+    const fresh = await nextMidpoint();
+    const reusedMatchesFresh = reused.every((value, i) => value === fresh[i]);
     engine.resetInputs();
     const held = await engine.interpolate(b, cut, 60000, .5);
     try {
       const before = await pixels(b), after = await pixels(held);
       return {modelId: engine.modelId, name: engine.modelName, precision: engine.precision,
-        centers, heldPrevious: before.every((value, i) => value === after[i])};
+        centers, reusedMatchesFresh, heldPrevious: before.every((value, i) => value === after[i])};
     } finally { held.close(); }
   } finally {
     globalThis.Float16Array = float16;
-    engine?.close(); a.close(); b.close(); cut.close();
+    engine?.close(); a.close(); b.close(); c.close(); cut.close();
   }
 }
 
@@ -84,6 +94,7 @@ async function main() {
       assert.equal(result.modelId, '4.25');
       assert.equal(result.name, 'Practical-RIFE v4.25');
       if (forceFp32) assert.equal(result.precision, 'FP32');
+      assert(result.reusedMatchesFresh, 'Reusing an encoded frame should give the same pixels as encoding the pair again.');
       assert(result.heldPrevious, 'A hard cut should preserve the complete preceding frame.');
       result.centers.forEach((x, i) => assert(Math.abs(x - (186.5 + i * 3)) <= 1,
         'Interpolated object should advance at the requested time.'));
