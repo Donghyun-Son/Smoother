@@ -32,7 +32,7 @@ h1 { min-width: 0; overflow-wrap: break-word; text-wrap: balance; font-size: 34p
 #sites-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
 .site-row {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 16px; align-items: center;
-  min-height: 70px; padding: 12px 2px; border-bottom: 1px solid var(--line);
+  min-height: 70px; padding: 12px 0; border-bottom: 1px solid var(--line);
 }
 .initial {
   width: 36px; height: 36px; display: grid; place-items: center; border-radius: 9px;
