@@ -32,22 +32,29 @@
       rgb[id.y * size.model.x + id.x] = vec4f(c.rgb * 0.25, 0.);
     }`;
 
-  // Test whether the network could explain the change between the source images.
+  // Test whether the network could explain the change between the source images: warp both
+  // frames along the final flow at a grid of sample points and compare them.
   // On a hard cut, hold the preceding original until the next original's timestamp.
-  const cutShader = `
-    struct Size { model: vec2u };
-    @group(0) @binding(0) var<uniform> size: Size;
+  const cutShader = () => `
+    struct Dim { w: i32, h: i32 };
+    @group(0) @binding(0) var<uniform> d: Dim;
     @group(0) @binding(1) var<storage, read> a: array<vec4f>;
     @group(0) @binding(2) var<storage, read> b: array<vec4f>;
-    @group(0) @binding(3) var<storage, read_write> isCut: u32;
+    @group(0) @binding(3) var<storage, read> flow: array<vec4f>;
+    @group(0) @binding(4) var<storage, read_write> isCut: u32;
+    ${globalThis.FrameBoostRife.frameSamplers}
     var<workgroup> residual: array<f32, 64>;
     @compute @workgroup_size(64)
     fn main(@builtin(local_invocation_index) lane: u32) {
       var total = 0.0;
       for (var i = lane; i < 576u; i += 64u) {
-        let p = vec2u(i % 32u, i / 32u) * size.model / vec2u(32u, 18u);
-        let offset = 2u * (p.y * size.model.x + p.x);
-        total += dot(abs(a[offset].rgb - b[offset].rgb), vec3f(1.0 / 3.0));
+        let p = vec2i(vec2u(i % 32u, i / 32u) * vec2u(u32(d.w), u32(d.h)) / vec2u(32u, 18u));
+        let f = flow[p.y * d.w + p.x];
+        let x = f32(p.x);
+        let y = f32(p.y);
+        let warpedA = sample_a(x + f.x, y + f.y, 0);
+        let warpedB = sample_b(x + f.z, y + f.w, 0);
+        total += dot(abs(warpedA.rgb - warpedB.rgb), vec3f(1.0 / 3.0));
       }
       residual[lane] = total;
       workgroupBarrier();
@@ -171,7 +178,7 @@
       layout: "auto", compute: { module: device.createShaderModule({ code }), entryPoint: "main" },
     });
     const prepare = compute(prepareShader);
-    const cut = compute(cutShader);
+    const cut = compute(cutShader());
     const shader = device.createShaderModule({ code: outputShader });
     const output = device.createRenderPipeline({
       layout: "auto",
@@ -183,9 +190,6 @@
     device.queue.writeBuffer(size, 0, new Uint32Array([modelWidth, modelHeight]));
     const rgb = device.createBuffer({ size: modelWidth * modelHeight * 16, usage: GPUBufferUsage.STORAGE });
     const cutFlag = device.createBuffer({ size: 4, usage: GPUBufferUsage.STORAGE });
-    const cutGroup = group(device, cut, [
-      { buffer: size }, { buffer: network.warpedA }, { buffer: network.warpedB }, { buffer: cutFlag },
-    ]);
     const slots = Array.from({ length: 2 }, () => {
       const texture = device.createTexture({
         size: [width, height], format: "rgba8unorm",
@@ -201,6 +205,9 @@
       const b = slots[1 - i];
       return {
         infer: network.planInfer(a.tensor, b.tensor),
+        cut: group(device, cut, [
+          { buffer: size }, { buffer: a.tensor }, { buffer: b.tensor }, { buffer: network.flow }, { buffer: cutFlag },
+        ]),
         draw: group(device, output, [
           { buffer: size }, a.view, b.view, sampler, { buffer: network.flow },
           { buffer: network.mask }, { buffer: cutFlag },
@@ -246,7 +253,7 @@
         const pair = pairs[previousSlot];
         network.run(pass, pair.infer);
         pass.setPipeline(cut);
-        pass.setBindGroup(0, cutGroup);
+        pass.setBindGroup(0, pair.cut);
         pass.dispatchWorkgroups(1);
         pass.end();
         const render = encoder.beginRenderPass({ colorAttachments: [{

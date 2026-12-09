@@ -12,10 +12,19 @@
 
   const group4 = (channels) => Math.ceil(channels / 4);
 
-  function convShader({ inChannels, outChannels, stride, residual, half, floatInput }) {
+  // Each invocation computes `groups` consecutive output groups of one pixel, so the input stays
+  // in cache for all of them. Large FP32 network inputs otherwise get read again from memory for
+  // every output group, which on GPUs with a small cache made the first convolution of the two
+  // finest blocks three times slower on an Apple M4. The groups are summed one after another
+  // with the same loop as a single group: interleaving them, or even hoisting the input load
+  // into a variable, lets the shader compiler round the sums differently.
+  function convShader({ inChannels, outChannels, stride, residual, half, floatInput, groups = 1 }) {
     const ic = group4(inChannels);
     const oc = group4(outChannels);
     const vector = half ? "vec4h" : "vec4f";
+    const each = (line) => Array.from({ length: groups }, (_, k) => line(k)).join("\n");
+    const acc = (k) => (groups === 1 ? "acc" : `acc${k}`);
+    const out = (k) => (k ? `o + ${k}` : "o");
     return /* wgsl */ `
 ${half ? "enable f16;" : ""}
 struct Dim { inW: i32, inH: i32, outW: i32, outH: i32 }
@@ -31,9 +40,9 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   let ox = i32(g.x);
   let oy = i32(g.y);
   if (ox >= d.outW || oy >= d.outH) { return; }
-  let o = i32(g.z);
+  let o = i32(g.z)${groups > 1 ? ` * ${groups}` : ""};
   let plane = d.inW * d.inH;
-  var acc = extra[o];
+${each((k) => `  var ${acc(k)} = extra[${out(k)}];`)}
   var tap = 0;
   for (var ky = -1; ky <= 1; ky++) {
     let sy = oy * ${stride} + ky;
@@ -42,14 +51,14 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       if (sx >= 0 && sy >= 0 && sx < d.inW && sy < d.inH) {
         let at = sy * d.inW + sx;
         let w = (o * 9 + tap) * IC;
-        for (var i = 0; i < IC; i++) { acc += vec4f(wt[w + i] * ${vector}(src[i * plane + at])); }
+${each((k) => `        for (var i = 0; i < IC; i++) { ${acc(k)} += vec4f(wt[w + ${k ? `${k * 9} * IC + ` : ""}i] * ${vector}(src[i * plane + at])); }`)}
       }
       tap++;
     }
   }
-  ${residual ? "acc = acc * extra[OC + o] + vec4f(src[o * plane + oy * d.inW + ox]);" : ""}
-  acc = max(acc, acc * 0.2);
-  dst[o * d.outW * d.outH + oy * d.outW + ox] = ${vector}(acc);
+${each((k) => `  ${residual ? `${acc(k)} = ${acc(k)} * extra[OC + ${out(k)}] + vec4f(src[(${out(k)}) * plane + oy * d.inW + ox]);` : ""}
+  ${acc(k)} = max(${acc(k)}, ${acc(k)} * 0.2);
+  dst[(${out(k)}) * d.outW * d.outH + oy * d.outW + ox] = ${vector}(${acc(k)});`)}
 }`;
   }
 
@@ -111,32 +120,21 @@ fn sample_${name}(x: f32, y: f32, c: i32) -> vec4f {
     )
     .join("\n");
 
-  // Moves the rgb and feature channels of both frames along the current flow, at full resolution.
-  const WARP_SHADER = /* wgsl */ `
-struct Dim { w: i32, h: i32 }
-@group(0) @binding(0) var<uniform> d: Dim;
-@group(0) @binding(1) var<storage, read> flow: array<vec4f>;
-@group(0) @binding(2) var<storage, read> a: array<vec4f>;
-@group(0) @binding(3) var<storage, read> b: array<vec4f>;
-@group(0) @binding(4) var<storage, read_write> outA: array<vec4f>;
-@group(0) @binding(5) var<storage, read_write> outB: array<vec4f>;
-${FRAME_SAMPLERS}
-@compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
-fn main(@builtin(global_invocation_id) g: vec3u) {
-  let x = i32(g.x);
-  let y = i32(g.y);
-  if (x >= d.w || y >= d.h) { return; }
-  let i = y * d.w + x;
+  // Both frames at full-resolution pixel i, moved along the current flow.
+  const WARPED = /* wgsl */ `
+struct Warped { a0: vec4f, a1: vec4f, b0: vec4f, b1: vec4f }
+fn warped(i: i32) -> Warped {
   let f = flow[i];
-  let px = f32(x);
-  let py = f32(y);
-  outA[i * 2] = sample_a(px + f.x, py + f.y, 0);
-  outA[i * 2 + 1] = sample_a(px + f.x, py + f.y, 1);
-  outB[i * 2] = sample_b(px + f.z, py + f.w, 0);
-  outB[i * 2 + 1] = sample_b(px + f.z, py + f.w, 1);
+  let x = f32(i % d.w);
+  let y = f32(i / d.w);
+  return Warped(sample_a(x + f.x, y + f.y, 0), sample_a(x + f.x, y + f.y, 1),
+                sample_b(x + f.z, y + f.w, 0), sample_b(x + f.z, y + f.w, 1));
 }`;
 
   // Network input of one block: the frames and the current estimate, resized to the block's scale.
+  // After the first block both frames are warped along the current flow, but only at the
+  // full-resolution pixels this block samples. That equals resizing fully warped frames,
+  // without writing and reading back two full-resolution frames per block.
   const prepShader = (first) => /* wgsl */ `
 struct Dim { w: i32, h: i32, outW: i32, outH: i32, scale: f32, t: f32 }
 @group(0) @binding(0) var<uniform> d: Dim;
@@ -152,6 +150,7 @@ fn sampleFeatures(offset: i32, corners: vec4i, w: vec2f) -> vec4f {
   return mix(mix(features[i.x], features[i.y], w.x), mix(features[i.z], features[i.w], w.x), w.y);
 }`}
 ${FRAME_SAMPLERS}
+${first ? "" : WARPED}
 @compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
 fn main(@builtin(global_invocation_id) g: vec3u) {
   let ox = i32(g.x);
@@ -159,14 +158,14 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   if (ox >= d.outW || oy >= d.outH) { return; }
   let x = (f32(ox) + 0.5) * d.scale - 0.5;
   let y = (f32(oy) + 0.5) * d.scale - 0.5;
+  ${
+    first
+      ? /* wgsl */ `
   let a0 = sample_a(x, y, 0);
   let a1 = sample_a(x, y, 1);
   let b0 = sample_b(x, y, 0);
   let b1 = sample_b(x, y, 1);
-  var m = 0.0;
-  ${
-    first
-      ? ""
+  let m = 0.0;`
       : /* wgsl */ `
   let px = clamp(x, 0.0, f32(d.w - 1));
   let py = clamp(y, 0.0, f32(d.h - 1));
@@ -176,9 +175,24 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   let y1 = min(y0 + 1, d.h - 1);
   let fx = px - f32(x0);
   let fy = py - f32(y0);
-  m = mix(mix(mask[y0 * d.w + x0], mask[y0 * d.w + x1], fx), mix(mask[y1 * d.w + x0], mask[y1 * d.w + x1], fx), fy);
+  let m = mix(mix(mask[y0 * d.w + x0], mask[y0 * d.w + x1], fx), mix(mask[y1 * d.w + x0], mask[y1 * d.w + x1], fx), fy);
   let corners = vec4i(y0 * d.w + x0, y0 * d.w + x1, y1 * d.w + x0, y1 * d.w + x1);
-  let f = mix(mix(flow[corners.x], flow[corners.y], fx), mix(flow[corners.z], flow[corners.w], fx), fy);`
+  let f = mix(mix(flow[corners.x], flow[corners.y], fx), mix(flow[corners.z], flow[corners.w], fx), fy);
+  let c00 = warped(corners.x);
+  var a0 = c00.a0;
+  var a1 = c00.a1;
+  var b0 = c00.b0;
+  var b1 = c00.b1;
+  // At full scale every sample falls on a pixel and the other corners have zero weight.
+  if (d.scale != 1.0) {
+    let c10 = warped(corners.y);
+    let c01 = warped(corners.z);
+    let c11 = warped(corners.w);
+    a0 = mix(mix(c00.a0, c10.a0, fx), mix(c01.a0, c11.a0, fx), fy);
+    a1 = mix(mix(c00.a1, c10.a1, fx), mix(c01.a1, c11.a1, fx), fy);
+    b0 = mix(mix(c00.b0, c10.b0, fx), mix(c01.b0, c11.b0, fx), fy);
+    b1 = mix(mix(c00.b1, c10.b1, fx), mix(c01.b1, c11.b1, fx), fy);
+  }`
   }
   let i = oy * d.outW + ox;
   let plane = d.outW * d.outH;
@@ -326,13 +340,17 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       const conv = (name, residual, stride, floatInput = false) => {
         const entry = index[`${name}.weight`];
         const [outChannels, inChannels] = entry.shape;
+        // Only the FP32 block inputs are large enough for repeated reads to dominate. The rgb input
+        // has a single input group, and there the split kernel did not round like the original.
+        const groups = floatInput && group4(inChannels) > 1 && group4(outChannels) % 4 === 0 ? 4 : 1;
         return {
           inChannels,
           outChannels,
+          dispatchGroups: group4(outChannels) / groups,
           weight: buffer(packWeights(weights, entry, false, WeightArray)),
           extra: buffer(packExtra(weights, index, `${name}.bias`, residual ? name.replace(/\.conv$/, ".beta") : null, outChannels)),
-          pipeline: this.#pipeline(`conv${inChannels}-${outChannels}-${stride}-${residual}-${floatInput}`, () =>
-            convShader({ inChannels, outChannels, stride, residual, half, floatInput }),
+          pipeline: this.#pipeline(`conv${inChannels}-${outChannels}-${stride}-${residual}-${floatInput}-${groups}`, () =>
+            convShader({ inChannels, outChannels, stride, residual, half, floatInput, groups }),
           ),
         };
       };
@@ -362,7 +380,6 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
           last: deconv(`${prefix}.lastconv.0`),
         });
       });
-      this.warpPipeline = this.#pipeline("warp", () => WARP_SHADER);
       this.prepFirst = this.#pipeline("prep-first", () => prepShader(true));
       this.prepNext = this.#pipeline("prep-next", () => prepShader(false));
       this.packPipeline = this.#pipeline("pack", () => PACK_SHADER);
@@ -382,8 +399,6 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       this.flow = tensor(width, height, 4);
       this.mask = this.#tensor(width * height * 4);
       this.features = tensor(width, height, 8);
-      this.warpedA = tensor(width, height, 8);
-      this.warpedB = tensor(width, height, 8);
       const halfW = Math.ceil(width / 2);
       const halfH = Math.ceil(height / 2);
       this.encodeHalf = activation(halfW, halfH, 16);
@@ -395,8 +410,6 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
         dim1: uniform([halfW, halfH, width, height]),
       };
       this.packDim = uniform([width, height]);
-      this.warpDim = uniform([width, height]);
-      this.warpGroups = new Map();
 
       this.blocks = this.layers.blocks.map((layer, b) => {
         const blockScale = this.blockScales[b] / scale;
@@ -419,7 +432,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
         const group = (l, src, dst, dim) => this.#convGroup(l, src, dim, dst);
         const steps = [];
         const conv = (l, src, dst, dim, outW, outH, taps = 9) =>
-          steps.push(this.#step(l.pipeline, group(l, src, dst, dim), outW, outH, outW * outH * group4(l.inChannels) * group4(l.outChannels) * taps * 16, group4(l.outChannels)));
+          steps.push(this.#step(l.pipeline, group(l, src, dst, dim), outW, outH, outW * outH * group4(l.inChannels) * group4(l.outChannels) * taps * 16, l.dispatchGroups));
         conv(layer.conv0, input, half, uniform([w, h, w2, h2]), w2, h2);
         conv(layer.conv1, half, res0, uniform([w2, h2, w4, h4]), w4, h4);
         const resDim = uniform([w4, h4, w4, h4]);
@@ -469,7 +482,8 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       if (!bound) {
         const step = (layer, src, dim, dst, outW, outH, taps) => {
           const cost = outW * outH * taps * group4(layer.inChannels) * group4(layer.outChannels) * 16;
-          return this.#step(layer.pipeline, this.#convGroup(layer, src, dim, dst), outW, outH, cost, group4(layer.outChannels));
+          return this.#step(layer.pipeline, this.#convGroup(layer, src, dim, dst), outW, outH, cost,
+            layer.dispatchGroups ?? group4(layer.outChannels));
         };
         const {dim0, dimHalf, dim1} = this.encodeGroups;
         bound = [
@@ -486,22 +500,19 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
 
     /** Steps filling this.flow (0.5→0 xy, 0.5→1 zw, in pixels of the input) and this.mask (before sigmoid). */
     planInfer(frameA, frameB) {
-      const { width: w, height: h } = this;
       const plan = [];
       for (const block of this.blocks) {
-        const a = block.first ? frameA : this.warpedA;
-        const b = block.first ? frameB : this.warpedB;
         const pipeline = block.first ? this.prepFirst : this.prepNext;
-        let byB = block.prepGroups.get(a);
-        if (!byB) block.prepGroups.set(a, (byB = new Map()));
-        let prep = byB.get(b);
+        let byB = block.prepGroups.get(frameA);
+        if (!byB) block.prepGroups.set(frameA, (byB = new Map()));
+        let prep = byB.get(frameB);
         if (!prep) {
-          const inputs = [block.prepDim, a, b, block.input];
+          const inputs = [block.prepDim, frameA, frameB, block.input];
           if (!block.first) inputs.push(this.flow, this.mask, this.features);
           prep = this.#group(pipeline, inputs);
-          byB.set(b, prep);
+          byB.set(frameB, prep);
         }
-        plan.push(this.#step(pipeline, prep, block.w, block.h), ...block.steps, this.#warpStep(frameA, frameB, w, h));
+        plan.push(this.#step(pipeline, prep, block.w, block.h), ...block.steps);
       }
       return plan;
     }
@@ -524,17 +535,6 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
     dispose() {
       this.release();
       for (const buffer of this.weightBuffers ?? []) buffer.destroy();
-    }
-
-    #warpStep(frameA, frameB, w, h) {
-      let byB = this.warpGroups.get(frameA);
-      if (!byB) this.warpGroups.set(frameA, (byB = new Map()));
-      let group = byB.get(frameB);
-      if (!group) {
-        group = this.#group(this.warpPipeline, [this.warpDim, this.flow, frameA, frameB, this.warpedA, this.warpedB]);
-        byB.set(frameB, group);
-      }
-      return this.#step(this.warpPipeline, group, w, h);
     }
 
     // Cost is in multiply-adds, for slicing. Passes without a network layer are small by comparison.
@@ -590,5 +590,6 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
     }
   }
 
-  globalThis.FrameBoostRife = { RifeNetwork };
+  // Bilinear samplers of frame tensors a and b, for shaders with a uniform `d` holding `w` and `h`.
+  globalThis.FrameBoostRife = { RifeNetwork, frameSamplers: FRAME_SAMPLERS };
 })();
