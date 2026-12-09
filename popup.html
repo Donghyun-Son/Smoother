@@ -6,7 +6,8 @@
 <script defer src="popup.js"></script></head>
 <body><main>
   <header><h1>Smoother</h1><label><input type="checkbox" id="enabled" aria-describedby="data-use" disabled> 자동 적용</label></header>
-  <p id="data-use">자동 적용을 켜면 페이지·영상 주소와 플레이어 조작을 바탕으로 재생 중인 영상을 찾습니다. 프레임은 기기의 GPU에서 보간하고 자막은 영상 위에 표시합니다. 재생 설정만 저장하며 이 정보를 외부로 보내지 않습니다. <a href="store/privacy.html" target="_blank" rel="noopener">개인정보처리방침</a></p>
+  <p id="data-use">자동 적용을 켜면 페이지·영상 주소와 플레이어 조작을 바탕으로 재생 중인 영상을 찾습니다. 프레임은 기기의 GPU에서 보간하고 자막은 영상 위에 표시합니다. 재생 설정과 사용자가 끈 사이트 목록만 저장하며 이 정보를 외부로 보내지 않습니다. <a href="store/privacy.html" target="_blank" rel="noopener">개인정보처리방침</a></p>
+  <label class="site-setting" id="site-setting" hidden><input id="site-enabled" type="checkbox"> <span id="site-label"></span></label>
   <div class="playback-settings">
     <label for="output-mode">출력 방식</label>
     <select id="output-mode" disabled><option value="compatibility">호환 출력 (기본)</option><option value="lowLatency">저지연 출력</option></select>

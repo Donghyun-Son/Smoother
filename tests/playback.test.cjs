@@ -12,7 +12,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 // Drive the actual content script through frame callbacks and storage changes.
 // The GPU and encoder doubles record which media timestamps reach each stage.
 // With a display, animation frames and the clock advance only through refresh() and advance().
-async function player(targetFps, preferences = {}, optedIn = true, display = null) {
+async function player(targetFps, preferences = {}, optedIn = true, display = null, ancestors = null) {
   const writes = [], inferences = [], frames = [], engines = [], outputs = [];
   const timers = new Map(), animations = new Map();
   let clock = 0, animationId = 0;
@@ -21,6 +21,8 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
   const faults = {};
   let searches = 0, urlReads = 0;
   const pageUrl = new URL('https://example.test/player');
+  if (ancestors) pageUrl.ancestorOrigins = ancestors;
+  class MediaStream {}
   const source = Object.assign(new EventTarget(), {
     videoWidth: 64, videoHeight: 64, playbackRate: 1, readyState: 4,
     getRootNode: () => ({}),
@@ -41,7 +43,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
     document: {addEventListener() {}}, window: {addEventListener() {}},
     setTimeout(fn, ms) { const id = {}; timers.set(id, {fn, ms}); return id; },
     clearTimeout(id) { timers.delete(id); },
-    VideoFrame: Frame, VideoEncoder: class {}, MediaSource: class {},
+    VideoFrame: Frame, VideoEncoder: class {}, MediaSource: class {}, MediaStream, URL,
     OffscreenCanvas: class { getContext() { return {drawImage() { if (faults.draw) throw faults.draw; }}; } },
     navigator: {gpu: {}},
     chrome: {
@@ -99,7 +101,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
   runInNewContext(playback, context);
   await settle();
   return {
-    writes, inferences, frames, engines, outputs, source, display,
+    writes, inferences, frames, engines, outputs, source, display, MediaStream,
     // Set draw, inference or transfer to make frame capture or the engine fail, or the source HDR.
     faults,
     // The number of frames the output has shown, where it is not every frame written.
@@ -690,4 +692,53 @@ test('frames that cannot be read and HDR video are not retried', async () => {
   hdr.advance(60000); hdr.poll(); await feed(hdr);
   assert.equal(hdr.status().kind, 'original');
   assert.equal(hdr.engines.length, 0);
+});
+
+test('a site the user turned off is left alone, and other sites do not restart playback', async () => {
+  const off = await player(60, {disabledSites: ['example.test']});
+  off.poll();
+  assert.equal(off.status().kind, 'off');
+  assert.match(off.status().detail, /이 사이트/);
+  assert.equal(off.status().site, 'example.test');
+  assert.equal(off.activity().searches, 0);
+  off.change('disabledSites', []);
+  for (let i = 0; i < 20; i++) { off.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  assert(off.activity().searches > 0 && off.inferences.length > 0);
+  assert.equal(off.outputs.length, 1);
+  off.change('disabledSites', ['other.test']);
+  for (let i = 20; i < 24; i++) { off.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  assert.equal(off.outputs.length, 1);
+  const searches = off.activity().searches;
+  off.change('disabledSites', ['other.test', 'example.test']);
+  off.poll(); await settle();
+  assert.equal(off.status().kind, 'off');
+  assert.equal(off.activity().searches, searches);
+  assert(off.engines[0].closed && off.frames.every(frame => frame.closed));
+
+  // A player in a frame belongs to the site of the page that embeds it.
+  const embedded = await player(60, {disabledSites: ['top.test']}, true, null, ['https://middle.test', 'https://top.test']);
+  assert.equal(embedded.status().kind, 'off');
+  assert.equal(embedded.status().site, 'top.test');
+  const elsewhere = await player(60, {disabledSites: ['example.test']}, true, null, ['https://top.test']);
+  assert.equal(elsewhere.status().site, 'top.test');
+  assert.notEqual(elsewhere.status().kind, 'off');
+
+  // Without opt-in the page's address is not read at all.
+  const idle = await player(60, {disabledSites: ['example.test']}, false);
+  assert.equal(idle.status().site, undefined);
+  assert.deepEqual(idle.activity(), {searches: 0, urlReads: 0});
+});
+
+test('a live stream plays the original', async () => {
+  const p = await player(60);
+  p.source.srcObject = new p.MediaStream();
+  p.poll();
+  for (let i = 0; i < 20; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  assert.equal(p.status().kind, 'original');
+  assert.match(p.status().detail, /실시간 스트림/);
+  assert.equal(p.engines.length, 0);
+  p.source.srcObject = null;
+  p.poll();
+  for (let i = 20; i < 40; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  assert(p.inferences.length > 0);
 });

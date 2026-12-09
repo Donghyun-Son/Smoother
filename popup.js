@@ -2,7 +2,9 @@
 
 const byId = id => document.getElementById(id);
 const toggle = byId('enabled');
+const siteSetting = byId('site-setting'), siteToggle = byId('site-enabled');
 let tabId, token, best = -1, refreshTimer;
+let site, disabledSites = [], changedSites = false;
 let receivedChange = false;
 
 function showEnabled(enabled) {
@@ -16,12 +18,42 @@ function showEnabled(enabled) {
     render({kind: 'off', detail: '자동 적용을 켜면 웹 동영상 보간을 시작합니다.'});
   }
 }
+// The page tells which site it belongs to, once automatic playback is on.
+function showSite(name) {
+  site = toggle.checked ? name : undefined;
+  siteSetting.hidden = !site;
+  if (!site) return;
+  byId('site-label').textContent = '이 사이트(' + site + ')에서 사용';
+  if (!siteToggle.disabled) siteToggle.checked = !disabledSites.includes(site);
+}
+const siteList = value => Array.isArray(value) ? value : [];
+siteToggle.addEventListener('change', async () => {
+  const use = siteToggle.checked, name = site;
+  siteToggle.disabled = true;
+  try {
+    const saved = siteList((await chrome.storage.local.get({disabledSites: []})).disabledSites);
+    await chrome.storage.local.set({disabledSites: [...saved.filter(entry => entry !== name), ...(use ? [] : [name])]});
+  } catch {
+    siteToggle.checked = !use;
+    byId('detail').textContent = '사이트 설정을 저장하지 못했습니다. 다시 시도해 주세요.';
+  } finally {
+    siteToggle.disabled = false;
+  }
+});
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== 'local' || !changes.interpolationEnabled) return;
+  if (area !== 'local') return;
+  if (changes.disabledSites) {
+    disabledSites = siteList(changes.disabledSites.newValue);
+    changedSites = true;
+    showSite(site);
+  }
+  if (!changes.interpolationEnabled) return;
   receivedChange = true;
   showEnabled(changes.interpolationEnabled.newValue === true);
 });
-chrome.storage.local.get({interpolationEnabled: false}).then(({interpolationEnabled}) => {
+chrome.storage.local.get({interpolationEnabled: false, disabledSites: []}).then(prefs => {
+  const {interpolationEnabled} = prefs;
+  if (!changedSites) disabledSites = siteList(prefs.disabledSites);
   if (!receivedChange) showEnabled(interpolationEnabled === true);
   toggle.disabled = false;
 }).catch(() => { byId('detail').textContent = '자동 적용 설정을 읽지 못했습니다. 팝업을 다시 열어 주세요.'; });
@@ -60,6 +92,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   if (rank > best) { best = rank; render(info); }
 });
 function render(state) {
+  showSite(state?.site);
   RifeSettingsUI.showBackend(state?.backendName, state?.precision, state?.kind);
   byId('detail').textContent = state?.detail || '웹 동영상이 있는 페이지를 열어 주세요. 이미 열려 있다면 페이지를 새로고침해 주세요.';
   if (state?.kind === 'running' && state.visible === false)

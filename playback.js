@@ -5,6 +5,8 @@
   let targetPreference = 'auto';
   let alignFps = true;
   let outputMode = 'compatibility';
+  let disabledSites = new Set();
+  let site;
   let session = null;
   let warm = null;
   let watched = null;
@@ -617,6 +619,14 @@
     stop(keepWarm);
     report(kind, detail);
   }
+  // The site in the address bar: a player in a frame belongs to the page that embeds it.
+  function currentSite() {
+    try {
+      const ancestors = location.ancestorOrigins;
+      if (ancestors?.length) return new URL(ancestors[ancestors.length - 1]).hostname;
+    } catch { /* An ancestor without a URL of its own, as in a sandboxed page. */ }
+    return location.hostname;
+  }
   function reconcile() {
     if (document.hidden) { watch(null); return idle('탭을 다시 표시하면 보간을 재개합니다.'); }
     const source = NativeRifeSites.findVideo();
@@ -628,6 +638,10 @@
     }
     if (NativeRifeSites.isAdVideo(source)) return idle('광고가 끝나면 보간을 시작합니다.');
     if (source.mediaKeys) return idle('보호된 영상은 기본 재생을 유지합니다.', 'original');
+    // A call, a camera or a game stream is live: frames held back for interpolation add delay.
+    if (globalThis.MediaStream && source.srcObject instanceof MediaStream) {
+      return idle('실시간 스트림은 지연이 늘지 않도록 원본으로 재생합니다.', 'original');
+    }
     if (source.playbackRate <= 0) return idle('정방향 재생에서 보간을 시작합니다.');
     const scope = source.getRootNode();
     if (document.pictureInPictureElement || scope.pictureInPictureElement) return idle('PIP 창에서는 원본을 재생합니다.', 'original');
@@ -655,6 +669,12 @@
     clearTimeout(timer);
     if (!enabled) return;
     if (!chrome.runtime?.id) { watch(null); stop(); NativeRifeSites.disconnect(); return; }
+    if (disabledSites.has(site ??= currentSite())) {
+      watch(null);
+      stop();
+      NativeRifeSites.disconnect();
+      return report('off', '이 사이트에서는 자동 적용을 껐습니다.');
+    }
     reconcile();
     if (!document.hidden) timer = setTimeout(check, session ? 300 : 850);
   }
@@ -668,15 +688,24 @@
   }
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     const snapshot = () => ({...state, ...session?.stats(),
-      visible: session?.view?.visible, width: session?.source.videoWidth, height: session?.source.videoHeight});
+      visible: session?.view?.visible, width: session?.source.videoWidth, height: session?.source.videoHeight,
+      site: enabled ? site : undefined});
     if (message?.type === 'rife-status') reply(snapshot());
     if (message?.type === 'rife-collect' && sender.id === chrome.runtime.id) {
       chrome.runtime.sendMessage({type: 'rife-frame', token: message.token, state: snapshot()}).catch(() => {});
       reply(true);
     }
   });
-  const defaults = {interpolationEnabled: false, targetFps: 'auto', alignFps: true, outputMode: 'compatibility'};
+  const defaults = {interpolationEnabled: false, targetFps: 'auto', alignFps: true, outputMode: 'compatibility',
+    disabledSites: []};
   function applySettings(prefs) {
+    if ('disabledSites' in prefs) {
+      const sites = new Set(Array.isArray(prefs.disabledSites) ? prefs.disabledSites : []);
+      // A change for another site leaves playback on this one alone.
+      const same = Object.keys(prefs).length === 1 && site !== undefined && sites.has(site) === disabledSites.has(site);
+      disabledSites = sites;
+      if (same) return;
+    }
     if ('interpolationEnabled' in prefs) enabled = prefs.interpolationEnabled === true;
     if ('targetFps' in prefs) targetPreference = validTarget(prefs.targetFps);
     if ('alignFps' in prefs) alignFps = prefs.alignFps !== false;

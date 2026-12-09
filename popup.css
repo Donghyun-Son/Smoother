@@ -10,6 +10,8 @@ button:disabled { cursor: default; }
 .playback-settings { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 12px; margin-top: 14px; }
 .playback-settings select { font: inherit; }
 .align-setting { display: inline-block; margin-top: 6px; }
+.site-setting { display: block; }
+.site-setting[hidden] { display: none; }
 #fps-setting label { margin-right: auto; }
 #target-fps { width: 6.5em; }
 input { vertical-align: middle; accent-color: #2a905a; }
