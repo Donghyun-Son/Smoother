@@ -38,7 +38,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
       requestAnimationFrame(fn) { animations.set(++animationId, fn); return animationId; },
       cancelAnimationFrame(id) { animations.delete(id); }
     }),
-    document: {documentElement: {dataset: {}}, addEventListener() {}}, window: {addEventListener() {}},
+    document: {addEventListener() {}}, window: {addEventListener() {}},
     setTimeout(fn, ms) { const id = {}; timers.set(id, {fn, ms}); return id; },
     clearTimeout(id) { timers.delete(id); },
     VideoFrame: Frame, VideoEncoder: class {}, MediaSource: class {},

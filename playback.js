@@ -14,13 +14,10 @@
   let timer;
   let pageEvents;
   let state = {kind: 'off', detail: '자동 적용이 꺼져 있습니다.'};
-  const root = document.documentElement;
 
+  // The popup asks for the state. Nothing about it is written into the page.
   function report(kind, detail) {
-    if (state.kind === kind && state.detail === detail && root.dataset.ytRifeState === kind) return;
     state = {kind, detail};
-    root.dataset.ytRifeState = kind;
-    root.dataset.ytRifeDetail = detail;
   }
   function reason(error) {
     if (error?.name === 'SecurityError') return '이 영상은 사이트의 교차 출처 정책 또는 콘텐츠 보호로 프레임을 읽을 수 없어 원본으로 재생합니다.';
@@ -83,11 +80,6 @@
       } else {
         ready?.then(engine => engine.close(), () => {});
       }
-      delete root.dataset.ytRifeModel;
-      delete root.dataset.ytRifeBackend;
-      delete root.dataset.ytRifePrecision;
-      delete root.dataset.ytRifeOutputMode;
-      delete root.dataset.ytRifeOutputFallback;
     }
   }
   function watch(source) {
@@ -412,9 +404,6 @@
       const engine = await this.engineReady;
       if (this.disposed) return;
       this.engine = engine;
-      root.dataset.ytRifeModel = engine.modelName;
-      root.dataset.ytRifeBackend = engine.backend;
-      root.dataset.ytRifePrecision = engine.precision;
       this.view = NativeRifePresentation.create(this.source);
       this.video = this.view.video;
       const out = await YTRifeNativeOutput.create({
@@ -428,8 +417,6 @@
       const outputInfo = out.stats();
       this.outputMode = outputInfo.outputMode || 'compatibility';
       this.outputFallback = outputInfo.outputFallback;
-      root.dataset.ytRifeOutputMode = this.outputMode;
-      if (this.outputFallback) root.dataset.ytRifeOutputFallback = this.outputFallback;
       if (this.outputMode === 'compatibility') this.video.playbackRate = this.source.playbackRate;
       this.lastPresentation = performance.now();
       this.outputStarted = this.lastPresentation;

@@ -3,6 +3,19 @@
 (() => {
   'use strict';
   const original = globalThis.YTRifeNativeOutput;
+  // The benchmark page times how long the interpolated picture takes to come back.
+  const presentation = globalThis.NativeRifePresentation;
+  globalThis.NativeRifePresentation = {...presentation, create(source) {
+    const view = presentation.create(source);
+    const mark = running => { document.documentElement.dataset.ytRifeState = running ? 'running' : 'original'; };
+    return {
+      host: view.host, video: view.video, position: view.position,
+      get visible() { return view.visible; },
+      show() { view.show(); mark(true); },
+      hide() { view.hide(); mark(false); },
+      close() { view.close(); mark(false); }
+    };
+  }};
   let samples = [];
   let counters;
   chrome.runtime.onMessage.addListener((message, _, reply) => {
