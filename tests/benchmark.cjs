@@ -63,9 +63,14 @@ async function trial(label, dir, mode) {
   });
   try {
     const page = ctx.pages()[0], ctl = await ctx.newPage();
-    await ctl.goto('chrome://extensions-internals');
-    const installed = JSON.parse(await ctl.locator('pre').innerText());
-    const id = installed.find(e => e.path && resolve(e.path).toLowerCase() === dir.toLowerCase())?.id;
+    // The list can be empty right after launch.
+    let id;
+    for (let attempt = 0; attempt < 20 && !id; attempt++) {
+      if (attempt) await new Promise(done => setTimeout(done, 250));
+      await ctl.goto('chrome://extensions-internals');
+      const installed = JSON.parse(await ctl.locator('pre').innerText());
+      id = installed.find(e => e.path && resolve(e.path).toLowerCase() === dir.toLowerCase())?.id;
+    }
     if (!id) throw Error('Test extension did not load.');
     await ctl.goto('chrome-extension://' + id + '/probe-controller.html');
     await ctl.evaluate(outputMode => chrome.storage.local.set({interpolationEnabled: true, targetFps: 60, alignFps: true, outputMode}), mode);
@@ -131,7 +136,8 @@ async function trial(label, dir, mode) {
 async function main() {
   const hash = createHash('sha256');
   for await (const bytes of createReadStream(file)) hash.update(bytes);
-  const temp = fs.mkdtempSync(join(tmpdir(), 'rife-benchmark-'));
+  // Chrome reports the extension's real path, and the temporary directory may be a link.
+  const temp = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'rife-benchmark-')));
   try {
     const after = prepare(extension, temp, 'after');
     const cases = [{label:'compatibility',dir:after,mode:'compatibility'}, {label:'lowLatency',dir:after,mode:'lowLatency'}];
@@ -147,7 +153,7 @@ async function main() {
       requestedFps:60, model:'Practical-RIFE v4.25', headless:true, runs},null,2));
   } finally {
     if (server.listening) server.close();
-    if (dirname(temp) === resolve(tmpdir())) fs.rmSync(temp, {recursive:true, force:true});
+    if (dirname(temp) === fs.realpathSync(tmpdir())) fs.rmSync(temp, {recursive:true, force:true});
   }
 }
 main().catch(error => {console.error(error); process.exitCode = 1;});
