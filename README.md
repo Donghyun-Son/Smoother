@@ -14,6 +14,22 @@ Smoother는 Chrome과 Edge에서 웹 동영상을 재생할 때 중간 프레임
 
 `manifest.json`의 버전을 올려 `main`에 푸시하면 GitHub Actions가 테스트를 실행하고 웹 스토어용 ZIP을 만들어 해당 버전의 [릴리스](https://github.com/Donghyun-Son/Smoother/releases)에 올립니다. 로컬에서는 `tools/package.sh`로 같은 ZIP을 만들 수 있습니다.
 
+단위 테스트는 Node.js만 있으면 실행됩니다. `main`에 푸시하거나 풀 리퀘스트를 열면 GitHub Actions에서도 실행됩니다.
+
+```bash
+node --test tests/*.test.cjs
+```
+
+GPU에서 모델을 실행하는 테스트와 재생 벤치마크에는 `playwright-core`와 Chrome for Testing이 필요합니다. `RIFE_PLAYWRIGHT`에 `playwright-core` 경로를 지정하세요. 벤치마크에는 15초가 넘는 MP4 파일을 사용합니다.
+
+```bash
+node tests/webgpu-models.cjs <Chrome for Testing 실행 파일>
+```
+
+```bash
+node tests/benchmark.cjs <MP4 파일> <Chrome for Testing 실행 파일>
+```
+
 </details>
 
 ## 사용법
