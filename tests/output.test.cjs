@@ -66,7 +66,7 @@ function fixture({fps = 60, inputFps = 30, playbackRate = 1, immediateWrites = f
   });
   runInNewContext(direct, context);
   runInNewContext(output, context);
-  const sourceVideo = {get currentTime() { return sourceStart + playbackRate * (now + sourceJitter()) / 1000; }};
+  const sourceVideo = {get currentTime() { return sourceStart + playbackRate * (now + sourceJitter(now)) / 1000; }};
   const options = {video, sourceVideo, width: 1920, height: 1080, fps, inputFps, playbackRate, signal: events.signal};
   return {
     context, video, frames, writes, events,
@@ -232,44 +232,107 @@ test('the default is compatibility, and unavailable direct output reports why it
 
 // Show the newest written frame at every refresh while a producer keeps the queue full.
 // Animation frame timestamps come up to jitterMs before the actual refresh.
-async function paceAtRefreshes({fps, inputFps, hz, seconds, jitterMs}) {
+// Returns how many frames each refresh advanced by, how many refreshes lay between two frames,
+// and for each frame the time on the system clock at which it was shown, less its own time.
+// With stalled, no animation frame runs for that many refreshes in every 48.
+async function paceAtRefreshes({fps, inputFps, hz, seconds, jitterMs, playbackRate = 1, sourceJitter, stalled = 0}) {
   let seed = 7;
   const jitter = () => (seed = seed * 48271 % 2147483647) / 2147483647 * jitterMs;
-  const f = fixture({fps, inputFps, immediateWrites: true, animationFrames: true});
+  const f = fixture({fps, inputFps, playbackRate, sourceJitter, immediateWrites: true, animationFrames: true});
   const sink = await f.create('lowLatency');
-  const period = 1e6 / fps, steps = new Map();
-  let next = 0, shown;
+  const period = 1e6 / fps, steps = new Map(), spacing = new Map(), shownAt = [];
+  let next = 0, shown, refresh;
   for (let n = 0; n < seconds * hz; n++) {
     let time;
     while (sink.canWrite(time = 10000000 + Math.round(next * period))) { sink.write({}, time, Math.round(period)); next++; }
     f.tick(1000 / hz);
-    f.refresh(f.context.performance.now() - jitter());
+    if (n % 48 >= stalled) f.refresh(f.context.performance.now() - jitter());
     await settle();
     // Skip the start, where the queue is still filling.
     if (n > hz && shown !== undefined) {
       const step = Math.round((f.writes.at(-1) - shown) / period);
       steps.set(step, (steps.get(step) ?? 0) + 1);
+      if (step) {
+        spacing.set(n - refresh, (spacing.get(n - refresh) ?? 0) + 1);
+        shownAt.push({now: f.context.performance.now(),
+          late: f.context.performance.now() - (f.writes.at(-1) / 1000 - 10000) / playbackRate});
+      }
     }
+    if (f.writes.at(-1) !== shown) refresh = n;
     shown = f.writes.at(-1);
   }
   sink.close();
-  return steps;
+  return {steps, spacing, shownAt};
 }
 
 test('refresh-synced pacing adjusts the cadence once per beat despite timestamp jitter near a refresh boundary', async () => {
   const ntsc = 60000 / 1001;
   // 59.94 FPS on a 60 Hz display falls one frame behind every 16.7 s.
-  const slow = await paceAtRefreshes({fps: ntsc, inputFps: ntsc / 2, hz: 60, seconds: 36, jitterMs: 4});
+  const {steps: slow} = await paceAtRefreshes({fps: ntsc, inputFps: ntsc / 2, hz: 60, seconds: 36, jitterMs: 4});
   assert.deepEqual([...slow.keys()].sort(), [0, 1]);
   assert(slow.get(0) <= 3, `${slow.get(0)} repeated frames`);
   // 119.88 FPS on a 120 Hz display falls one frame behind every 8.3 s.
-  const fast = await paceAtRefreshes({fps: 2 * ntsc, inputFps: ntsc, hz: 120, seconds: 20, jitterMs: 2});
+  const {steps: fast} = await paceAtRefreshes({fps: 2 * ntsc, inputFps: ntsc, hz: 120, seconds: 20, jitterMs: 2});
   assert.deepEqual([...fast.keys()].sort(), [0, 1]);
   assert(fast.get(0) <= 3, `${fast.get(0)} repeated frames`);
   // Twice the refresh rate shows every other frame.
-  const double = await paceAtRefreshes({fps: 2 * ntsc, inputFps: ntsc, hz: 60, seconds: 20, jitterMs: 4});
+  const {steps: double} = await paceAtRefreshes({fps: 2 * ntsc, inputFps: ntsc, hz: 60, seconds: 20, jitterMs: 4});
   assert.deepEqual([...double.keys()].sort(), [1, 2]);
   assert(double.get(1) <= 3, `${double.get(1)} short steps`);
+});
+
+// The media clock against the system clock, in milliseconds, as measured in Chromium on Windows
+// while audio plays at 48 kHz: ahead by another 9.5 / 7 ms every 20 ms, then still for 9.5 ms.
+const audioClock = now => {
+  const phase = now % 160;
+  return phase < 150.5 ? Math.floor(phase / 20) * 9.5 / 7 : 160 - phase;
+};
+// At double speed it stands still for 10 ms, and makes that up at once 40 ms later.
+const audioClockDoubleSpeed = now => {
+  const phase = now % 160;
+  return phase < 110 ? 0 : phase < 120 ? 110 - phase : -10;
+};
+const spread = frames => Math.max(...frames.map(frame => frame.late)) - Math.min(...frames.map(frame => frame.late));
+
+test('a media clock that wobbles with its audio by more than a refresh leaves the cadence alone', async () => {
+  const ntsc = 60000 / 1001;
+  // 59.94 FPS on a 240 Hz display takes four refreshes a frame, and a fifth every 4.2 s.
+  const normal = await paceAtRefreshes({fps: ntsc, inputFps: ntsc / 2, hz: 240, seconds: 20, jitterMs: 1,
+    sourceJitter: audioClock});
+  assert.deepEqual([...normal.spacing.keys()].sort(), [4, 5]);
+  assert(normal.spacing.get(5) <= 6, `${normal.spacing.get(5)} long frames`);
+  // Each frame within a refresh of its time, give or take the millisecond that the clock moves by.
+  assert(spread(normal.shownAt) < 1000 / 240 + 2, `frames shown over ${spread(normal.shownAt)} ms`);
+  // The same output at double speed takes two refreshes a frame, and a third every 2.1 s.
+  const double = await paceAtRefreshes({fps: ntsc, inputFps: ntsc / 2, hz: 240, seconds: 20, jitterMs: 1,
+    playbackRate: 2, sourceJitter: audioClockDoubleSpeed});
+  assert.deepEqual([...double.spacing.keys()].sort(), [2, 3]);
+  assert(double.spacing.get(3) <= 11, `${double.spacing.get(3)} long frames`);
+  // 60 Hz has room for the wobble either way.
+  const sixty = await paceAtRefreshes({fps: ntsc, inputFps: ntsc / 2, hz: 60, seconds: 36, jitterMs: 4,
+    sourceJitter: audioClock});
+  assert.deepEqual([...sixty.steps.keys()].sort(), [0, 1]);
+  assert(sixty.steps.get(0) <= 3, `${sixty.steps.get(0)} repeated frames`);
+});
+
+test('timers that write for late animation frames go by the averaged clock', async () => {
+  const ntsc = 60000 / 1001;
+  // A refresh takes the frame due within half a refresh. The first timer runs two refreshes after
+  // the last animation frame, so a frame that had just missed that one is a refresh and a half late.
+  const {shownAt} = await paceAtRefreshes({fps: ntsc, inputFps: ntsc / 2, hz: 240, seconds: 20, jitterMs: 1,
+    sourceJitter: audioClock, stalled: 6});
+  assert(spread(shownAt) < 2 * 1000 / 240 + 2, `frames shown over ${spread(shownAt)} ms`);
+});
+
+test('a media clock that falls behind at once, as when audio stalls, is followed within half a second', async () => {
+  const ntsc = 60000 / 1001;
+  const stall = now => audioClock(now) - (now >= 8000 ? 40 : 0);
+  const {shownAt} = await paceAtRefreshes({fps: ntsc, inputFps: ntsc / 2, hz: 240, seconds: 16, jitterMs: 1,
+    sourceJitter: stall});
+  const before = shownAt.filter(frame => frame.now < 8000), after = shownAt.filter(frame => frame.now >= 8500);
+  const middle = frames => frames.map(frame => frame.late).sort((a, b) => a - b)[frames.length >> 1];
+  assert(Math.abs(middle(after) - middle(before) - 40) < 1.5, `moved by ${middle(after) - middle(before)} ms`);
+  assert(spread(after) < 1000 / 240 + 2, `frames shown over ${spread(after)} ms`);
 });
 
 test('hidden pages and stalled animation frames still write frames from timers', async () => {

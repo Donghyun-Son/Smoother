@@ -27,7 +27,8 @@
     let writer, stream, timer = null, animation = null, callback;
     let refreshMs = 1000 / 60, lastRefresh = -Infinity, grid = null;
     const intervals = [];
-    let clockOffset = null, clockAverage = 0, clockJumps = 0, stalled = false;
+    let clockOffset = null, clockAverage = 0, clockRecent = 0, clockReadings = 0, clockTime = -Infinity;
+    let stalled = false;
     let wakeProducer = null;
     let closed = false, writing = false, lastAccepted = -Infinity;
     let submitted = 0, delivered = 0, dropped = 0, presented = 0, lagMs = null;
@@ -111,7 +112,7 @@
         }, 2 * refreshMs);
         return;
       }
-      const sourceMs = sourceVideo.currentTime * 1000;
+      const sourceMs = clockNow();
       const delay = dueInMs(frames[0].timestamp, sourceMs);
       if (delay > 1) {
         timer = setTimeout(() => { timer = null; pump(); }, Math.min(delay, 250));
@@ -176,22 +177,38 @@
       grid = {start: time, phase: 0, count: 1, sn: 0, st: 0, snn: 0, snt: 0, misses: 0};
       return time;
     }
-    // The source position at a refresh. Readings of the media clock may vary
-    // as well, as with an audio clock. Average them, and move the clock only
-    // in rare steps when the average moves away, or at once when it jumps.
+    // The source position at a refresh. A media clock that audio drives wobbles
+    // around the system clock: in Chromium on Windows it runs ahead in small
+    // steps and then stands still for up to 10 ms, 6 to 12 times a second, so
+    // that readings lie up to 6 ms to either side, and further in media time
+    // when playing faster. Half a refresh of a 240 Hz display is 2 ms. Average
+    // the readings over two seconds, which leaves a fraction of a millisecond
+    // of the wobble, and move the clock only in steps of a millisecond. When
+    // the clock itself jumps, the readings of the last quarter second leave
+    // that average together: start over from them.
     function refreshClock(refreshTime) {
       // The callback itself may run late after the refresh.
       const reading = sourceVideo.currentTime * 1000 - (performance.now() - refreshTime) * playbackRate;
       const offset = reading - refreshTime * playbackRate;
-      if (clockOffset === null || (Math.abs(offset - clockAverage) > refreshMs / 2 && ++clockJumps >= 2)) {
-        clockOffset = clockAverage = offset;
-        clockJumps = 0;
-      } else if (Math.abs(offset - clockAverage) <= refreshMs / 2) {
-        clockJumps = 0;
-        clockAverage += (offset - clockAverage) / 16;
-        if (Math.abs(clockAverage - clockOffset) > 1) clockOffset = clockAverage;
-      }
+      const elapsed = refreshTime - clockTime;
+      clockTime = refreshTime;
+      // Also start over after a pause in the refreshes, as in a page that was hidden.
+      if (!(elapsed < 1000) || Math.abs(clockRecent - clockAverage) > 5 * playbackRate) clockReadings = 0;
+      clockReadings++;
+      // The first readings count equally: one alone can be 5 ms off, and would
+      // otherwise weigh on the average for seconds.
+      const weight = span => Math.max(1 / clockReadings, Math.min(1, elapsed / span));
+      clockAverage += (offset - clockAverage) * weight(2000);
+      clockRecent += (offset - clockRecent) * weight(250);
+      if (clockOffset === null || Math.abs(clockAverage - clockOffset) > playbackRate) clockOffset = clockAverage;
       return clockOffset + refreshTime * playbackRate;
+    }
+    // The source position between refreshes, as when a busy page delays an
+    // animation frame and a timer writes the frame. The average holds for a
+    // while; without refreshes, as in a hidden page, only a reading is current.
+    function clockNow() {
+      const now = performance.now();
+      return now - clockTime < 1000 ? clockOffset + now * playbackRate : sourceVideo.currentTime * 1000;
     }
     function writeDue(sourceMs) {
       // On a delayed timer tick present the newest due frame once. Emitting
