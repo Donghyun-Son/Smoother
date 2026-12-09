@@ -17,7 +17,8 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
   const timers = new Map(), animations = new Map();
   let clock = 0, animationId = 0;
   let callback, storageListener, messageListener, frameNumber = 0;
-  let pressure = false, gpuWait;
+  let pressure = false, gpuWait, presented = null;
+  const faults = {};
   let searches = 0, urlReads = 0;
   const pageUrl = new URL('https://example.test/player');
   const source = Object.assign(new EventTarget(), {
@@ -27,7 +28,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
     cancelVideoFrameCallback() { callback = null; }
   });
   class Frame {
-    constructor(_, {timestamp}) { this.timestamp = timestamp; this.colorSpace = {}; frames.push(this); }
+    constructor(_, {timestamp}) { this.timestamp = timestamp; this.colorSpace = {transfer: faults.transfer}; frames.push(this); }
     close() { assert(!this.closed, 'frame closed twice'); this.closed = true; }
   }
   const context = {
@@ -41,7 +42,8 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
     setTimeout(fn, ms) { const id = {}; timers.set(id, {fn, ms}); return id; },
     clearTimeout(id) { timers.delete(id); },
     VideoFrame: Frame, VideoEncoder: class {}, MediaSource: class {},
-    OffscreenCanvas: class { getContext() { return {drawImage() {}}; } }, navigator: {gpu: {}},
+    OffscreenCanvas: class { getContext() { return {drawImage() { if (faults.draw) throw faults.draw; }}; } },
+    navigator: {gpu: {}},
     chrome: {
       runtime: {id: 'extension', onMessage: {addListener(fn) { messageListener = fn; }}},
       storage: {local: {async get(defaults) {
@@ -63,7 +65,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
       return {
         canWrite: () => !pressure,
         setInputFps(fps) { options.measuredFps = fps; },
-        stats: () => ({outputMode: options.outputMode, presented: writes.length, lagMs: 20}),
+        stats: () => ({outputMode: options.outputMode, presented: presented ?? writes.length, lagMs: 20}),
         close() {},
         write(frame, time, duration) {
           assert(!frame.closed);
@@ -79,6 +81,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
         backend: 'WebGPU', modelName: this.modelName, reusable: true, resets: 0,
         async interpolate(a, b, time, fraction) {
           assert(!this.closed && !this.busy && !a.closed && !b.closed && fraction > 0 && fraction < 1);
+          if (faults.inference) throw faults.inference;
           this.busy = true;
           inferences.push(fraction);
           if (gpuWait) await gpuWait;
@@ -97,6 +100,10 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
   await settle();
   return {
     writes, inferences, frames, engines, outputs, source, display,
+    // Set draw, inference or transfer to make frame capture or the engine fail, or the source HDR.
+    faults,
+    // The number of frames the output has shown, where it is not every frame written.
+    present(count) { presented = count; },
     activity() { return {searches, urlReads}; },
     // Run animation frames at the display's refresh rate until none is requested.
     refresh({jitter = () => 0, skip = () => false} = {}) {
@@ -550,4 +557,137 @@ test('the refresh measurement tolerates timestamp jitter and skipped animation f
       }
     }
   }
+});
+
+// Play seconds of a 60 fps source on a fixed 120 fps target, sampling the output once a second.
+async function monitored() {
+  const p = await player(120, {}, true, {hz: 60});
+  let n = 0;
+  const feed = async (count, step = 1) => {
+    for (let i = 0; i < count; i++) { p.frame(Math.round((n += step) * 1e6 / 60), step); await settle(); }
+  };
+  await feed(20);
+  p.poll();
+  assert.equal(p.status().kind, 'running');
+  const second = async (step = 1) => { await feed(60 / step, step); p.advance(1000); p.poll(); };
+  await second();
+  return {p, feed, second};
+}
+
+test('playback returns to the original when fewer frames reach the screen than the source presents', async () => {
+  const {p, feed, second} = await monitored();
+  for (let i = 0; i < 4; i++) await second();
+  assert.equal(p.status().kind, 'running');
+  let shown = p.writes.length;
+  for (let i = 0; i < 2; i++) { p.present(shown += 40); await second(); }
+  assert.equal(p.status().kind, 'running');
+  // A second that keeps up starts the count again.
+  p.present(shown += 120); await second();
+  for (let i = 0; i < 2; i++) { p.present(shown += 40); await second(); }
+  assert.equal(p.status().kind, 'running');
+  p.present(shown += 40); await second();
+  assert.equal(p.status().kind, 'original');
+  assert.match(p.status().detail, /원본보다 적은 프레임/);
+  await settle();
+  assert(p.engines.length === 1 && p.engines[0].closed);
+  assert(p.frames.every(frame => frame.closed));
+  // The original stays until the video or a setting changes.
+  p.advance(60000); p.poll(); await feed(20);
+  assert.equal(p.status().kind, 'original');
+  assert.equal(p.engines.length, 1);
+  p.present(null);
+  p.change('targetFps', 90);
+  await feed(20);
+  assert.equal(p.engines.length, 2);
+  assert(Math.abs(p.status().targetFps - 90) < .01);
+});
+
+test('playback returns to the original when the pipeline misses source frames', async () => {
+  const {p, second} = await monitored();
+  let shown = p.writes.length;
+  // Every other source frame never arrives, though all frames written are shown.
+  for (let i = 0; i < 2; i++) { p.present(shown += 120); await second(2); }
+  assert.equal(p.status().kind, 'running');
+  p.present(shown += 120); await second(2);
+  assert.equal(p.status().kind, 'original');
+  await settle();
+  assert(p.engines[0].closed);
+});
+
+test('a failure that may pass is retried twice, each time after a longer wait', async () => {
+  const p = await player(60, {}, true, {hz: 60});
+  let n = 0;
+  const feed = async count => {
+    for (let i = 0; i < count; i++) { p.frame(Math.round(n++ * 1e6 / 30)); await settle(); }
+  };
+  const failOnce = async () => {
+    p.faults.inference = Error('GPU 연결이 끊어졌습니다.');
+    await feed(2);
+    p.faults.inference = null;
+  };
+  await feed(20);
+  assert(p.inferences.length > 0);
+  await failOnce();
+  assert.equal(p.status().kind, 'waiting');
+  assert.equal(p.status().detail, 'GPU 연결이 끊어졌습니다. 잠시 후 다시 시도합니다.');
+  assert(p.engines[0].closed);
+  p.advance(1900); p.poll(); await feed(20);
+  assert.equal(p.engines.length, 1);
+  p.advance(100); p.poll(); await feed(20);
+  assert.equal(p.engines.length, 2);
+  p.poll();
+  assert.equal(p.status().kind, 'running');
+
+  // The second retry waits longer, and a third failure stays.
+  await failOnce();
+  assert.equal(p.status().kind, 'waiting');
+  p.advance(2000); p.poll(); await feed(20);
+  assert.equal(p.engines.length, 2);
+  p.advance(8000); p.poll(); await feed(20);
+  assert.equal(p.engines.length, 3);
+  await failOnce();
+  assert.equal(p.status().kind, 'error');
+  assert.equal(p.status().detail, 'GPU 연결이 끊어졌습니다.');
+  p.advance(60000); p.poll(); await feed(20);
+  assert.equal(p.engines.length, 3);
+  assert(p.engines.every(engine => engine.closed) && p.frames.every(frame => frame.closed));
+
+  // A retry that played for a while succeeded: the next failure starts over.
+  const q = await player(60, {}, true, {hz: 60});
+  let m = 0;
+  const play = async count => {
+    for (let i = 0; i < count; i++) { q.frame(Math.round(m++ * 1e6 / 30)); await settle(); }
+  };
+  const lose = async () => { q.faults.inference = Error('lost'); await play(2); q.faults.inference = null; };
+  await play(20); await lose();
+  q.advance(2000); q.poll(); await play(20); q.poll();
+  assert.equal(q.status().kind, 'running');
+  await play(20); q.advance(30001); q.poll();
+  await lose();
+  q.advance(2000); q.poll(); await play(20);
+  assert.equal(q.engines.length, 3);
+});
+
+test('frames that cannot be read and HDR video are not retried', async () => {
+  const feed = async p => {
+    for (let i = 0; i < 20; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  };
+  const blocked = await player(60, {}, true, {hz: 60});
+  blocked.faults.draw = Object.assign(Error('tainted'), {name: 'SecurityError'});
+  await feed(blocked);
+  assert.equal(blocked.status().kind, 'error');
+  assert.match(blocked.status().detail, /교차 출처/);
+  blocked.faults.draw = null;
+  blocked.advance(60000); blocked.poll(); await feed(blocked);
+  assert.equal(blocked.status().kind, 'error');
+  assert(blocked.engines.length === 1 && blocked.engines[0].closed);
+
+  const hdr = await player(60, {}, true, {hz: 60});
+  hdr.faults.transfer = 'pq';
+  await feed(hdr);
+  assert.equal(hdr.status().kind, 'original');
+  assert.match(hdr.status().detail, /HDR/);
+  hdr.advance(60000); hdr.poll(); await feed(hdr);
+  assert.equal(hdr.status().kind, 'original');
+  assert.equal(hdr.engines.length, 0);
 });

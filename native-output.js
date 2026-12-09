@@ -263,7 +263,8 @@
     function enqueue(bytes) {
       queuedBytes += bytes.byteLength;
       if (queue.length >= 120 || queuedBytes > 32 * 1024 * 1024) {
-        throw new Error("브라우저 동영상 출력이 인코딩 속도를 따라가지 못했습니다.");
+        // No fault that passes: playback.js keeps the original for this video.
+        throw Object.assign(new Error("브라우저 동영상 출력이 인코딩 속도를 따라가지 못해 원본을 재생합니다."), { original: true });
       }
       queue.push(bytes);
       pump();

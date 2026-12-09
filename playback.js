@@ -30,11 +30,27 @@
     return JSON.stringify([location.pathname, new URLSearchParams(location.search).get('v'),
       source.currentSrc, source.videoWidth, source.videoHeight]);
   }
-  function fail(job, error) {
+  // How playback ended for a video, kept until the video or a setting changes: an error, or
+  // the original playing better. A failure that may pass, such as a lost GPU device, is tried
+  // again after each of these delays.
+  const retryDelays = [2000, 10000];
+  const original = detail => Object.assign(Error(detail), {original: true});
+  function conclude(job, kind, detail, retry = false) {
     if (session !== job) return;
-    lastFailure = {key: job.key, source: job.source, stream: job.stream, detail: reason(error)};
+    const attempts = lastFailure?.retrying && sameSource(lastFailure, job) ? lastFailure.attempts : 0;
+    lastFailure = {key: job.key, source: job.source, stream: job.stream, kind, detail, attempts, retrying: false,
+      retryAt: retry && attempts < retryDelays.length ? performance.now() + retryDelays[attempts] : null};
     stop();
-    report('error', lastFailure.detail);
+    reportOutcome();
+  }
+  function reportOutcome() {
+    if (lastFailure.retryAt === null) report(lastFailure.kind, lastFailure.detail);
+    else report('waiting', lastFailure.detail + ' 잠시 후 다시 시도합니다.');
+  }
+  function fail(job, error) {
+    // Frames that a page does not let us read stay unreadable.
+    conclude(job, error?.original ? 'original' : 'error', reason(error),
+      !error?.original && error?.name !== 'SecurityError');
   }
   function discardWarm() {
     if (!warm) return;
@@ -225,6 +241,8 @@
       this.interpolationTotalMs = 0;
       this.sampledCount = 0;
       this.sampledTotalMs = 0;
+      this.skipped = 0;
+      this.behind = 0;
       this.shown = false;
       this.created = this.lastPresentation = performance.now();
       this.callback = (_, meta) => this.onFrame(meta);
@@ -370,12 +388,12 @@
     }
 
     async initialize() {
-      if (this.inputFps < 0.99) throw Error('약 1 fps 미만의 입력은 원본으로 재생합니다.');
+      if (this.inputFps < 0.99) throw original('약 1 fps 미만의 입력은 원본으로 재생합니다.');
       const width = this.source.videoWidth, height = this.source.videoHeight;
       const probe = new VideoFrame(this.source, {timestamp: 0});
       try {
         if (['pq', 'hlg', 'smpte2084', 'arib-std-b67'].includes(probe.colorSpace.transfer)) {
-          throw Error('HDR 원본이 감지되어 원래 HDR 영상을 재생합니다. RTX Video HDR 시험에는 SDR 원본을 사용하세요.');
+          throw original('HDR 영상은 보간하지 않고 원본으로 재생합니다.');
         }
       } finally { probe.close(); }
       // Both original and inferred frames must start with the same YUV-to-RGB
@@ -417,6 +435,8 @@
       this.outputStarted = this.lastPresentation;
       this.sampleAt = performance.now();
       this.lastTotal = 0;
+      this.sampledSequence = this.lastSequence;
+      this.sampledSkipped = this.skipped;
       report('warming', '기본 플레이어에서 보간 결과의 재생을 기다리는 중입니다.');
       this.watchForPresentation();
     }
@@ -460,6 +480,7 @@
         if (!previous || this.resetGrid || sequence !== this.previousSequence + 1 || delta >= this.cadence.maxGapUs) {
           // Do not synthesize across missing source frames. Restart the grid at
           // the newest available original, without building a catch-up queue.
+          if (previous && sequence > this.previousSequence + 1) this.skipped += sequence - this.previousSequence - 1;
           this.origin = timestamp;
           this.nextTick = 1;
           this.resetGrid = false;
@@ -542,20 +563,33 @@
         this.interpolationMs = count ? (this.interpolationTotalMs - this.sampledTotalMs) / count : null;
         this.sampledCount = this.interpolationCount;
         this.sampledTotalMs = this.interpolationTotalMs;
+        // Fewer frames on screen than the source presents, or source frames that the pipeline
+        // never got to, look worse than the original does.
+        const presented = this.lastSequence - this.sampledSequence;
+        const behind = this.shown && presented > 0 &&
+          (total - this.lastTotal < 0.9 * presented || this.skipped - this.sampledSkipped > 0.1 * presented);
+        this.behind = behind ? this.behind + 1 : 0;
+        this.sampledSequence = this.lastSequence;
+        this.sampledSkipped = this.skipped;
         this.sampleAt = now;
         this.lastTotal = total;
       }
+      // A retry that has played for a while succeeded: a later failure gets its own retries.
+      if (lastFailure?.retrying && this.shown && now - this.outputStarted > 30000) lastFailure = null;
       if (this.shown && now - this.lastPresentation > 750) {
         this.view.hide();
         this.shown = false;
         report('warming', '출력이 버퍼링되어 원본을 표시 중입니다.');
         this.watchForPresentation();
       }
-      if (!document.hidden && !this.source.paused && this.source.readyState >= 3 &&
+      const retryHint = ' 영상 화질이나 목표 FPS를 낮추면 다시 시도합니다.';
+      if (this.behind >= 3) {
+        conclude(this, 'original', '보간 영상이 원본보다 적은 프레임으로 표시되어 원본을 재생합니다.' + retryHint);
+      } else if (!document.hidden && !this.source.paused && this.source.readyState >= 3 &&
           now - this.lastPresentation > 8000) {
         fail(this, Error('기본 동영상 출력이 진행되지 않아 원본으로 복귀했습니다. 팝업에서 껐다 켜면 다시 시도합니다.'));
       } else if (!this.generated && !this.source.paused && this.source.readyState >= 3 && now - this.outputStarted > 6000) {
-        fail(this, Error('연속된 두 프레임을 시간 안에 보간할 수 없습니다. 영상 화질을 낮춘 뒤 자동 적용을 껐다 켜 주세요.'));
+        conclude(this, 'original', '연속된 두 프레임을 시간 안에 보간할 수 없어 원본을 재생합니다.' + retryHint);
       }
     }
 
@@ -611,9 +645,13 @@
     const scope = source.getRootNode();
     if (document.pictureInPictureElement || scope.pictureInPictureElement) return idle('PIP 창에서는 원본을 재생합니다.', 'original');
     const key = sourceKey(source);
-    if (lastFailure?.key === key && lastFailure.source === source && lastFailure.stream === source.srcObject) {
-      stop();
-      return report('error', lastFailure.detail);
+    if (lastFailure && !lastFailure.retrying && sameSource(lastFailure, {source, key, stream: source.srcObject})) {
+      if (lastFailure.retryAt === null || performance.now() < lastFailure.retryAt) {
+        stop();
+        return reportOutcome();
+      }
+      lastFailure.retrying = true;
+      lastFailure.attempts++;
     }
     if (session?.source === source && session.key === key && session.stream === source.srcObject) { session.monitor(); return; }
     if (session) stop();
