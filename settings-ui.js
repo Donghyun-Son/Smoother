@@ -16,7 +16,11 @@
   const error = document.getElementById('fps-error');
   const output = document.getElementById('output-mode');
   const align = document.getElementById('align-fps');
-  const controls = {outputMode: output, alignFps: align};
+  const resolution = document.getElementById('skip-resolution');
+  for (const {width, height} of SmootherResolution.presets) {
+    resolution.add(new Option(`${height}p (${width} × ${height})`, String(height)));
+  }
+  const controls = {outputMode: output, alignFps: align, skipResolution: resolution};
   const selected = {};
   let saved;
 
@@ -34,6 +38,9 @@
     const el = controls[key];
     if (key === 'alignFps') {
       selected[key] = el.checked = value !== false;
+    } else if (key === 'skipResolution') {
+      selected[key] = SmootherResolution.presetFor(value)?.height ?? 0;
+      el.value = String(selected[key]);
     } else {
       selected[key] = el.value = value === 'lowLatency' ? value : 'compatibility';
     }
@@ -42,7 +49,7 @@
 
   for (const [key, el] of Object.entries(controls)) {
     el.addEventListener('change', async () => {
-      const value = el === align ? el.checked : el.value;
+      const value = el === align ? el.checked : el === resolution ? Number(el.value) : el.value;
       el.disabled = true;
       try {
         await chrome.storage.local.set({[key]: value});
@@ -96,7 +103,7 @@
       if (changes[key]) showSetting(key, changes[key].newValue);
     }
   });
-  chrome.storage.local.get({targetFps: 'auto', outputMode: 'compatibility', alignFps: true}).then(prefs => {
+  chrome.storage.local.get({targetFps: 'auto', outputMode: 'compatibility', alignFps: true, skipResolution: 0}).then(prefs => {
     if (saved === undefined) show(prefs.targetFps);
     for (const key of Object.keys(controls)) {
       if (!Object.hasOwn(selected, key)) showSetting(key, prefs[key]);

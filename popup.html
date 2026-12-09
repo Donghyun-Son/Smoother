@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="ui.css">
   <link rel="stylesheet" href="popup.css">
   <script defer src="messages.js"></script>
+  <script defer src="resolution.js"></script>
   <script defer src="saved-sites.js"></script>
   <script defer src="settings-ui.js"></script>
   <script defer src="popup.js"></script>
@@ -74,12 +75,18 @@
           <button id="auto-fps" type="button" data-i18n="restoreAuto" hidden disabled>Reset to auto (2×)</button>
         </form>
         <label class="align-setting"><input id="align-fps" type="checkbox" disabled><span data-i18n="alignFps">Align target to a multiple of source FPS</span></label>
-        <label class="output-control"><span data-i18n="outputMode">Output method</span>
+        <label class="select-setting"><span data-i18n="outputMode">Output method</span>
           <select id="output-mode" disabled>
             <option value="compatibility" data-i18n="outputCompatibilityOption">Compatibility (default)</option>
             <option value="lowLatency" data-i18n="outputLowLatencyOption">Low latency</option>
           </select>
         </label>
+        <label class="select-setting"><span data-i18n="skipResolution">Maximum interpolation resolution</span>
+          <select id="skip-resolution" aria-describedby="resolution-hint" disabled>
+            <option value="0" data-i18n="noResolutionLimit">No limit</option>
+          </select>
+        </label>
+        <p class="hint" id="resolution-hint" data-i18n="skipResolutionHint">Videos with more pixels per frame (width × height) than the selected resolution play as the original.</p>
       </div>
     </details>
     <p id="fps-error" role="alert" hidden></p>
@@ -87,6 +94,7 @@
       <summary><span class="summary-icon meter-icon" aria-hidden="true"></span><span data-i18n="playbackDetails">Playback details</span></summary>
       <div class="panel-content">
         <dl>
+          <dt data-i18n="labelSourceResolution">Source resolution</dt><dd id="source-resolution">—</dd>
           <dt data-i18n="labelModel">Interpolation model</dt><dd id="model"></dd>
           <dt data-i18n="labelBackend">Inference backend</dt><dd id="backend" data-i18n="backendWaiting">Waiting</dd>
         </dl>

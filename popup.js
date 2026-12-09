@@ -220,6 +220,8 @@ function render(state) {
     showText('output-rate', formatRate(state.outputFps, 1));
   }
   const diagnostics = mode === 'off' ? undefined : state;
+  showText('source-resolution', diagnostics?.width > 0 && diagnostics.height > 0
+    ? diagnostics.width + ' × ' + diagnostics.height : '—');
   const backend = diagnostics?.backendName ? [diagnostics.backendName, diagnostics.precision].filter(Boolean).join(' · ')
     : diagnostics?.kind === 'warming' ? t('backendPreparing')
     : diagnostics?.kind === 'waiting' ? t('backendWaiting') : t('backendUnused');

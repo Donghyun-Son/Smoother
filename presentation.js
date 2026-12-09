@@ -22,7 +22,52 @@
     return size;
   }
 
-  function create(source, onAvailable) {
+  function isNativeFullscreen(source, root = source.getRootNode()) {
+    return source.ownerDocument.fullscreenElement === source || root.fullscreenElement === source;
+  }
+
+  // Watch the source even while its resolution is excluded and there is no output view.
+  function watchControls(source, onChange) {
+    const events = new AbortController();
+    let interactionUntil = 0, overControls = false, lastBlocked = false, timer;
+    function blocked() {
+      return (overControls || performance.now() < interactionUntil) &&
+        (source.controls || isNativeFullscreen(source));
+    }
+    function notify() {
+      const value = blocked();
+      if (lastBlocked !== value) {
+        lastBlocked = value;
+        onChange();
+      }
+    }
+    function interaction(e) {
+      if (e.type === 'pointerleave' || e.type === 'blur') {
+        overControls = false;
+        interactionUntil = 0;
+      } else {
+        if (!source.controls && !isNativeFullscreen(source)) return;
+        if (e.type.startsWith('pointer')) {
+          const rect = source.getBoundingClientRect();
+          overControls = e.pointerType !== 'touch' && e.clientY >= rect.bottom - Math.min(65, rect.height / 3);
+        }
+        interactionUntil = performance.now() + 3200;
+      }
+      clearTimeout(timer);
+      if (interactionUntil && !overControls) timer = setTimeout(notify, 3250);
+      notify();
+    }
+    for (const type of ['pointerenter', 'pointermove', 'pointerdown', 'pointerup', 'pointerleave',
+      'focus', 'blur', 'keydown', 'contextmenu']) {
+      source.addEventListener(type, interaction, {signal: events.signal, capture: true, passive: true});
+    }
+    return {
+      get blocked() { return blocked(); },
+      close() { events.abort(); clearTimeout(timer); }
+    };
+  }
+
+  function create(source, onAvailable, controls) {
     const doc = source.ownerDocument;
     const win = doc.defaultView;
     const host = doc.createElement('span');
@@ -45,7 +90,7 @@
     let blockedSince = null;
     let savedOpacity, savedPriority;
     const originalMarker = source.getAttribute(marker);
-    let interactionUntil = 0, overControls = false, interactionTimer, raf;
+    let raf;
     let attemptedFullscreenLayer = false;
     const events = new AbortController();
     const on = (element, type, handler, capture = false) =>
@@ -101,10 +146,6 @@
       updateCaptions();
     }
 
-    function isNativeFullscreen(root = source.getRootNode()) {
-      return doc.fullscreenElement === source || root.fullscreenElement === source;
-    }
-
     function placeFullscreenLayer(fullscreen) {
       if (fullscreen && !attemptedFullscreenLayer) {
         attemptedFullscreenLayer = true;
@@ -127,12 +168,10 @@
 
     function canCover() {
       const root = source.getRootNode();
-      const nativeFullscreen = isNativeFullscreen(root);
+      const nativeFullscreen = isNativeFullscreen(source, root);
       const pip = doc.pictureInPictureElement === source || root.pictureInPictureElement === source;
       const layerReady = !nativeFullscreen || (host.popover === 'manual' && host.matches(':popover-open'));
-      const nativeControls = source.controls || nativeFullscreen;
-      return !closed && layoutOK && captionsReadable && layerReady && !pip &&
-        (!nativeControls || (!overControls && performance.now() >= interactionUntil));
+      return !closed && layoutOK && captionsReadable && layerReady && !pip && !controls.blocked;
     }
 
     function refresh() {
@@ -181,7 +220,7 @@
         if (observedParent) ro.observe(observedParent);
       }
       if (host.slot !== source.slot) host.slot = source.slot;
-      const nativeFullscreen = isNativeFullscreen();
+      const nativeFullscreen = isNativeFullscreen(source);
       placeFullscreenLayer(nativeFullscreen);
       const css = win.getComputedStyle(source);
       const rect = source.getBoundingClientRect();
@@ -237,25 +276,6 @@
       refresh();
     }
 
-    function interaction(e) {
-      if (!source.controls && !isNativeFullscreen()) return;
-      if (e.type === 'pointerleave' || e.type === 'blur') {
-        overControls = false;
-        interactionUntil = 0;
-      } else {
-        if (e.type.startsWith('pointer')) {
-          const rect = source.getBoundingClientRect();
-          // Keep the original visible as long as the pointer is over the
-          // browser's native controls, including when the pointer stops moving.
-          overControls = e.pointerType !== 'touch' && e.clientY >= rect.bottom - Math.min(65, rect.height / 3);
-        }
-        interactionUntil = performance.now() + 3200;
-      }
-      clearTimeout(interactionTimer);
-      if (interactionUntil) interactionTimer = setTimeout(refresh, 3250);
-      refresh();
-    }
-
     function close() {
       if (closed) return;
       closed = true;
@@ -265,7 +285,6 @@
       events.abort();
       for (const track of watchedTracks) track.removeEventListener('cuechange', updateCaptions);
       watchedTracks.clear();
-      clearTimeout(interactionTimer);
       if (raf) win.cancelAnimationFrame(raf);
       placeFullscreenLayer(false);
       host.remove();
@@ -274,8 +293,6 @@
     on(source.textTracks, 'addtrack', watchTracks);
     on(source.textTracks, 'removetrack', watchTracks);
     on(source.textTracks, 'change', updateCaptions);
-    for (const type of ['pointerenter', 'pointermove', 'pointerdown', 'pointerup', 'pointerleave',
-      'focus', 'blur', 'keydown', 'contextmenu']) on(source, type, interaction, true);
     for (const type of ['enterpictureinpicture', 'leavepictureinpicture', 'resize']) on(source, type, schedule);
     on(doc, 'fullscreenchange', schedule, true);
     on(host, 'toggle', schedule);
@@ -287,7 +304,7 @@
     position();
     watchTracks();
     return {
-      video, position, close,
+      video, position, refresh, close,
       show() { requested = true; refresh(); },
       hide() { requested = false; refresh(); },
       get visible() { return visible; },
@@ -295,5 +312,5 @@
     };
   }
 
-  globalThis.NativeRifePresentation = Object.freeze({ create });
+  globalThis.NativeRifePresentation = Object.freeze({watchControls, create});
 })();

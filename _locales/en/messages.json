@@ -143,11 +143,23 @@
   "alignFps": {
     "message": "Align fixed target to a multiple of source FPS"
   },
+  "skipResolution": {
+    "message": "Maximum interpolation resolution"
+  },
+  "noResolutionLimit": {
+    "message": "No limit"
+  },
+  "skipResolutionHint": {
+    "message": "Videos with more pixels per frame (width × height) than the selected resolution play as the original."
+  },
   "checkingTab": {
     "message": "Checking the tab…"
   },
   "labelModel": {
     "message": "Interpolation model"
+  },
+  "labelSourceResolution": {
+    "message": "Source resolution"
   },
   "labelBackend": {
     "message": "Inference backend"
@@ -286,6 +298,10 @@
   },
   "hdrOriginal": {
     "message": "HDR video is not interpolated and plays as the original."
+  },
+  "originalResolutionLimit": {
+    "message": "This $1 × $2 video has more pixels than the $3 × $4 limit, so the original plays.",
+    "description": "$1 and $2 are the source width and height. $3 and $4 are the width and height of the selected resolution."
   },
   "inputTooSlow": {
     "message": "Input under about 1 fps plays as the original."

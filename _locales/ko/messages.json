@@ -143,11 +143,23 @@
   "alignFps": {
     "message": "고정 목표를 원본 FPS의 가까운 배수에 맞춤"
   },
+  "skipResolution": {
+    "message": "보간 최대 해상도"
+  },
+  "noResolutionLimit": {
+    "message": "제한 없음"
+  },
+  "skipResolutionHint": {
+    "message": "원본의 화소 수(가로 × 세로)가 선택한 해상도의 화소 수를 초과하면 보간을 건너뜁니다."
+  },
   "checkingTab": {
     "message": "탭 상태를 확인하는 중…"
   },
   "labelModel": {
     "message": "보간 모델"
+  },
+  "labelSourceResolution": {
+    "message": "원본 해상도"
   },
   "labelBackend": {
     "message": "추론 백엔드"
@@ -286,6 +298,10 @@
   },
   "hdrOriginal": {
     "message": "HDR 영상은 보간하지 않고 원본으로 재생합니다."
+  },
+  "originalResolutionLimit": {
+    "message": "$1 × $2 영상은 $3 × $4보다 화소 수가 많아 원본으로 재생합니다.",
+    "description": "$1 and $2 are the source width and height. $3 and $4 are the width and height of the selected resolution."
   },
   "inputTooSlow": {
     "message": "약 1 fps 미만의 입력은 원본으로 재생합니다."

@@ -6,7 +6,7 @@ importScripts('messages.js', 'saved-sites.js');
 const t = SmootherText;
 
 const sites = {origins: ['https://*/*', 'http://*/*']};
-const scripts = ['messages.js', 'engine/rife.js', 'engine/adapter.js', 'direct-output.js', 'native-output.js',
+const scripts = ['messages.js', 'resolution.js', 'engine/rife.js', 'engine/adapter.js', 'direct-output.js', 'native-output.js',
   'media-sites.js', 'presentation.js', 'playback.js'];
 const id = 'smoother';
 const managerPage = chrome.runtime.getURL('sites.html');
@@ -109,6 +109,9 @@ async function apply() {
   if (wanted && !registered.length) {
     await chrome.scripting.registerContentScripts([{id, matches: sites.origins, js: scripts, allFrames: true,
       matchOriginAsFallback: true, runAt: 'document_idle'}]);
+    await addToOpenTabs();
+  } else if (wanted && registered[0].js?.join() !== scripts.join()) {
+    await chrome.scripting.updateContentScripts([{id, js: scripts}]);
     await addToOpenTabs();
   } else if (!wanted && registered.length) {
     await chrome.scripting.unregisterContentScripts({ids: [id]});

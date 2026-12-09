@@ -1,8 +1,9 @@
 (() => {
   'use strict';
   // The background script adds these scripts to pages that are already open, and tells from
-  // this mark which frames have them. A frame must not get a second player.
-  if (globalThis.SmootherLoaded) return;
+  // this mark which frames have them. An older registration may run before the background
+  // has updated its script list. Leave that frame unmarked so the full list can run.
+  if (globalThis.SmootherLoaded || !globalThis.SmootherResolution) return;
   globalThis.SmootherLoaded = true;
   const t = SmootherText;
 
@@ -10,12 +11,14 @@
   let targetPreference = 'auto';
   let alignFps = true;
   let outputMode = 'compatibility';
+  let resolutionLimit;
   let disabledSites = new Set();
   let site;
   let session = null;
   let warm = null;
   let blockedView = null;
   let watched = null;
+  let controls;
   let wakeEvents;
   let stalledSource = null;
   let lastFailure = null;
@@ -74,7 +77,9 @@
     clearTimeout(record.timer);
     return record;
   }
-  function stop(keepWarm = false) {
+  function stop(keepForResume = false) {
+    // A paused or stalled video can change size while its engine is parked.
+    const keepWarm = keepForResume && watched && !exceedsResolutionLimit(watched);
     if (!keepWarm) {
       blockedView?.close();
       blockedView = null;
@@ -83,9 +88,7 @@
     session = null;
     if (!keepWarm || old) discardWarm();
     if (old) {
-      // Keep listening for controls or captions to clear, even across a pause
-      // or seek. A new view would lose a stationary pointer's position.
-      if (keepWarm && old.view?.blockedSince != null) {
+      if (keepWarm && old.source === watched && old.view?.blockedSince != null) {
         blockedView = old.view;
         old.view = null;
         blockedView.hide();
@@ -104,11 +107,20 @@
   function watch(source) {
     if (watched === source) return;
     if (blockedView) stop();
+    controls?.close();
+    controls = null;
     wakeEvents?.abort();
     watched = source;
     stalledSource = null;
     if (source) {
+      controls = NativeRifePresentation.watchControls(source, () => {
+        const view = session?.view || blockedView;
+        if (view) view.refresh();
+        else if (!session && !controls.blocked) check();
+      });
       wakeEvents = new AbortController();
+      // A quality change can also make a video eligible while no session is running.
+      source.addEventListener('resize', check, {signal: wakeEvents.signal});
       for (const event of ['playing', 'seeked', 'loadeddata']) {
         source.addEventListener(event, () => {
           if (event === 'playing' || source.readyState >= 3) stalledSource = null;
@@ -119,6 +131,9 @@
   }
   function validTarget(value) {
     return Number.isFinite(value) && value >= 1 && value <= 240 ? value : 'auto';
+  }
+  function exceedsResolutionLimit(source) {
+    return resolutionLimit !== undefined && source.videoWidth * source.videoHeight > resolutionLimit.pixels;
   }
   function estimateInterval(samples) {
     // A single step from one constant rate to another yields one boundary;
@@ -267,7 +282,7 @@
 
     start() {
       // Media events from a player inside a shadow root need not reach the document.
-      for (const event of ['pause', 'seeking', 'emptied', 'ended', 'ratechange', 'waiting', 'resize', 'loadstart']) {
+      for (const event of ['pause', 'seeking', 'emptied', 'ended', 'ratechange', 'waiting', 'loadstart']) {
         this.source.addEventListener(event, () => {
           if (session === this) {
             if (event === 'waiting') stalledSource = this.source;
@@ -373,6 +388,8 @@
 
     onFrame(meta) {
       if (this.disposed) return;
+      // The new size may already be visible before the media element dispatches resize.
+      if (exceedsResolutionLimit(this.source)) return check();
       this.frameRequest = this.source.requestVideoFrameCallback(this.callback);
       const timestamp = Math.round(meta.mediaTime * 1e6);
       if (!Number.isFinite(timestamp)) return;
@@ -426,7 +443,7 @@
       const engine = await this.engineReady;
       if (this.disposed) return;
       this.engine = engine;
-      this.view = NativeRifePresentation.create(this.source, resumeIfUncovered);
+      this.view = NativeRifePresentation.create(this.source, resumeIfUncovered, controls);
       this.video = this.view.video;
       const out = await YTRifeNativeOutput.create({
         video: this.video, sourceVideo: this.source, outputMode, width, height,
@@ -642,8 +659,8 @@
     }
   }
 
-  function idle(detail, kind = 'waiting', keepWarm = false) {
-    stop(keepWarm);
+  function idle(detail, kind = 'waiting', keepForResume = false) {
+    stop(keepForResume);
     report(kind, detail);
   }
   function resumeIfUncovered() {
@@ -667,7 +684,7 @@
     const source = NativeRifeSites.findVideo();
     watch(source);
     if (!source || source === stalledSource || source.paused || source.ended || source.seeking ||
-        source.readyState < 2 || !source.videoWidth) {
+        source.readyState < 2 || !source.videoWidth || !source.videoHeight) {
       const reusable = source && !source.ended && (blockedView || (session || warm)?.source === source);
       return idle(t('playToStart'), 'waiting', reusable);
     }
@@ -680,6 +697,10 @@
     if (source.playbackRate <= 0) return idle(t('forwardOnly'));
     const scope = source.getRootNode();
     if (document.pictureInPictureElement || scope.pictureInPictureElement) return idle(t('pictureInPicture'), 'original');
+    if (exceedsResolutionLimit(source)) {
+      return idle(t('originalResolutionLimit', source.videoWidth, source.videoHeight,
+        resolutionLimit.width, resolutionLimit.height), 'original');
+    }
     if (blockedView) {
       blockedView.position();
       if (blockedView.blockedSince !== null) return report('original', t('presentationBlocked'));
@@ -699,6 +720,7 @@
     }
     if (session?.source === source && session.key === key && session.stream === source.srcObject) { session.monitor(); return; }
     if (session) stop();
+    if (controls.blocked) return report('original', t('presentationBlocked'));
     if (!globalThis.VideoFrame || !navigator.gpu || !source.requestVideoFrameCallback ||
         ((outputMode !== 'lowLatency' || !YTRifeNativeOutput.supportsDirect()) &&
           (!globalThis.VideoEncoder || !globalThis.MediaSource))) {
@@ -731,7 +753,7 @@
   }
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     const snapshot = () => ({...state, ...session?.stats(),
-      visible: session?.view?.visible, width: session?.source.videoWidth, height: session?.source.videoHeight,
+      visible: session?.view?.visible, width: watched?.videoWidth, height: watched?.videoHeight,
       site: enabled ? site : undefined});
     if (message?.type === 'rife-status') reply(snapshot());
     if (message?.type === 'rife-collect' && sender.id === chrome.runtime.id) {
@@ -740,7 +762,7 @@
     }
   });
   const defaults = {interpolationEnabled: false, targetFps: 'auto', alignFps: true, outputMode: 'compatibility',
-    disabledSites: []};
+    skipResolution: 0, disabledSites: []};
   function applySettings(prefs) {
     if ('disabledSites' in prefs) {
       const sites = new Set(Array.isArray(prefs.disabledSites) ? prefs.disabledSites : []);
@@ -753,6 +775,7 @@
     if ('targetFps' in prefs) targetPreference = validTarget(prefs.targetFps);
     if ('alignFps' in prefs) alignFps = prefs.alignFps !== false;
     if ('outputMode' in prefs) outputMode = prefs.outputMode === 'lowLatency' ? 'lowLatency' : 'compatibility';
+    if ('skipResolution' in prefs) resolutionLimit = SmootherResolution.presetFor(prefs.skipResolution);
     lastFailure = null;
     if (!enabled) {
       if (pageEvents) {
@@ -767,7 +790,8 @@
       return;
     }
     if (!pageEvents) watchPage();
-    if (session) stop(true);
+    // Only changes to the output configuration need a fresh session if the source is still eligible.
+    if (session && ('targetFps' in prefs || 'alignFps' in prefs || 'outputMode' in prefs)) stop(true);
     check();
   }
   let startupChanges = {};

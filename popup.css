@@ -126,9 +126,10 @@ summary:hover { color: var(--accent); }
 .sliders-icon::after { top: 9px; left: 9px; }
 .meter-icon { background: linear-gradient(currentColor, currentColor) 2px 8px / 2px 6px no-repeat, linear-gradient(currentColor, currentColor) 7px 2px / 2px 12px no-repeat, linear-gradient(currentColor, currentColor) 12px 5px / 2px 9px no-repeat; }
 .panel-content { padding: 2px 2px 14px; }
-#fps-setting, .output-control { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 10px; font-size: 13px; }
+#fps-setting, .select-setting { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 10px; font-size: 13px; }
+.select-setting + .select-setting { margin-top: 9px; }
 .fps-controls { display: flex; align-items: center; gap: 5px; }
-#target-fps, #output-mode, #apply-fps { min-height: 32px; border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; color: var(--ink); background: var(--field); }
+#target-fps, .select-setting select, #apply-fps { min-height: 32px; border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; color: var(--ink); background: var(--field); }
 #target-fps { width: 8.2em; font-variant-numeric: tabular-nums; }
 #target-fps::placeholder { color: var(--muted); opacity: 1; }
 #apply-fps { background: var(--ink); border-color: var(--ink); color: var(--paper); font-weight: 600; }

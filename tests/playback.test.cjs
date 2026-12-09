@@ -7,6 +7,8 @@ const {test} = require('node:test');
 const {runInNewContext} = require('node:vm');
 const {text} = require('./text.cjs');
 
+const resolution = readFileSync(join(__dirname, '..', 'resolution.js'), 'utf8');
+const presentation = readFileSync(join(__dirname, '..', 'presentation.js'), 'utf8');
 const playback = readFileSync(join(__dirname, '..', 'playback.js'), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -27,7 +29,8 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
   class MediaStream {}
   const source = Object.assign(new EventTarget(), {
     videoWidth: 64, videoHeight: 64, playbackRate: 1, readyState: 4,
-    getRootNode: () => ({}),
+    ownerDocument: document, getRootNode: () => document,
+    getBoundingClientRect: () => ({top: 0, bottom: 360, height: 360}),
     requestVideoFrameCallback(fn) { callback = fn; return frameNumber; },
     cancelVideoFrameCallback() { callback = null; }
   });
@@ -56,21 +59,6 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
         onChanged: {addListener(fn) { storageListener = fn; }}}
     },
     NativeRifeSites: {findVideo() { searches++; return source; }, isAdVideo: () => false, disconnect() { disconnects++; }},
-    NativeRifePresentation: {create(_, onAvailable) {
-      const view = {
-        video: {
-          readyState: 2, probe: null,
-          requestVideoFrameCallback(fn) { this.probe = fn; return 1; },
-          cancelVideoFrameCallback() { this.probe = null; }
-        },
-        blockedSince: null,
-        block() { this.blockedSince = clock; },
-        uncover() { this.blockedSince = null; onAvailable(); },
-        show() {}, hide() {}, position() {}, close() { this.closed = true; }
-      };
-      views.push(view);
-      return view;
-    }},
     YTRifeNativeOutput: {supportsDirect: () => true, create: async options => {
       outputs.push(options);
       let firstTimestampUs = null;
@@ -110,6 +98,30 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
       return engine;
     }}
   };
+  // Exercise the source's real pointer listeners; only the rendered overlay is a double.
+  runInNewContext(presentation, context);
+  context.NativeRifePresentation = {...context.NativeRifePresentation, create(_, onAvailable, controls) {
+    let covered = false;
+    const view = {
+      video: {
+        readyState: 2, probe: null,
+        requestVideoFrameCallback(fn) { this.probe = fn; return 1; },
+        cancelVideoFrameCallback() { this.probe = null; }
+      },
+      blockedSince: null,
+      refresh() {
+        if (covered || controls.blocked) this.blockedSince ??= clock;
+        else if (this.blockedSince !== null) { this.blockedSince = null; onAvailable(); }
+      },
+      block() { covered = true; this.refresh(); },
+      uncover() { covered = false; this.refresh(); },
+      show() {}, hide() {}, position() {}, close() { this.closed = true; }
+    };
+    view.refresh();
+    views.push(view);
+    return view;
+  }};
+  runInNewContext(resolution, context);
   runInNewContext(playback, context);
   await settle();
   return {
@@ -138,7 +150,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
       frameNumber += count;
       callback?.(0, {mediaTime: us / 1e6, presentedFrames: frameNumber});
     },
-    event(name) { source.dispatchEvent(new Event(name)); },
+    event(name, properties) { source.dispatchEvent(Object.assign(new Event(name), properties)); },
     poll() {
       const entry = [...timers].find(([, timer]) => timer.ms === 300 || timer.ms === 850);
       if (entry) { timers.delete(entry[0]); entry[1].fn(); }
@@ -201,6 +213,160 @@ test('same or lower target keeps the source, including millisecond-quantized vid
     for (let i = 0; i < 12; i++) { p.frame(1000 * Math.round(i * 1000 / 60)); await settle(); }
     assert.equal(p.status().kind, 'original');
     assert.equal(p.engines.length, 0);
+  }
+});
+
+test('only source pixel counts above the selected resolution skip interpolation', async () => {
+  const cases = [
+    // Reference dimensions, source dimensions, and whether interpolation should be skipped.
+    [1920, 1080, 1920, 1080, false],
+    [1920, 1080, 1080, 1920, false],
+    [1920, 1080, 1440, 1440, false],
+    [1920, 1080, 1439, 1441, false], // One pixel below the reference area.
+    [1920, 1080, 1080, 1921, true],
+    [1920, 1080, 2560, 900, true],
+    [854, 480, 854, 480, false],
+    [854, 480, 855, 480, true],
+  ];
+  for (const [limitWidth, limitHeight, width, height, skip] of cases) {
+    const p = await player(60, {skipResolution: limitHeight}, false);
+    Object.assign(p.source, {videoWidth: width, videoHeight: height});
+    p.change('interpolationEnabled', true);
+    for (let i = 0; i < 20; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
+    assert.equal(p.status().width, width);
+    assert.equal(p.status().height, height);
+    if (skip) {
+      assert.equal(p.status().kind, 'original');
+      assert.equal(p.status().detail, text()('originalResolutionLimit', width, height, limitWidth, limitHeight));
+      assert.equal(p.frames.length, 0);
+      assert.equal(p.engines.length, 0);
+      assert.equal(p.outputs.length, 0);
+    } else {
+      assert(p.inferences.length > 0);
+    }
+  }
+});
+
+test('source resizes and cutoff changes switch between interpolation and the original during playback', async () => {
+  const p = await player(60, {skipResolution: 1440}, false);
+  let n = 0;
+  const feed = async count => {
+    for (let i = 0; i < count; i++) { p.frame(Math.round(n++ * 1e6 / 30)); await settle(); }
+  };
+  Object.assign(p.source, {videoWidth: 0, videoHeight: 0, readyState: 0});
+  p.change('interpolationEnabled', true);
+  assert.equal(p.status().kind, 'waiting');
+  Object.assign(p.source, {videoWidth: 1280, videoHeight: 720, readyState: 4});
+  p.event('loadeddata');
+  await feed(20);
+  assert(p.inferences.length > 0);
+  p.change('skipResolution', 720);
+  assert(!p.outputs[0].signal.aborted);
+
+  const release = p.holdInference();
+  await feed(2);
+  assert(p.engines[0].busy);
+  const written = p.writes.length;
+  Object.assign(p.source, {videoWidth: 1920, videoHeight: 1080});
+  await feed(1); // A new-size frame can arrive before the resize event.
+  assert.equal(p.status().kind, 'original');
+  p.event('resize');
+  assert(p.outputs[0].signal.aborted);
+  release(); await settle();
+  assert.equal(p.writes.length, written);
+  assert(p.engines[0].closed && p.frames.every(frame => frame.closed));
+  const captures = p.frames.length;
+  p.poll(); await feed(20);
+  assert.equal(p.frames.length, captures);
+
+  Object.assign(p.source, {videoWidth: 1280, videoHeight: 720});
+  p.event('resize'); await feed(20);
+  assert(p.writes.length > written);
+  p.change('skipResolution', 480);
+  assert.equal(p.status().kind, 'original');
+  assert(p.outputs[1].signal.aborted);
+  const before = p.inferences.length;
+  await feed(20);
+  assert.equal(p.inferences.length, before);
+  p.change('skipResolution', undefined); // Removing the saved limit restores the default.
+  await feed(20);
+  assert(p.inferences.length > before);
+});
+
+test('crossing the resolution limit releases the GPU and keeps stationary native controls visible', async () => {
+  for (const previous of ['active', 'parked', 'paused']) {
+    const p = await player(60, {skipResolution: 720}, false, {hz: 60});
+    let n = 0;
+    const feed = async count => {
+      for (let i = 0; i < count; i++) { p.frame(Math.round(n++ * 1e6 / 30)); await settle(); }
+    };
+    Object.assign(p.source, {videoWidth: 1280, videoHeight: 720, controls: true});
+    p.change('interpolationEnabled', true);
+    await feed(24); p.poll();
+    const view = p.views[0];
+    p.event('pointermove', {pointerType: 'mouse', clientY: 350});
+    assert.notEqual(view.blockedSince, null);
+    if (previous === 'parked') { p.advance(3600); p.poll(); }
+    if (previous === 'paused') { p.source.paused = true; p.event('pause'); }
+    assert.equal(p.outputs[0].signal.aborted, previous !== 'active');
+    assert(!p.engines[0].closed);
+
+    Object.assign(p.source, {videoWidth: 1920, videoHeight: 1080});
+    p.event('resize'); await settle();
+    assert(p.outputs[0].signal.aborted && p.engines[0].closed);
+    assert(view.closed);
+    assert(p.frames.every(frame => frame.closed));
+    if (p.source.paused) { p.source.paused = false; p.event('playing'); }
+    assert.equal(p.status().kind, 'original');
+    p.poll();
+
+    Object.assign(p.source, {videoWidth: 1280, videoHeight: 720});
+    p.event('resize'); await feed(24); p.poll();
+    assert.equal(p.status().detail, text()('presentationBlocked'));
+    assert.equal(p.outputs.length, 1);
+    assert.equal(p.engines.length, 1);
+    p.event('pointerleave'); await settle();
+    await feed(24); p.poll();
+    assert.equal(p.status().kind, 'running');
+    assert.equal(p.outputs.length, 2);
+  }
+});
+
+test('pointer entry and exit during excluded playback apply when the source becomes eligible', async () => {
+  for (const startsExcluded of [true, false]) {
+    const p = await player(60, {skipResolution: 720}, false, {hz: 60});
+    let n = 0;
+    const feed = async count => {
+      for (let i = 0; i < count; i++) { p.frame(Math.round(n++ * 1e6 / 30)); await settle(); }
+    };
+    const resize = (width, height) => {
+      Object.assign(p.source, {videoWidth: width, videoHeight: height});
+      p.event('resize');
+    };
+    p.source.controls = true;
+    if (startsExcluded) resize(1920, 1080);
+    else resize(1280, 720);
+    p.change('interpolationEnabled', true);
+    await feed(20); p.poll();
+    const initialOutputs = startsExcluded ? 0 : 1;
+    assert.equal(p.outputs.length, initialOutputs);
+    if (!startsExcluded) resize(1920, 1080);
+    assert.equal(p.status().kind, 'original');
+    p.event('pointerenter', {pointerType: 'mouse', clientY: 350});
+    p.advance(4000); p.poll();
+
+    resize(1280, 720); await feed(20); p.poll();
+    assert.equal(p.status().detail, text()('presentationBlocked'));
+    assert.equal(p.views.length, initialOutputs);
+    assert.equal(p.engines.length, initialOutputs);
+
+    resize(1920, 1080);
+    p.event('pointerleave'); await settle();
+    await feed(20); p.poll();
+    assert.equal(p.outputs.length, initialOutputs);
+    resize(1280, 720); await feed(20); p.poll();
+    assert.equal(p.outputs.length, initialOutputs + 1);
+    assert.equal(p.status().kind, 'running');
   }
 });
 
@@ -522,9 +688,10 @@ test('a briefly covered output stays warm; sustained cover drains work and resum
 
 test('a stationary pointer keeps output parked through pause, seek and warm engine expiry', async () => {
   const p = await player(60, {}, true, {hz: 60});
+  p.source.controls = true;
   for (let n = 0; n < 20; n++) { p.frame(Math.round(n * 1e6 / 30)); await settle(); }
   const view = p.views[0];
-  view.block();
+  p.event('pointerenter', {pointerType: 'mouse', clientY: 350});
   for (const [key, event, resume] of [['paused', 'pause', 'playing'], ['seeking', 'seeking', 'seeked']]) {
     p.source[key] = true; p.event(event);
     p.advance(1000); p.poll();
@@ -536,7 +703,7 @@ test('a stationary pointer keeps output parked through pause, seek and warm engi
     assert.equal(p.status().kind, 'original');
     assert.equal(p.outputs.length, 1);
   }
-  view.uncover(); await settle();
+  p.event('pointerleave'); await settle();
   for (let n = 40; n < 60; n++) { p.frame(Math.round(n * 1e6 / 30)); await settle(); }
   p.poll();
   assert(view.closed);
@@ -546,14 +713,15 @@ test('a stationary pointer keeps output parked through pause, seek and warm engi
 
 test('hiding the tab disconnects discovery, releases a blocked view, and rediscovers on return', async () => {
   const p = await player(60, {}, true, {hz: 60});
+  p.source.controls = true;
   for (let n = 0; n < 20; n++) { p.frame(Math.round(n * 1e6 / 30)); await settle(); }
   const view = p.views[0];
-  view.block(); p.advance(3600); p.poll();
+  p.event('pointermove', {pointerType: 'mouse', clientY: 350}); p.advance(3600); p.poll();
   p.setHidden(true);
   assert.equal(p.disconnects, 1);
   assert(view.closed);
   const activity = p.activity();
-  p.poll(); view.uncover(); await settle();
+  p.poll(); p.event('pointerleave'); await settle();
   assert.deepEqual(p.activity(), activity);
   assert(p.engines[0].closed);
   p.setHidden(false);

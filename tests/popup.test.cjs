@@ -7,25 +7,31 @@ const {test} = require('node:test');
 const {runInNewContext} = require('node:vm');
 const {text} = require('./text.cjs');
 
-const code = readFileSync(join(__dirname, '..', 'popup.js'), 'utf8');
+const scripts = ['messages.js', 'saved-sites.js', 'resolution.js', 'settings-ui.js', 'popup.js']
+  .map(file => readFileSync(join(__dirname, '..', file), 'utf8'));
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // The popup with stored settings, in front of a tab whose page reports the given state.
 async function popup(stored, state, locale = 'en', grant = true, session = {}, siteReply = {ok: true}) {
   const elements = new Map(), changed = [], requests = [], siteRequests = [];
+  const t = text(locale);
   let onMessage, refreshTick, accessAdded, accessRemoved, serial = 0;
   let hasAccess = stored.interpolationEnabled === true;
   const element = id => {
     if (!elements.has(id)) elements.set(id, Object.assign(new EventTarget(), {
-      dataset: {}, textContent: '', hidden: false, checked: false, disabled: false,
+      dataset: {}, textContent: '', hidden: false, checked: false, disabled: false, value: '', validity: {valid: true},
       setAttribute(name, value) { this[name] = value; }, removeAttribute(name) { delete this[name]; }
     }));
     return elements.get(id);
   };
+  const options = [];
+  element('skip-resolution').add = option => options.push(option);
   const context = {
-    document: {getElementById: element}, SmootherText: text(locale),
+    document: {getElementById: element, documentElement: {}, querySelectorAll: () => []},
+    Option: function(text, value) { return {text, value}; },
     crypto: {randomUUID: () => String(++serial)}, setInterval: fn => { refreshTick = fn; return 1; }, clearInterval() {},
     chrome: {
+      i18n: {getMessage: (name, parts) => t(name, ...parts)},
       permissions: {
         async contains() { return hasAccess; },
         onAdded: {addListener(fn) { accessAdded = fn; }},
@@ -75,11 +81,10 @@ async function popup(stored, state, locale = 'en', grant = true, session = {}, s
       }
     }
   };
-  runInNewContext(readFileSync(join(__dirname, '..', 'saved-sites.js'), 'utf8'), context);
-  runInNewContext(code, context);
+  for (const script of scripts) runInNewContext(script, context);
   await settle();
   return {
-    element, requests, siteRequests, session, stored,
+    element, requests, siteRequests, session, stored, options,
     async poll(next) { state = next; await refreshTick(); await settle(); },
     async revokeAccess() { hasAccess = false; await accessRemoved(); },
     // The list as the popup saved it.
@@ -140,6 +145,36 @@ test('a site edit that failed to save restores the switch and shows the error', 
   assert.equal(p.element('site-enabled').disabled, false);
   assert.equal(p.element('detail').textContent, text()('saveSiteFailed'));
   assert.deepEqual(p.sites(), []);
+});
+
+test('the popup shows the dimensions of each resolution limit and saves or clears the selected preset', async () => {
+  const p = await popup({}, null);
+  const select = p.element('skip-resolution');
+  assert.equal(select.disabled, false);
+  assert.equal(select.value, '0');
+  assert.deepEqual(p.options.map(option => option.text), ['480p (854 × 480)', '720p (1280 × 720)',
+    '1080p (1920 × 1080)', '1440p (2560 × 1440)', '2160p (3840 × 2160)', '4320p (7680 × 4320)']);
+  select.value = '1080';
+  select.dispatchEvent(new Event('change'));
+  await settle();
+  assert.equal(p.stored.skipResolution, 1080);
+  const reopened = await popup(p.stored, null);
+  assert.equal(reopened.element('skip-resolution').value, '1080');
+  select.value = '0';
+  select.dispatchEvent(new Event('change'));
+  await settle();
+  assert.equal(p.stored.skipResolution, 0);
+});
+
+test('playback details show source dimensions even when the resolution cutoff skips interpolation', async () => {
+  const reason = text('ko')('originalResolutionLimit', 1080, 2560, 1920, 1080);
+  const p = await popup({interpolationEnabled: true}, {kind: 'original', width: 1080, height: 2560, detail: reason}, 'ko');
+  assert.equal(p.element('source-resolution').textContent, '1080 × 2560');
+  assert.equal(p.element('detail').textContent, '1080 × 2560 영상은 1920 × 1080보다 화소 수가 많아 원본으로 재생합니다.');
+  assert.equal(p.element('stats').hidden, true);
+  await p.poll([]);
+  await p.poll([]);
+  assert.equal(p.element('source-resolution').textContent, '—');
 });
 
 test('the popup shows playback figures in the language of the browser', async () => {

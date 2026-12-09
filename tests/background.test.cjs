@@ -58,6 +58,9 @@ async function background({enabled = false, granted = false, registered = false,
     scripting: {
       async getRegisteredContentScripts() { return browser.scripts; },
       async registerContentScripts(list) { browser.scripts = list; },
+      async updateContentScripts(changes) {
+        for (const change of changes) Object.assign(browser.scripts.find(script => script.id === change.id), change);
+      },
       async unregisterContentScripts() { browser.scripts = []; },
       async executeScript({target, func, files}) {
         const tab = tabs.find(entry => entry.id === target.tabId);
@@ -293,6 +296,20 @@ test('an update that dropped the registration gets it back', async () => {
   await b.fire('installed', {reason: 'update'});
   assert.equal(b.browser.scripts.length, 1);
   assert.deepEqual(b.added, []);
+});
+
+test('an update refreshes a saved script list before adding it to missing frames', async () => {
+  const b = await background({enabled: true, granted: true, tabs: [{id: 1, frames: [true, false]}]});
+  b.browser.scripts = [{id: 'smoother', js: ['messages.js', 'playback.js'], allFrames: true}];
+  await b.fire('installed', {reason: 'update'});
+  const [registration] = b.browser.scripts;
+  const files = Array.from(registration.js);
+  assert(registration.allFrames);
+  assert(files.includes('resolution.js') && files.indexOf('resolution.js') < files.indexOf('playback.js'));
+  assert.deepEqual(b.added, [{tab: 1, frames: [1], files}]);
+  delete b.browser.query;
+  await b.fire('startup');
+  assert.equal(b.browser.query, undefined);
 });
 
 test('access that the popup asked for turns the effect on, other access does not', async () => {

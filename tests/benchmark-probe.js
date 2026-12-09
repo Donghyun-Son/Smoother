@@ -9,7 +9,7 @@
     const view = presentation.create(...args);
     const mark = running => { document.documentElement.dataset.ytRifeState = running ? 'running' : 'original'; };
     return {
-      video: view.video, position: view.position,
+      video: view.video, position: view.position, refresh: view.refresh,
       get visible() { return view.visible; },
       get blockedSince() { return view.blockedSince; },
       show() { view.show(); mark(true); },
