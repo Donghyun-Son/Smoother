@@ -3,8 +3,9 @@
 const byId = id => document.getElementById(id);
 const t = SmootherText;
 const list = byId('sites-list');
+const enableAll = byId('enable-all');
 const pending = new Set();
-let sites, powerOn;
+let sites, powerOn, restoringAll = false;
 
 document.documentElement.lang = t('language');
 document.title = t('manageSites') + ' | Smoother';
@@ -29,7 +30,6 @@ function makeRow(site) {
   button.type = 'button';
   button.dataset.site = site;
   button.setAttribute('aria-label', t('enableNamedSite', site));
-  if (pending.has(site)) button.ariaDisabled = 'true';
   const icon = document.createElement('span');
   icon.className = 'power-mark';
   icon.setAttribute('aria-hidden', 'true');
@@ -39,6 +39,7 @@ function makeRow(site) {
 }
 
 function showSites(value) {
+  const bulkFocused = document.activeElement === enableAll;
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.site : null;
   const previousIndex = sites?.indexOf(focused) ?? -1;
   sites = [...new Set((Array.isArray(value) ? value : []).filter(site => typeof site === 'string' && site))];
@@ -49,51 +50,73 @@ function showSites(value) {
   byId('site-count').hidden = false;
   byId('empty').hidden = sites.length > 0;
   list.hidden = !sites.length;
+  enableAll.hidden = !sites.length;
   const rows = document.createDocumentFragment();
   for (const site of sites) rows.append(makeRow(site));
   list.replaceChildren(rows);
+  updateRestoreButtons();
   const feedback = byId('feedback'), error = byId('save-error');
-  if (sites.includes(feedback.dataset.site)) feedback.textContent = '';
-  if (!sites.includes(error.dataset.site)) error.textContent = '';
+  if (!isRestored(feedback.dataset.site)) feedback.textContent = '';
+  if (isRestored(error.dataset.site)) error.textContent = '';
   showPowerNote();
 
   // Keep keyboard users at the same site, or at its neighbour after removal.
-  if (previousIndex !== -1) {
+  if (bulkFocused && !sites.length) {
+    byId('list-title').focus({preventScroll: true});
+  } else if (previousIndex !== -1) {
     const index = sites.includes(focused) ? sites.indexOf(focused) : Math.min(previousIndex, sites.length - 1);
     const next = list.children[index]?.querySelector('button') || byId('list-title');
     next.focus({preventScroll: true});
   }
 }
 
-list.addEventListener('click', async event => {
-  const button = event.target.closest('button[data-site]');
-  if (!button) return;
+function updateRestoreButtons() {
+  enableAll.ariaDisabled = String(restoringAll || pending.size > 0);
+  for (const button of list.querySelectorAll('button')) {
+    button.ariaDisabled = String(restoringAll || pending.has(button.dataset.site));
+  }
+}
+
+function isRestored(site) {
+  return site ? !sites.includes(site) : sites.length === 0;
+}
+
+async function restore(button) {
+  if (!sites?.length || button.ariaDisabled === 'true') return;
   const site = button.dataset.site;
-  if (pending.has(site)) return;
-  pending.add(site);
-  button.ariaDisabled = 'true';
+  const all = button === enableAll;
+  if (all) restoringAll = true;
+  else pending.add(site);
+  updateRestoreButtons();
   byId('feedback').textContent = '';
   byId('save-error').textContent = '';
   const before = sites;
   try {
-    const result = await chrome.runtime.sendMessage({type: 'set-site-enabled', site, enabled: true});
+    const message = all ? {type: 'enable-all-sites'} : {type: 'set-site-enabled', site, enabled: true};
+    const result = await chrome.runtime.sendMessage(message);
     if (!result?.ok) throw new Error();
     // The storage event may arrive before or after the reply. Never overwrite a newer edit.
-    if (sites === before) showSites(sites.filter(entry => entry !== site));
-    if (!sites.includes(site)) {
-      byId('feedback').dataset.site = site;
-      byId('feedback').textContent = t('siteRestored', site);
+    if (sites === before) showSites(all ? [] : sites.filter(entry => entry !== site));
+    if (isRestored(site)) {
+      byId('feedback').dataset.site = site || '';
+      byId('feedback').textContent = all ? t('allSitesRestored') : t('siteRestored', site);
     }
   } catch {
-    if (sites.includes(site)) {
-      byId('save-error').dataset.site = site;
-      byId('save-error').textContent = t('restoreSiteFailed', site);
+    if (!isRestored(site)) {
+      byId('save-error').dataset.site = site || '';
+      byId('save-error').textContent = all ? t('restoreAllFailed') : t('restoreSiteFailed', site);
     }
   } finally {
-    pending.delete(site);
-    const index = sites.indexOf(site);
-    if (index !== -1) list.children[index].querySelector('button').removeAttribute('aria-disabled');
+    if (all) restoringAll = false;
+    else pending.delete(site);
+    updateRestoreButtons();
   }
+}
+
+enableAll.addEventListener('click', () => restore(enableAll));
+list.addEventListener('click', event => {
+  const button = event.target.closest('button[data-site]');
+  if (button) restore(button);
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {

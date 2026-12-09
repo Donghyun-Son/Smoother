@@ -69,6 +69,15 @@
   "enableSite": {
     "message": "Turn back on"
   },
+  "enableAllSites": {
+    "message": "Turn all back on"
+  },
+  "allSitesRestored": {
+    "message": "Interpolation is allowed on all sites again."
+  },
+  "restoreAllFailed": {
+    "message": "Couldn’t restore all sites. Try again."
+  },
   "enableNamedSite": {
     "message": "Turn interpolation back on for $1"
   },

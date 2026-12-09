@@ -15,7 +15,7 @@ const extensionUrl = path => 'chrome-extension://' + extensionId + '/' + path;
 // The background script with a browser that has the given tabs. Each frame of a tab says
 // whether the page scripts are already in it.
 async function background({enabled = false, granted = false, registered = false, tabs = [], locale = 'en'} = {}) {
-  const local = {interpolationEnabled: enabled}, session = {}, events = {}, added = [];
+  const local = {interpolationEnabled: enabled}, session = {}, events = {}, added = [], writes = [];
   const browser = {granted, scripts: registered ? [{id: 'smoother'}] : [], now: 1000000};
   const listen = name => ({addListener(listener) { events[name] = listener; }});
   const toolbar = {};
@@ -39,6 +39,7 @@ async function background({enabled = false, granted = false, registered = false,
             browser.failNextSave = false;
             throw Error('Storage unavailable');
           }
+          writes.push(structuredClone(values));
           const changes = {};
           for (const [key, newValue] of Object.entries(values)) {
             if (local[key] !== newValue) changes[key] = {newValue};
@@ -72,7 +73,7 @@ async function background({enabled = false, granted = false, registered = false,
     importScripts(file) { runInNewContext(readFileSync(join(__dirname, '..', file), 'utf8'), context); }};
   runInNewContext(code, context);
   return {
-    browser, toolbar, local, session, added,
+    browser, toolbar, local, session, added, writes,
     send(message, sender = {id: extensionId, url: extensionUrl('popup.html')}) {
       return new Promise(resolve => {
         if (events.message(message, sender, resolve) !== true) resolve(undefined);
@@ -155,6 +156,44 @@ test('only the settings pages can change site exceptions and invalid edits leave
   assert.equal((await b.send({...message, enabled: 'false'})).ok, false);
   assert.equal(await b.send({type: 'rife-frame'}), undefined);
   assert.equal(b.local.disabledSites, undefined);
+});
+
+test('the manager clears every exception in one write between earlier and later site edits', async () => {
+  const b = await background();
+  b.local.disabledSites = ['old.example', 'Legacy.Host', 'old.example'];
+  const manager = {id: extensionId, url: extensionUrl('sites.html?view=list#sites')};
+  const all = {type: 'enable-all-sites'};
+  const exclude = site => b.send({type: 'set-site-enabled', site, enabled: false});
+  const replies = await Promise.all([exclude('before.example'), b.send(all, manager), exclude('after.example')]);
+  assert(replies.every(result => result.ok));
+  assert.deepEqual(b.writes, [
+    {disabledSites: ['old.example', 'Legacy.Host', 'old.example', 'before.example']},
+    {disabledSites: []},
+    {disabledSites: ['after.example']}
+  ]);
+  assert.equal(b.local.interpolationEnabled, false);
+  assert.deepEqual(Array.from(b.local.disabledSites), ['after.example']);
+
+  b.browser.failNextSave = true;
+  assert.equal((await b.send(all, manager)).ok, false);
+  assert.deepEqual(Array.from(b.local.disabledSites), ['after.example']);
+  assert((await b.send(all, manager)).ok);
+  assert.deepEqual(Array.from(b.local.disabledSites), []);
+});
+
+test('bulk changes require the extension manager page', async () => {
+  const b = await background({enabled: true, granted: true});
+  b.local.disabledSites = ['keep.example'];
+  const all = {type: 'enable-all-sites'};
+  for (const sender of [
+    {id: extensionId, url: extensionUrl('popup.html')},
+    {id: extensionId, url: 'https://example.test/sites.html'},
+    {id: 'another-extension', url: extensionUrl('sites.html')}
+  ]) assert.equal((await b.send(all, sender)).ok, false);
+  assert.deepEqual(b.writes, []);
+  assert.deepEqual(b.local.disabledSites, ['keep.example']);
+  assert((await b.send(all, {id: extensionId, url: extensionUrl('sites.html')})).ok);
+  assert.equal(b.local.interpolationEnabled, true);
 });
 
 test('the effect does not stay on without access to sites', async () => {

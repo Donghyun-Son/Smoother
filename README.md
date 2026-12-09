@@ -41,7 +41,7 @@ The text of the interface is in `_locales`, in English and Korean. When you add 
 - Interpolation starts off. Read the data notice in the popup, then press the power button. When Chrome asks, allow access to all sites so Smoother can find playing videos on pages and in embedded players. Press the button again to stop video detection and interpolation.
 - The default target is twice the original FPS. Where the display's refresh rate is no higher than the original FPS, the display cannot show more frames, and the original plays. At a playback speed other than 1×, the original FPS multiplied by the speed is what counts. A value that you set under **Target FPS** in the popup is followed whatever the refresh rate.
 - The toolbar icon shows **ON/OFF** for global power. When **Current tab** shows **Interpolation active**, compare the source and actual output FPS. Turn off **Use on this site** to switch back to the original video and stop looking for videos on that site.
-- Open **Manage sites** in the popup to see excluded domains and choose **Turn back on** for any site you want to use again.
+- Open **Manage sites** in the popup. Choose **Turn back on** beside a domain or **Turn all back on** above the list to allow interpolation on every excluded site.
 
 ## Supported hardware
 

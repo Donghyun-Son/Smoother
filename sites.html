@@ -17,8 +17,11 @@
   </header>
   <main>
     <div class="title-row">
-      <h1 id="list-title" tabindex="-1" data-i18n="disabledSitesHeading">Sites turned off</h1>
-      <span id="site-count" hidden></span>
+      <div class="list-heading">
+        <h1 id="list-title" tabindex="-1" data-i18n="disabledSitesHeading">Sites turned off</h1>
+        <span id="site-count" hidden></span>
+      </div>
+      <button type="button" id="enable-all" data-i18n="enableAllSites" hidden>Turn all back on</button>
     </div>
     <p id="power-note" data-i18n="sitePowerNote" hidden>Global power is off. Restored sites can use interpolation when you turn it on.</p>
     <p id="loading" class="state" role="status" data-i18n="loadingSites">Loading sites…</p>
