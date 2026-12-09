@@ -12,8 +12,9 @@ const locale = name => JSON.parse(read(`_locales/${name}/messages.json`));
 const manifest = JSON.parse(read('manifest.json'));
 // The background script names the scripts that run in pages.
 const pageScripts = [...read('background.js').matchAll(/'([\w\/.-]+\.js)'/g)].map(match => match[1]);
-const popupScripts = [...read('popup.html').matchAll(/<script[^>]* src="([^"]+)"/g)].map(match => match[1]);
-const scripts = [...new Set(['background.js', ...popupScripts, ...pageScripts])];
+const uiPages = [manifest.action.default_popup, manifest.options_ui.page];
+const uiScripts = uiPages.flatMap(page => [...read(page).matchAll(/<script[^>]* src="([^"]+)"/g)].map(match => match[1]));
+const scripts = [...new Set(['background.js', ...uiScripts, ...pageScripts])];
 
 test('both languages have the same messages with the same substitutions', () => {
   const en = locale('en'), ko = locale('ko');
@@ -34,7 +35,9 @@ test('both languages have the same messages with the same substitutions', () => 
 test('every message the extension names exists, and every message is used', () => {
   const named = new Set();
   for (const match of JSON.stringify(manifest).matchAll(/__MSG_(\w+)__/g)) named.add(match[1]);
-  for (const match of read('popup.html').matchAll(/data-i18n(?:-placeholder)?="(\w+)"/g)) named.add(match[1]);
+  for (const page of uiPages) {
+    for (const match of read(page).matchAll(/data-i18n(?:-placeholder)?="(\w+)"/g)) named.add(match[1]);
+  }
   for (const file of scripts) {
     const code = read(file);
     // Each t(…) call, to its closing parenthesis. Its string literals are message names.
@@ -50,7 +53,7 @@ test('every message the extension names exists, and every message is used', () =
 });
 
 test('no interface text is left outside the message files', () => {
-  for (const file of [...scripts, 'popup.html']) {
+  for (const file of [...scripts, ...uiPages]) {
     const code = read(file).replace(/\/\/.*/g, '');
     assert(!/[가-힣]/.test(code), file);
   }

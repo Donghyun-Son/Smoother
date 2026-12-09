@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Manage sites | Smoother</title>
+  <link rel="icon" href="icons/icon-32.png">
+  <link rel="stylesheet" href="ui.css">
+  <link rel="stylesheet" href="sites.css">
+  <script defer src="messages.js"></script>
+  <script defer src="sites.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand"><img src="icons/icon-48.png" alt="" width="36" height="36"><span>Smoother</span></div>
+    <a id="privacy-link" href="store/privacy.html" data-i18n="privacyPolicy">Privacy policy</a>
+  </header>
+  <main>
+    <div class="title-row">
+      <h1 id="list-title" tabindex="-1" data-i18n="disabledSitesHeading">Sites turned off</h1>
+      <span id="site-count" hidden></span>
+    </div>
+    <p id="power-note" data-i18n="sitePowerNote" hidden>Global power is off. Restored sites can use interpolation when you turn it on.</p>
+    <p id="loading" class="state" role="status" data-i18n="loadingSites">Loading sites…</p>
+    <div id="load-error" class="state" hidden>
+      <p role="alert" data-i18n="sitesLoadFailed">Couldn’t load your sites.</p>
+      <button type="button" id="retry" data-i18n="retrySites">Try again</button>
+    </div>
+    <ul id="sites-list" aria-labelledby="list-title" hidden></ul>
+    <div id="empty" class="state" hidden>
+      <span class="empty-check" aria-hidden="true">✓</span>
+      <p class="empty-title" data-i18n="noDisabledSites">No sites turned off</p>
+      <p class="empty-hint" data-i18n="noDisabledSitesHint">Sites appear here when you turn off “Use on this site” in the popup.</p>
+    </div>
+    <p id="save-error" role="alert"></p>
+    <p id="feedback" role="status"></p>
+  </main>
+</body>
+</html>

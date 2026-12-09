@@ -9,6 +9,37 @@ const sites = {origins: ['https://*/*', 'http://*/*']};
 const scripts = ['messages.js', 'engine/rife.js', 'engine/adapter.js', 'direct-output.js', 'native-output.js',
   'media-sites.js', 'presentation.js', 'playback.js'];
 const id = 'smoother';
+const siteEditors = ['popup.html', 'sites.html'].map(path => chrome.runtime.getURL(path));
+
+function isHostname(site) {
+  try { return new URL('https://' + site).hostname === site; }
+  catch { return false; }
+}
+
+async function setSiteEnabled(site, enabled) {
+  const {disabledSites} = await chrome.storage.local.get({disabledSites: []});
+  const list = Array.isArray(disabledSites) ? disabledSites : [];
+  const currentlyEnabled = !list.includes(site);
+  if (currentlyEnabled === enabled) return;
+  await chrome.storage.local.set({disabledSites: enabled ? list.filter(name => name !== site) : [...list, site]});
+}
+
+// Each page sends a single edit. Read the list after all earlier edits have finished.
+let siteWrites = Promise.resolve();
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (message?.type !== 'set-site-enabled') return;
+  const page = sender.url?.split(/[?#]/, 1)[0];
+  const {site, enabled} = message;
+  // Removing a saved exception also works for its original spelling in older data.
+  if (sender.id !== chrome.runtime.id || !siteEditors.includes(page) || typeof enabled !== 'boolean' ||
+      typeof site !== 'string' || !site || (!enabled && !isHostname(site))) {
+    reply({ok: false});
+    return;
+  }
+  siteWrites = siteWrites.then(() => setSiteEnabled(site, enabled)).then(() => true, () => false);
+  siteWrites.then(ok => reply({ok}));
+  return true;
+});
 
 // Pages that are already open get the scripts now, in the frames that do not have them.
 async function addToOpenTabs() {

@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Smoother</title>
+  <link rel="stylesheet" href="ui.css">
   <link rel="stylesheet" href="popup.css">
   <script defer src="messages.js"></script>
   <script defer src="engine/adapter.js"></script>
@@ -50,6 +51,12 @@
   </section>
 
   <div class="panels">
+    <a id="manage-sites" class="manage-sites" href="sites.html" target="_blank" rel="noopener">
+      <span class="summary-icon globe-icon" aria-hidden="true"></span>
+      <span data-i18n="manageSites">Manage sites</span>
+      <span id="excluded-count" class="summary-value"></span>
+      <span aria-hidden="true">↗</span>
+    </a>
     <details name="panels" id="settings-panel">
       <summary>
         <span class="summary-icon sliders-icon" aria-hidden="true"></span>

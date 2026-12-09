@@ -11,8 +11,8 @@ const code = readFileSync(join(__dirname, '..', 'popup.js'), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // The popup with stored settings, in front of a tab whose page reports the given state.
-async function popup(stored, state, locale = 'en', grant = true, session = {}) {
-  const elements = new Map(), changed = [], requests = [];
+async function popup(stored, state, locale = 'en', grant = true, session = {}, siteReply = {ok: true}) {
+  const elements = new Map(), changed = [], requests = [], siteRequests = [];
   let onMessage, refreshTick, accessAdded, accessRemoved, serial = 0;
   let hasAccess = stored.interpolationEnabled === true;
   const element = id => {
@@ -62,13 +62,23 @@ async function popup(stored, state, locale = 'en', grant = true, session = {}) {
             queueMicrotask(() => onMessage({type: 'rife-frame', token: message.token, state: frame}, {tab: {id: tabId}}));
         }
       },
-      runtime: {onMessage: {addListener(listener) { onMessage = listener; }}}
+      runtime: {
+        onMessage: {addListener(listener) { onMessage = listener; }},
+        async sendMessage({type, site, enabled}) {
+          siteRequests.push({type, site, enabled});
+          if (siteReply.ok) {
+            const remaining = (stored.disabledSites ?? []).filter(name => name !== site);
+            await context.chrome.storage.local.set({disabledSites: enabled ? remaining : [...remaining, site]});
+          }
+          return siteReply;
+        }
+      }
     }
   };
   runInNewContext(code, context);
   await settle();
   return {
-    element, requests, session, stored,
+    element, requests, siteRequests, session, stored,
     async poll(next) { state = next; await refreshTick(); await settle(); },
     async revokeAccess() { hasAccess = false; await accessRemoved(); },
     // The list as the popup saved it.
@@ -92,10 +102,16 @@ test('the popup turns a site off and on, and shows the switch only where a page 
   assert.equal(p.element('site-enabled').checked, true);
   await p.toggle('site-enabled', false);
   assert.deepEqual(p.sites(), ['example.test']);
+  assert.equal(p.element('excluded-count').textContent, '1 off');
   assert.equal(p.element('site-enabled').checked, false);
   assert.equal(p.element('status-title').textContent, 'Off on this site');
   await p.toggle('site-enabled', true);
   assert.deepEqual(p.sites(), []);
+  assert.equal(p.element('excluded-count').textContent, '0 off');
+  assert.deepEqual(p.siteRequests, [
+    {type: 'set-site-enabled', site: 'example.test', enabled: false},
+    {type: 'set-site-enabled', site: 'example.test', enabled: true}
+  ]);
 
   // Sites that are already off stay in the list.
   const other = await popup({interpolationEnabled: true, disabledSites: ['a.test', 'example.test']}, {kind: 'off', detail: '', site: 'example.test'});
@@ -104,6 +120,7 @@ test('the popup turns a site off and on, and shows the switch only where a page 
   assert.deepEqual(other.sites(), ['a.test']);
 
   const off = await popup({interpolationEnabled: false, disabledSites: ['example.test']}, {kind: 'off', detail: text()('stateOff')});
+  assert.equal(off.element('excluded-count').textContent, '1 off');
   assert.equal(off.element('site-setting').hidden, true);
   assert.equal(off.element('status-card').hidden, true);
   assert.equal(off.element('status-title').textContent, 'Interpolation off');
@@ -112,6 +129,16 @@ test('the popup turns a site off and on, and shows the switch only where a page 
   assert.equal(elsewhere.element('site-setting').hidden, true);
   assert.equal(elsewhere.element('status-title').textContent, 'Waiting for playback');
   assert.equal(elsewhere.element('detail').textContent, text()('noVideoPage'));
+});
+
+test('a site edit that failed to save restores the switch and shows the error', async () => {
+  const p = await popup({interpolationEnabled: true}, {kind: 'waiting', site: 'example.test'},
+    'en', true, {}, {ok: false});
+  await p.toggle('site-enabled', false);
+  assert.equal(p.element('site-enabled').checked, true);
+  assert.equal(p.element('site-enabled').disabled, false);
+  assert.equal(p.element('detail').textContent, text()('saveSiteFailed'));
+  assert.deepEqual(p.sites(), []);
 });
 
 test('the popup shows playback figures in the language of the browser', async () => {

@@ -1,0 +1,31 @@
+:root {
+  color-scheme: light dark;
+  --font-ui: system-ui, "Malgun Gothic", sans-serif;
+  --paper: #f6f5ee;
+  --ink: #1b2523;
+  --muted: #52605c;
+  --line: #d3d8cd;
+  --soft: #e9ece3;
+  --field: #fffefa;
+  --accent: #12654c;
+  --on-track: #17694f;
+  --off-track: #5e6763;
+  --thumb: #fffdf4;
+  --notice: #9b4a13;
+  --error: #9f372c;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #1a211f;
+    --ink: #f2f3e8;
+    --muted: #b0bcb3;
+    --line: #3e4942;
+    --soft: #26332c;
+    --field: #222c27;
+    --accent: #86d7af;
+    --on-track: #20694f;
+    --off-track: #505d57;
+    --notice: #ffc477;
+    --error: #ff9d89;
+  }
+}

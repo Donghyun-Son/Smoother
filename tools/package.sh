@@ -9,20 +9,24 @@ files=(
   engine/rife.js engine/adapter.js engine/SOURCES.txt engine/LICENSE-FrameBoost.txt
   engine/models/rife425.bin engine/models/rife425.json engine/models/LICENSE
   direct-output.js native-output.js media-sites.js presentation.js playback.js
-  popup.html popup.css popup.js settings-ui.js
+  ui.css popup.html popup.css popup.js settings-ui.js
+  sites.html sites.js sites.css
   icons/icon-16.png icons/icon-32.png icons/icon-48.png icons/icon-128.png
   store/privacy.html store/privacy.ko.html
 )
 
-# Every file the manifest refers to has to be in the package.
+# Check manifest resources and the files loaded by the popup, options page and background worker.
 node -e '
   const manifest = require("./manifest.json"), packaged = new Set(process.argv.slice(1));
+  const read = file => require("fs").readFileSync(file, "utf8");
+  const uiPages = [manifest.action.default_popup, manifest.options_ui.page];
   const referenced = [
     manifest.background?.service_worker,
     // The scripts that the background script adds to pages.
-    ...[...require("fs").readFileSync("background.js", "utf8").matchAll(/\x27([\w\/.-]+\.js)\x27/g)].map(match => match[1]),
+    ...[...read("background.js").matchAll(/\x27([\w\/.-]+\.js)\x27/g)].map(match => match[1]),
     ...Object.values(manifest.icons || {}),
-    manifest.action?.default_popup,
+    ...uiPages,
+    ...uiPages.flatMap(page => [...read(page).matchAll(/<(?:script|link)\b[^>]*?\s(?:src|href)="([^"]+)"/g)].map(match => match[1])),
     manifest.default_locale && `_locales/${manifest.default_locale}/messages.json`,
     ...(manifest.web_accessible_resources || []).flatMap(entry => entry.resources),
   ].filter(Boolean);

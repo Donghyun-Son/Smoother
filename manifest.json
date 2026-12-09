@@ -21,6 +21,10 @@
     "default_title": "Smoother",
     "default_popup": "popup.html"
   },
+  "options_ui": {
+    "page": "sites.html",
+    "open_in_tab": true
+  },
   "web_accessible_resources": [{
     "resources": ["engine/models/rife425.bin", "engine/models/rife425.json"],
     "matches": ["https://*/*", "http://*/*"]

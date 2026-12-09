@@ -39,6 +39,45 @@
   "thisSite": {
     "message": "이 사이트에서 사용"
   },
+  "manageSites": {
+    "message": "사이트 관리"
+  },
+  "sitesOffCount": {
+    "message": "$1개 꺼짐"
+  },
+  "disabledSitesHeading": {
+    "message": "꺼 둔 사이트"
+  },
+  "sitePowerNote": {
+    "message": "전체 전원이 꺼져 있습니다. 사이트 설정은 다음에 전원을 켤 때 적용됩니다."
+  },
+  "loadingSites": {
+    "message": "사이트 목록을 불러오는 중…"
+  },
+  "sitesLoadFailed": {
+    "message": "사이트 목록을 불러오지 못했습니다."
+  },
+  "retrySites": {
+    "message": "다시 시도"
+  },
+  "noDisabledSites": {
+    "message": "꺼 둔 사이트가 없습니다."
+  },
+  "noDisabledSitesHint": {
+    "message": "팝업에서 ‘이 사이트에서 사용’을 끄면 여기에 표시됩니다."
+  },
+  "enableSite": {
+    "message": "다시 켜기"
+  },
+  "enableNamedSite": {
+    "message": "$1에서 보간 다시 켜기"
+  },
+  "siteRestored": {
+    "message": "$1에서 보간을 다시 허용했습니다."
+  },
+  "restoreSiteFailed": {
+    "message": "$1의 설정을 저장하지 못했습니다. 다시 시도해 주세요."
+  },
   "sourceFps": {
     "message": "원본"
   },

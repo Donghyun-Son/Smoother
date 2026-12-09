@@ -70,19 +70,31 @@ function showSite(name) {
   if (!siteToggle.disabled) siteToggle.checked = !disabledSites.includes(site);
 }
 const siteList = value => Array.isArray(value) ? value : [];
+function showDisabledSites(value) {
+  disabledSites = [...new Set(siteList(value).filter(site => typeof site === 'string' && site))];
+  showText('excluded-count', t('sitesOffCount', disabledSites.length));
+}
+
+byId('manage-sites').addEventListener('click', event => {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  const url = event.currentTarget.href;
+  chrome.runtime.openOptionsPage().catch(() => window.open(url, '_blank', 'noopener'));
+});
 siteToggle.addEventListener('change', async () => {
-  const use = siteToggle.checked, name = site;
+  const use = siteToggle.checked, name = site, previousList = disabledSites;
   siteToggle.disabled = true;
   notice = '';
   try {
-    const saved = siteList((await chrome.storage.local.get({disabledSites: []})).disabledSites);
-    await chrome.storage.local.set({disabledSites: [...saved.filter(entry => entry !== name), ...(use ? [] : [name])]});
+    const result = await chrome.runtime.sendMessage({type: 'set-site-enabled', site: name, enabled: use});
+    if (!result?.ok) throw Error();
   } catch {
     siteToggle.checked = !use;
     notice = t('saveSiteFailed');
     showDetail('');
   } finally {
     siteToggle.disabled = false;
+    if (site !== name || disabledSites !== previousList) showSite(site);
   }
 });
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -93,7 +105,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
   if (changes.disabledSites) {
     const wasExcluded = disabledSites.includes(site);
-    disabledSites = siteList(changes.disabledSites.newValue);
+    showDisabledSites(changes.disabledSites.newValue);
     changedSites = true;
     if (site && wasExcluded !== disabledSites.includes(site)) startPolling(site);
   }
@@ -106,7 +118,7 @@ Promise.all([chrome.storage.local.get({interpolationEnabled: false, disabledSite
   chrome.storage.session.get('accessLost')]).then(([prefs, noted]) => {
   const {interpolationEnabled} = prefs;
   accessLost = noted.accessLost === true;
-  if (!changedSites) disabledSites = siteList(prefs.disabledSites);
+  if (!changedSites) showDisabledSites(prefs.disabledSites);
   if (!receivedChange) showEnabled(interpolationEnabled === true);
   toggle.disabled = false;
 }).catch(() => { render({kind: 'unavailable', detail: t('loadEnabledFailed')}); });

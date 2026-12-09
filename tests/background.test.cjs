@@ -9,6 +9,8 @@ const {text} = require('./text.cjs');
 
 const code = readFileSync(join(__dirname, '..', 'background.js'), 'utf8');
 const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
+const extensionId = 'test-extension';
+const extensionUrl = path => 'chrome-extension://' + extensionId + '/' + path;
 
 // The background script with a browser that has the given tabs. Each frame of a tab says
 // whether the page scripts are already in it.
@@ -25,13 +27,18 @@ async function background({enabled = false, granted = false, registered = false,
       async setBadgeTextColor({color}) { toolbar.foreground = color; },
       async setTitle({title}) { toolbar.title = title; }
     },
-    runtime: {onInstalled: listen('installed'), onStartup: listen('startup')},
+    runtime: {id: extensionId, getURL: extensionUrl, onMessage: listen('message'),
+      onInstalled: listen('installed'), onStartup: listen('startup')},
     permissions: {onAdded: listen('added'), onRemoved: listen('removed'), async contains() { return browser.granted; }},
     storage: {
       onChanged: listen('changed'),
       local: {
         async get(defaults) { return {...defaults, ...local}; },
         async set(values) {
+          if (browser.failNextSave) {
+            browser.failNextSave = false;
+            throw Error('Storage unavailable');
+          }
           const changes = {};
           for (const [key, newValue] of Object.entries(values)) {
             if (local[key] !== newValue) changes[key] = {newValue};
@@ -61,11 +68,16 @@ async function background({enabled = false, granted = false, registered = false,
     },
     tabs: {async query(filter) { browser.query = filter; return tabs; }}
   };
-  const context = {chrome, console: {warn() {}}, Date: {now: () => browser.now},
+  const context = {chrome, URL, console: {warn() {}}, Date: {now: () => browser.now},
     importScripts(file) { runInNewContext(readFileSync(join(__dirname, '..', file), 'utf8'), context); }};
   runInNewContext(code, context);
   return {
     browser, toolbar, local, session, added,
+    send(message, sender = {id: extensionId, url: extensionUrl('popup.html')}) {
+      return new Promise(resolve => {
+        if (events.message(message, sender, resolve) !== true) resolve(undefined);
+      });
+    },
     async fire(name, ...args) { await events[name](...args); await settle(); },
     async store(values) { await chrome.storage.local.set(values); await settle(); }
   };
@@ -104,6 +116,45 @@ test('turning the effect on registers the page scripts and adds them to the fram
   await b.store({interpolationEnabled: true});
   assert.equal(b.browser.scripts.length, 1);
   assert.equal(b.added.length, 3);
+});
+
+test('concurrent site edits preserve other entries and retries are idempotent', async () => {
+  const b = await background();
+  const manager = {id: extensionId, url: extensionUrl('sites.html?view=list#sites'), tab: {id: 9}};
+  const edit = (site, enabled, sender) => b.send({type: 'set-site-enabled', site, enabled}, sender);
+  b.local.disabledSites = ['keep.example', 'Old.Host', 'Old.Host'];
+  const replies = await Promise.all([
+    edit('localhost', false), edit('Old.Host', true, manager), edit('[::1]', false),
+    edit('127.0.0.1', false), edit('localhost', true, manager), edit('[::1]', false)
+  ]);
+  assert(replies.every(result => result.ok));
+  assert.deepEqual(Array.from(b.local.disabledSites), ['keep.example', '[::1]', '127.0.0.1']);
+  const saved = b.local.disabledSites;
+  assert((await edit('localhost', true, manager)).ok);
+  assert((await edit('127.0.0.1', false)).ok);
+  assert.equal(b.local.disabledSites, saved);
+  b.browser.failNextSave = true;
+  const [failed, retried] = await Promise.all([edit('[::1]', true), edit('[::1]', true)]);
+  assert.equal(failed.ok, false);
+  assert.equal(retried.ok, true);
+  assert.deepEqual(Array.from(b.local.disabledSites), ['keep.example', '127.0.0.1']);
+});
+
+test('only the settings pages can change site exceptions and invalid edits leave the list intact', async () => {
+  const b = await background();
+  const message = {type: 'set-site-enabled', site: 'video.example', enabled: false};
+  for (const sender of [
+    {id: extensionId, url: 'https://content.example/popup.html', tab: {id: 9}},
+    {id: extensionId, url: extensionUrl('store/privacy.html')},
+    {id: 'another-extension', url: extensionUrl('sites.html')},
+    {id: extensionId}
+  ]) assert.equal((await b.send(message, sender)).ok, false);
+  for (const site of ['', null, 'video.example:80', 'video.example/']) {
+    assert.equal((await b.send({...message, site})).ok, false);
+  }
+  assert.equal((await b.send({...message, enabled: 'false'})).ok, false);
+  assert.equal(await b.send({type: 'rife-frame'}), undefined);
+  assert.equal(b.local.disabledSites, undefined);
 });
 
 test('the effect does not stay on without access to sites', async () => {

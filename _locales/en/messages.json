@@ -39,6 +39,45 @@
   "thisSite": {
     "message": "Use on this site"
   },
+  "manageSites": {
+    "message": "Manage sites"
+  },
+  "sitesOffCount": {
+    "message": "$1 off"
+  },
+  "disabledSitesHeading": {
+    "message": "Sites turned off"
+  },
+  "sitePowerNote": {
+    "message": "Global power is off. Sites you restore can use interpolation when you turn it on."
+  },
+  "loadingSites": {
+    "message": "Loading sites…"
+  },
+  "sitesLoadFailed": {
+    "message": "Couldn’t load your sites."
+  },
+  "retrySites": {
+    "message": "Try again"
+  },
+  "noDisabledSites": {
+    "message": "No sites turned off"
+  },
+  "noDisabledSitesHint": {
+    "message": "Sites appear here when you turn off “Use on this site” in the popup."
+  },
+  "enableSite": {
+    "message": "Turn back on"
+  },
+  "enableNamedSite": {
+    "message": "Turn interpolation back on for $1"
+  },
+  "siteRestored": {
+    "message": "Interpolation is allowed on $1 again."
+  },
+  "restoreSiteFailed": {
+    "message": "Couldn’t restore $1. Try again."
+  },
   "sourceFps": {
     "message": "Source"
   },
