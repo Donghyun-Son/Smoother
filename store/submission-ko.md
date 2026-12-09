@@ -4,7 +4,7 @@
 
 | 대시보드 항목 | 파일 |
 | --- | --- |
-| 패키지 | [smoother-0.5.1.zip](../release/smoother-0.5.1.zip) |
+| 패키지 | [GitHub 릴리스 v0.5.1](https://github.com/Donghyun-Son/Smoother/releases/tag/v0.5.1)의 smoother-0.5.1.zip |
 | 스토어 아이콘 | [128×128 PNG](../icons/icon-128.png) |
 | 스크린샷 (1280×800) | [호환 출력](screenshots/web-interpolation-ko.png) · [저지연 출력](screenshots/low-latency-ko.png) |
 

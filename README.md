@@ -12,6 +12,8 @@ Smoother는 Chrome과 Edge에서 웹 동영상을 재생할 때 중간 프레임
 3. **압축해제된 확장 프로그램을 로드**를 누르고 `manifest.json`이 있는 폴더를 선택합니다.
 4. 이미 열려 있는 동영상 탭을 새로고침합니다.
 
+`manifest.json`의 버전을 올려 `main`에 푸시하면 GitHub Actions가 테스트를 실행하고 웹 스토어용 ZIP을 만들어 해당 버전의 [릴리스](https://github.com/Donghyun-Son/Smoother/releases)에 올립니다. 로컬에서는 `tools/package.sh`로 같은 ZIP을 만들 수 있습니다.
+
 </details>
 
 ## 사용법
