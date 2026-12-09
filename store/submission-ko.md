@@ -1,0 +1,59 @@
+# Smoother 0.5.1 웹 스토어 제출 문안
+
+## 업로드할 파일
+
+| 대시보드 항목 | 파일 |
+| --- | --- |
+| 패키지 | [smoother-0.5.1.zip](../release/smoother-0.5.1.zip) |
+| 스토어 아이콘 | [128×128 PNG](../icons/icon-128.png) |
+| 스크린샷 (1280×800) | [호환 출력](screenshots/web-interpolation-ko.png) · [저지연 출력](screenshots/low-latency-ko.png) |
+
+## 스토어 등록정보
+
+| 항목 | 입력값 |
+| --- | --- |
+| 이름 | Smoother – 실시간 동영상 프레임 보간 |
+| 요약 | 기기의 GPU에서 웹 동영상의 중간 프레임을 생성해 움직임을 부드럽게 합니다. 목표 FPS와 출력 방식을 선택할 수 있습니다. |
+| 언어 | 한국어 |
+| 추천 카테고리 | 엔터테인먼트(Entertainment) |
+| 지원 페이지 | [Smoother 문의 게시판](https://github.com/Donghyun-Son/Smoother/issues) |
+
+### 상세 설명
+
+Smoother는 웹 동영상에서 연속된 두 프레임 사이의 움직임을 계산해 중간 프레임을 표시합니다. 팝업에서 자동 적용을 켜고 영상을 재생하세요. 기본 목표는 원본 FPS의 두 배입니다. 원하는 FPS를 직접 지정하거나 호환 출력과 저지연 출력 중 하나를 선택할 수 있습니다.
+
+팝업에서는 원본 FPS, 목표 FPS, 실제 출력 FPS, 생성한 프레임 수를 확인할 수 있습니다. 실제 출력 FPS는 기기의 GPU 성능과 영상 해상도에 따라 달라집니다. Chrome 125 이상과 WebGPU를 지원하는 기기에서 사용할 수 있습니다. HTTPS 페이지에서 SDR 영상을 재생하세요. HDR 영상, DRM으로 보호된 영상, 사이트가 프레임 접근을 막는 영상은 원본으로 재생됩니다.
+
+처음 설치하면 자동 적용은 꺼져 있습니다. 자동 적용을 켜면 Smoother는 현재 영상의 프레임과 자막, 플레이어를 선택하거나 조작하는 데 필요한 입력을 기기에서 처리합니다. 페이지와 영상의 주소 정보는 영상 전환이나 광고를 구분하는 데 쓰입니다. 네 가지 재생 설정만 브라우저에 저장하며 영상이나 시청 기록을 개발자나 제3자에게 전송하지 않습니다.
+
+## 개인정보 보호 탭
+
+**단일 목적** — 웹에서 재생 중인 동영상에 중간 프레임을 만들어 움직임을 부드럽게 표시합니다.
+
+**저장소 권한(`storage`)** — 자동 적용 여부, 목표 FPS, 원본 FPS 배수 맞춤 여부, 출력 방식을 현재 기기의 Chrome 프로필에 저장합니다. 다시 재생할 때 같은 설정을 적용합니다.
+
+**사이트 접근 권한** — 사용자가 자동 적용을 켜면 사이트별 클릭 없이 웹페이지와 삽입된 플레이어에서 재생 중인 영상을 찾아 보간합니다. 사이트와 플레이어의 도메인이 다를 수 있어 HTTP·HTTPS 페이지의 하위 프레임에도 콘텐츠 스크립트를 실행합니다. 보간에는 WebGPU를 쓸 수 있는 보안 컨텍스트가 필요합니다. 일반 HTTP에서는 HTTPS 페이지를 이용하도록 안내합니다.
+
+**원격 코드** — ‘아니요’. JavaScript, GPU 셰이더, Practical-RIFE v4.25 모델 가중치와 색인은 모두 제출 ZIP에 포함되어 있습니다. 실행 중에 읽는 모델은 설치된 확장 프로그램의 리소스입니다.
+
+**데이터 사용** — 프레임·활성 자막·재생 상태, 현재 페이지와 영상의 주소 정보, 플레이어 선택과 조작부 표시에 쓰는 포인터·키 이벤트를 기기에서 일시 처리합니다. 방문 목록이나 조작 기록을 남기지 않습니다. 개발자 서버에서 수집하거나 제3자에게 전송하는 데이터는 없습니다.
+
+대시보드에서 사용하는 데이터 유형을 기재할 때에는 각각 ‘웹사이트 콘텐츠’, ‘웹 기록’, ‘사용자 활동’의 설명과 대조하세요. 제한적 사용 확인란에는 데이터를 판매하거나 제3자에게 이전하지 않고, 프레임 보간 관련 기능에만 쓰며, 신용 평가나 대출에 사용하지 않는다는 내용을 확인해 입력하세요. [기기 내 처리에 대한 공개 기준](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq) · [개인정보 보호 탭 안내](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy)
+
+**개인정보처리방침 URL** — [https://donghyun-son.github.io/Smoother/privacy.html](https://donghyun-son.github.io/Smoother/privacy.html)
+
+## 심사자용 테스트 안내
+
+1. WebGPU와 그래픽 가속이 활성화된 Chrome 125 이상에서 확장 프로그램을 설치합니다. 로그인이나 테스트 계정은 필요 없습니다.
+2. 팝업에서 데이터 처리 안내를 확인하고 ‘자동 적용’을 켭니다. ‘호환 출력’과 ‘자동 (2×)’을 선택한 뒤 다음 영상을 새 탭에서 열어 재생합니다. [W3C에서 제공하는 25 fps SDR 테스트 영상](https://media.w3.org/2010/05/bunny/trailer.mp4)
+3. 영상 탭을 화면에 둔 채 팝업을 엽니다. 초기 준비가 끝나면 ‘보간 프레임’ 수가 증가하고 ‘입력 → 목표’에는 측정한 입력 FPS와 그 두 배인 목표 FPS가 표시됩니다. 이 영상의 원본은 25 fps입니다. ‘기본 플레이어 출력’에서 기기의 실제 출력 FPS를 확인합니다.
+4. 자동 적용을 끄면 원본 재생으로 돌아갑니다. 팝업을 닫았다 다시 열어 꺼진 설정이 유지되는지 확인합니다.
+
+<details>
+<summary>아이콘 제작 정보</summary>
+
+내장 ImageGen으로 원본을 생성해 16·32·48·128px PNG로 내보냈습니다. 생성에 사용한 프롬프트는 다음과 같습니다.
+
+> Create a single original app icon for Smoother, a video frame interpolation extension. A single flowing ivory S ribbon, its lower bend revealing a mint-green intermediate frame, on a deep petrol-blue rounded square. Bold flat silhouette, generous clear space, crisp at 16 px. Straight-on square composition, true transparent background outside the tile, no lettering or shadows.
+
+</details>
