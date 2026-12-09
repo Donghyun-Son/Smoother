@@ -23,7 +23,10 @@
     // produced. Re-evaluate this delay on sustained changes of source cadence.
     let leadMs = 45;
     const issued = [];
-    let writer, stream, timer = null, callback;
+    let writer, stream, timer = null, animation = null, callback;
+    let refreshMs = 1000 / 60, lastRefresh = -Infinity, grid = null;
+    const intervals = [];
+    let clockOffset = null, clockAverage = 0, clockJumps = 0, stalled = false;
     let wakeProducer = null;
     let closed = false, writing = false, lastAccepted = -Infinity;
     let submitted = 0, delivered = 0, dropped = 0, presented = 0, lagMs = null;
@@ -35,7 +38,7 @@
       wakeProducer?.();
       signal?.removeEventListener('abort', close);
       video.removeEventListener('error', mediaError);
-      clearTimeout(timer);
+      unschedule();
       if (callback != null) video.cancelVideoFrameCallback(callback);
       for (const frame of frames) frame.close();
       frames.length = issued.length = 0;
@@ -76,14 +79,120 @@
     function dueInMs(timestampUs, sourceMs = sourceVideo.currentTime * 1000) {
       return leadMs + (timestampUs / 1000 - sourceMs) / playbackRate;
     }
+    // The track shows whichever frame is newest when the display refreshes, so
+    // the write time decides the refresh. A timer write lands on either side of
+    // a refresh by a millisecond of jitter. While due times are close to a
+    // refresh, which 59.94 FPS output on a 60 Hz display passes every 17 s for
+    // a few seconds, frames then alternate between showing twice and not at
+    // all. In a visible page each refresh instead writes the frame due by then.
+    function refreshSynced() {
+      return typeof requestAnimationFrame === 'function' && globalThis.document?.visibilityState === 'visible';
+    }
+    function unschedule() {
+      clearTimeout(timer);
+      timer = null;
+      if (animation !== null) cancelAnimationFrame(animation);
+      animation = null;
+    }
     function pump() {
       if (closed || writing || timer !== null || !frames.length) return;
+      if (refreshSynced() && !stalled) {
+        // Look at every refresh while frames wait, which also keeps track of
+        // the refresh timing. Animation frames may stop, as in a page being
+        // hidden. If none arrives within two refreshes, write from timers
+        // until one does.
+        if (animation !== null) return;
+        animation = requestAnimationFrame(onRefresh);
+        timer = setTimeout(() => {
+          timer = null;
+          stalled = true;
+          pump();
+        }, 2 * refreshMs);
+        return;
+      }
       const sourceMs = sourceVideo.currentTime * 1000;
       const delay = dueInMs(frames[0].timestamp, sourceMs);
       if (delay > 1) {
         timer = setTimeout(() => { timer = null; pump(); }, Math.min(delay, 250));
         return;
       }
+      // Notice when animation frames resume.
+      if (stalled && animation === null && refreshSynced()) animation = requestAnimationFrame(onRefresh);
+      writeDue(sourceMs);
+    }
+    function onRefresh(refreshTime) {
+      clearTimeout(timer);
+      animation = timer = null;
+      stalled = false;
+      if (closed) return;
+      const time = refreshGrid(refreshTime);
+      if (writing || !frames.length) return pump();
+      // Show each frame from the refresh that falls closest to its due time.
+      const sourceMs = refreshClock(time);
+      let pick = -1;
+      while (pick + 1 < frames.length && dueInMs(frames[pick + 1].timestamp, sourceMs) <= refreshMs / 2) pick++;
+      if (pick < 0) return pump();
+      for (let i = 0; i < pick; i++) {
+        frames.shift().close();
+        dropped++;
+      }
+      writeDue(sourceMs);
+    }
+    // Animation frame timestamps are refresh times give or take a millisecond
+    // or two, which near a frame boundary would again alternate between
+    // repeated and skipped frames. Fit a regular grid of refreshes to them by
+    // least squares, and decide at the fitted times.
+    function refreshGrid(time) {
+      const interval = time - lastRefresh;
+      lastRefresh = time;
+      if (interval > 3 && interval < 100) {
+        intervals.push(interval);
+        if (intervals.length > 15) intervals.shift();
+      }
+      // Callbacks are mostly one refresh apart.
+      const typical = [...intervals].sort((a, b) => a - b)[intervals.length >> 1];
+      if (grid && intervals.length >= 8 && Math.abs(typical - refreshMs) > refreshMs / 4) grid = null;
+      if (grid) {
+        const t = time - grid.start, n = Math.round((t - grid.phase) / refreshMs);
+        if (Math.abs(t - grid.phase - n * refreshMs) < refreshMs / 4) {
+          grid.misses = 0;
+          if (grid.count >= 4096) for (const key of ['count', 'sn', 'st', 'snn', 'snt']) grid[key] /= 2;
+          grid.count++;
+          grid.sn += n;
+          grid.st += t;
+          grid.snn += n * n;
+          grid.snt += n * t;
+          const spread = grid.count * grid.snn - grid.sn * grid.sn;
+          // Until the fit spans enough refreshes, noise would dominate its slope.
+          if (n >= 30 && spread > 0) refreshMs = (grid.count * grid.snt - grid.sn * grid.st) / spread;
+          grid.phase = (grid.st - refreshMs * grid.sn) / grid.count;
+          return grid.start + grid.phase + n * refreshMs;
+        }
+        if (++grid.misses < 3) return time;
+      }
+      // Start over, as after a change of refresh rate.
+      if (intervals.length) refreshMs = typical;
+      grid = {start: time, phase: 0, count: 1, sn: 0, st: 0, snn: 0, snt: 0, misses: 0};
+      return time;
+    }
+    // The source position at a refresh. Readings of the media clock may vary
+    // as well, as with an audio clock. Average them, and move the clock only
+    // in rare steps when the average moves away, or at once when it jumps.
+    function refreshClock(refreshTime) {
+      // The callback itself may run late after the refresh.
+      const reading = sourceVideo.currentTime * 1000 - (performance.now() - refreshTime) * playbackRate;
+      const offset = reading - refreshTime * playbackRate;
+      if (clockOffset === null || (Math.abs(offset - clockAverage) > refreshMs / 2 && ++clockJumps >= 2)) {
+        clockOffset = clockAverage = offset;
+        clockJumps = 0;
+      } else if (Math.abs(offset - clockAverage) <= refreshMs / 2) {
+        clockJumps = 0;
+        clockAverage += (offset - clockAverage) / 16;
+        if (Math.abs(clockAverage - clockOffset) > 1) clockOffset = clockAverage;
+      }
+      return clockOffset + refreshTime * playbackRate;
+    }
+    function writeDue(sourceMs) {
       // On a delayed timer tick present the newest due frame once. Emitting
       // every expired frame here would just fill the compositor with a burst.
       while (frames.length > 1 && dueInMs(frames[1].timestamp, sourceMs) <= 0) {
@@ -146,8 +255,7 @@
       // sources always need at least one full input interval for the next pair.
       leadMs = Math.max(45, inputPeriodMs + 8, Math.min(65, inputPeriodMs + 2 * framePeriodMs));
       wakeProducer?.();
-      clearTimeout(timer);
-      timer = null;
+      unschedule();
       pump();
     }
     function write(image, timestampUs, durationUs = 1e6 / fps) {
