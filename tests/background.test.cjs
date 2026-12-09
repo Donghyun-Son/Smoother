@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const {randomUUID} = require('node:crypto');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {test} = require('node:test');
@@ -69,7 +70,7 @@ async function background({enabled = false, granted = false, registered = false,
     },
     tabs: {async query(filter) { browser.query = filter; return tabs; }}
   };
-  const context = {chrome, URL, console: {warn() {}}, Date: {now: () => browser.now},
+  const context = {chrome, URL, crypto: {randomUUID}, console: {warn() {}}, Date: {now: () => browser.now},
     importScripts(file) { runInNewContext(readFileSync(join(__dirname, '..', file), 'utf8'), context); }};
   runInNewContext(code, context);
   return {
@@ -168,31 +169,95 @@ test('the manager clears every exception in one write between earlier and later 
   assert(replies.every(result => result.ok));
   assert.deepEqual(b.writes, [
     {disabledSites: ['old.example', 'Legacy.Host', 'old.example', 'before.example']},
-    {disabledSites: []},
+    {disabledSites: [], siteRestoreUndo: {id: b.local.siteRestoreUndo.id, sites: ['old.example', 'Legacy.Host', 'before.example']}},
     {disabledSites: ['after.example']}
   ]);
   assert.equal(b.local.interpolationEnabled, false);
   assert.deepEqual(Array.from(b.local.disabledSites), ['after.example']);
 
+  const firstUndo = b.local.siteRestoreUndo;
   b.browser.failNextSave = true;
   assert.equal((await b.send(all, manager)).ok, false);
   assert.deepEqual(Array.from(b.local.disabledSites), ['after.example']);
+  assert.equal(b.local.siteRestoreUndo, firstUndo);
   assert((await b.send(all, manager)).ok);
   assert.deepEqual(Array.from(b.local.disabledSites), []);
+  assert.notEqual(b.local.siteRestoreUndo.id, firstUndo.id);
+  assert.deepEqual(Array.from(b.local.siteRestoreUndo.sites), ['after.example']);
+  assert.equal((await b.send({type: 'undo-enable-all-sites', id: firstUndo.id}, manager)).ok, false);
 });
 
-test('bulk changes require the extension manager page', async () => {
+test('bulk undo restores the latest snapshot once and preserves subsequent choices from other pages', async () => {
+  const b = await background();
+  b.local.disabledSites = ['Legacy.Host', '', 42, 'stay.example', 'explicit.example', 'changed.example', 'Legacy.Host'];
+  const manager = {id: extensionId, url: extensionUrl('sites.html'), tab: {id: 3}};
+  const otherTab = {...manager, tab: {id: 4}};
+  const all = {type: 'enable-all-sites'};
+  const edit = (site, enabled) => b.send({type: 'set-site-enabled', site, enabled});
+  assert((await b.send(all, manager)).ok);
+  const {id, sites} = b.local.siteRestoreUndo;
+  assert.deepEqual(Array.from(sites), ['Legacy.Host', 'stay.example', 'explicit.example', 'changed.example']);
+  assert((await b.send(all, otherTab)).ok);
+  assert.equal(b.writes.length, 1);
+  assert.equal(b.local.siteRestoreUndo.id, id);
+
+  const edits = await Promise.all([
+    edit('explicit.example', true), edit('changed.example', false), edit('changed.example', true),
+    edit('new.example', false)
+  ]);
+  assert(edits.every(reply => reply.ok));
+  assert.deepEqual(b.writes[1], {siteRestoreUndo: {id, sites: ['Legacy.Host', 'stay.example', 'changed.example']}});
+  assert.deepEqual(b.writes[2], {disabledSites: ['changed.example'], siteRestoreUndo: {id, sites: ['Legacy.Host', 'stay.example']}});
+
+  const undo = {type: 'undo-enable-all-sites', id};
+  b.browser.failNextSave = true;
+  assert.equal((await b.send(undo, manager)).ok, false);
+  assert.deepEqual(Array.from(b.local.disabledSites), ['new.example']);
+  assert.equal(b.local.siteRestoreUndo.id, id);
+  const [first, retry, after] = await Promise.all([b.send(undo, otherTab), b.send(undo, manager), edit('after.example', false)]);
+  assert.equal(first.ok, true);
+  assert.equal(retry.ok, false);
+  assert.equal(after.ok, true);
+  assert.deepEqual(b.writes.at(-2), {disabledSites: ['new.example', 'Legacy.Host', 'stay.example'], siteRestoreUndo: null});
+  assert.deepEqual(Array.from(b.local.disabledSites), ['new.example', 'Legacy.Host', 'stay.example', 'after.example']);
+  assert.equal(b.local.interpolationEnabled, false);
+});
+
+test('an explicit choice for the last restorable site removes the undo action', async () => {
+  const b = await background();
+  const manager = {id: extensionId, url: extensionUrl('sites.html')};
+  b.local.disabledSites = ['video.example'];
+  await b.send({type: 'enable-all-sites'}, manager);
+  const undo = {type: 'undo-enable-all-sites', id: b.local.siteRestoreUndo.id};
+  b.browser.failNextSave = true;
+  const edit = {type: 'set-site-enabled', site: 'video.example', enabled: false};
+  assert.equal((await b.send(edit)).ok, false);
+  assert.equal(b.local.siteRestoreUndo.id, undo.id);
+  assert.deepEqual(Array.from(b.local.disabledSites), []);
+  assert((await b.send(edit)).ok);
+  assert.deepEqual(b.writes.at(-1), {disabledSites: ['video.example'], siteRestoreUndo: null});
+  assert.equal((await b.send(undo, manager)).ok, false);
+});
+
+test('bulk changes and undo require the extension manager page', async () => {
   const b = await background({enabled: true, granted: true});
   b.local.disabledSites = ['keep.example'];
   const all = {type: 'enable-all-sites'};
-  for (const sender of [
+  const untrusted = [
     {id: extensionId, url: extensionUrl('popup.html')},
     {id: extensionId, url: 'https://example.test/sites.html'},
     {id: 'another-extension', url: extensionUrl('sites.html')}
-  ]) assert.equal((await b.send(all, sender)).ok, false);
+  ];
+  for (const sender of untrusted) assert.equal((await b.send(all, sender)).ok, false);
   assert.deepEqual(b.writes, []);
   assert.deepEqual(b.local.disabledSites, ['keep.example']);
-  assert((await b.send(all, {id: extensionId, url: extensionUrl('sites.html')})).ok);
+  const manager = {id: extensionId, url: extensionUrl('sites.html')};
+  assert((await b.send(all, manager)).ok);
+  const undo = {type: 'undo-enable-all-sites', id: b.local.siteRestoreUndo.id};
+  for (const sender of untrusted) assert.equal((await b.send(undo, sender)).ok, false);
+  assert.equal((await b.send({type: undo.type}, manager)).ok, false);
+  assert((await b.send(undo, manager)).ok);
+  assert.deepEqual(Array.from(b.local.disabledSites), ['keep.example']);
   assert.equal(b.local.interpolationEnabled, true);
 });
 

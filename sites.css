@@ -23,6 +23,12 @@ h1 { min-width: 0; overflow-wrap: break-word; text-wrap: balance; font-size: 34p
   background: var(--soft); color: var(--ink); font-weight: 620; font-variant-numeric: tabular-nums;
 }
 #power-note { font-size: 14px; color: var(--muted); margin: -4px 0 20px; }
+#undo-panel {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin-bottom: 16px; padding: 8px 12px; border-radius: 8px; background: var(--soft);
+}
+#undo-note { min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+#undo-enable-all { flex: none; }
 #sites-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
 .site-row {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 16px; align-items: center;

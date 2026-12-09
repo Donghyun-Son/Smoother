@@ -24,6 +24,10 @@
       <button type="button" id="enable-all" data-i18n="enableAllSites" hidden>Turn all back on</button>
     </div>
     <p id="power-note" data-i18n="sitePowerNote" hidden>Global power is off. Restored sites can use interpolation when you turn it on.</p>
+    <div id="undo-panel" hidden>
+      <p id="undo-note" role="status"></p>
+      <button type="button" id="undo-enable-all" aria-describedby="undo-note" data-i18n="undoBulkAction">Undo</button>
+    </div>
     <p id="loading" class="state" role="status" data-i18n="loadingSites">Loading sites…</p>
     <div id="load-error" class="state" hidden>
       <p role="alert" data-i18n="sitesLoadFailed">Couldn’t load your sites.</p>

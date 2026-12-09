@@ -17,31 +17,59 @@ function isHostname(site) {
   catch { return false; }
 }
 
-async function setSiteEnabled(site, enabled) {
-  const {disabledSites} = await chrome.storage.local.get({disabledSites: []});
+function savedSiteNames(value) {
+  return [...new Set((Array.isArray(value) ? value : []).filter(site => typeof site === 'string' && site))];
+}
+
+async function updateSites({type, id: undoId, site, enabled}) {
+  const {disabledSites, siteRestoreUndo: undo} = await chrome.storage.local.get({disabledSites: [], siteRestoreUndo: null});
   const list = Array.isArray(disabledSites) ? disabledSites : [];
+  if (type === 'enable-all-sites') {
+    const snapshot = savedSiteNames(list);
+    if (snapshot.length) {
+      await chrome.storage.local.set({disabledSites: [], siteRestoreUndo: {id: crypto.randomUUID(), sites: snapshot}});
+    }
+    return true;
+  }
+  if (type === 'undo-enable-all-sites') {
+    if (typeof undoId !== 'string' || !undoId || undoId !== undo?.id) return false;
+    const snapshot = savedSiteNames(undo.sites);
+    if (!snapshot.length) return false;
+    const existing = new Set(list);
+    const restored = [...list, ...snapshot.filter(name => !existing.has(name))];
+    await chrome.storage.local.set({disabledSites: restored, siteRestoreUndo: null});
+    return true;
+  }
+  const changes = {};
   const currentlyEnabled = !list.includes(site);
-  if (currentlyEnabled === enabled) return;
-  await chrome.storage.local.set({disabledSites: enabled ? list.filter(name => name !== site) : [...list, site]});
+  if (currentlyEnabled !== enabled) {
+    changes.disabledSites = enabled ? list.filter(name => name !== site) : [...list, site];
+  }
+  // An explicit choice takes precedence, even when the site already has the requested setting.
+  if (Array.isArray(undo?.sites) && undo.sites.includes(site)) {
+    const remaining = undo.sites.filter(name => name !== site);
+    changes.siteRestoreUndo = remaining.length ? {id: undo.id, sites: remaining} : null;
+  }
+  if (Object.keys(changes).length) await chrome.storage.local.set(changes);
+  return true;
 }
 
 // Each page sends a single edit. Read the list after all earlier edits have finished.
 let siteWrites = Promise.resolve();
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
-  const enableAll = message?.type === 'enable-all-sites';
-  if (!enableAll && message?.type !== 'set-site-enabled') return;
+  const single = message?.type === 'set-site-enabled';
+  if (!single && message?.type !== 'enable-all-sites' && message?.type !== 'undo-enable-all-sites') return;
   const page = sender.url?.split(/[?#]/, 1)[0];
   const {site, enabled} = message;
   // Removing a saved exception also works for its original spelling in older data.
-  const allowed = enableAll ? page === managerPage :
+  const allowed = !single ? page === managerPage :
     siteEditors.includes(page) && typeof enabled === 'boolean' &&
     typeof site === 'string' && !!site && (enabled || isHostname(site));
   if (sender.id !== chrome.runtime.id || !allowed) {
     reply({ok: false});
     return;
   }
-  const write = enableAll ? () => chrome.storage.local.set({disabledSites: []}) : () => setSiteEnabled(site, enabled);
-  siteWrites = siteWrites.then(write).then(() => true, () => false);
+  siteWrites = siteWrites.then(() => updateSites(message)).catch(() => false);
   siteWrites.then(ok => reply({ok}));
   return true;
 });

@@ -72,8 +72,17 @@
   "enableAllSites": {
     "message": "Turn all back on"
   },
-  "allSitesRestored": {
-    "message": "Interpolation is allowed on all sites again."
+  "undoBulkAvailable": {
+    "message": "You can restore the list from before “Turn all back on”."
+  },
+  "undoBulkAction": {
+    "message": "Undo"
+  },
+  "bulkActionUndone": {
+    "message": "Your list of sites turned off has been restored."
+  },
+  "undoBulkFailed": {
+    "message": "Couldn’t undo this change. Try again."
   },
   "restoreAllFailed": {
     "message": "Couldn’t restore all sites. Try again."
