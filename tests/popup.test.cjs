@@ -13,9 +13,13 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 // The popup with stored settings, in front of a tab whose page reports the given state.
 async function popup(stored, state, locale = 'en', grant = true, session = {}) {
   const elements = new Map(), changed = [], requests = [];
-  let onMessage, refreshTick, serial = 0;
+  let onMessage, refreshTick, accessAdded, accessRemoved, serial = 0;
+  let hasAccess = stored.interpolationEnabled === true;
   const element = id => {
-    if (!elements.has(id)) elements.set(id, Object.assign(new EventTarget(), {dataset: {}, textContent: '', hidden: false, checked: false, disabled: false}));
+    if (!elements.has(id)) elements.set(id, Object.assign(new EventTarget(), {
+      dataset: {}, textContent: '', hidden: false, checked: false, disabled: false,
+      setAttribute(name, value) { this[name] = value; }, removeAttribute(name) { delete this[name]; }
+    }));
     return elements.get(id);
   };
   const context = {
@@ -23,9 +27,15 @@ async function popup(stored, state, locale = 'en', grant = true, session = {}) {
     crypto: {randomUUID: () => String(++serial)}, setInterval: fn => { refreshTick = fn; return 1; }, clearInterval() {},
     chrome: {
       permissions: {
+        async contains() { return hasAccess; },
+        onAdded: {addListener(fn) { accessAdded = fn; }},
+        onRemoved: {addListener(fn) { accessRemoved = fn; }},
         async request(permissions) {
           requests.push({origins: Array.from(permissions.origins), noted: 'enableRequested' in session});
-          return grant;
+          if (!(await grant)) return false;
+          hasAccess = true;
+          accessAdded();
+          return true;
         }
       },
       storage: {
@@ -60,11 +70,16 @@ async function popup(stored, state, locale = 'en', grant = true, session = {}) {
   return {
     element, requests, session, stored,
     async poll(next) { state = next; await refreshTick(); await settle(); },
+    async revokeAccess() { hasAccess = false; await accessRemoved(); },
     // The list as the popup saved it.
     sites: () => Array.from(stored.disabledSites ?? []),
     async toggle(id, checked) {
-      element(id).checked = checked;
-      element(id).dispatchEvent(new Event('change'));
+      if (id === 'enabled') {
+        if (element(id).ariaChecked !== String(checked)) element(id).dispatchEvent(new Event('click'));
+      } else {
+        element(id).checked = checked;
+        element(id).dispatchEvent(new Event('change'));
+      }
       await settle();
     }
   };
@@ -88,8 +103,9 @@ test('the popup turns a site off and on, and shows the switch only where a page 
   await other.toggle('site-enabled', true);
   assert.deepEqual(other.sites(), ['a.test']);
 
-  const off = await popup({interpolationEnabled: false, disabledSites: ['example.test']}, {kind: 'off', detail: 'Auto-apply is off.'});
+  const off = await popup({interpolationEnabled: false, disabledSites: ['example.test']}, {kind: 'off', detail: text()('stateOff')});
   assert.equal(off.element('site-setting').hidden, true);
+  assert.equal(off.element('status-card').hidden, true);
   assert.equal(off.element('status-title').textContent, 'Interpolation off');
   assert.equal(off.element('detail').hidden, true);
   const elsewhere = await popup({interpolationEnabled: true}, null);
@@ -163,8 +179,10 @@ test('polling idle frames does not re-announce an unchanged active player, and a
   assert.equal(p.element('detail').textContent, text()('noVideoPage'));
 });
 
-test('turning Auto-apply on asks for access to all sites first', async () => {
+test('power asks for access before enabling, and discloses data use when access is needed', async () => {
   const p = await popup({interpolationEnabled: false}, null);
+  assert.equal(p.element('data-use').hidden, false);
+  assert.equal(p.element('enabled')['aria-describedby'], 'data-use');
   await p.toggle('enabled', true);
   // The note for the background script is there when Chrome asks, and gone after the answer.
   assert.deepEqual(p.requests, [{origins: ['https://*/*', 'http://*/*'], noted: true}]);
@@ -173,15 +191,36 @@ test('turning Auto-apply on asks for access to all sites first', async () => {
   await p.toggle('enabled', false);
   assert.equal(p.stored.interpolationEnabled, false);
   assert.equal(p.requests.length, 1);
+  assert.equal(p.element('data-use').hidden, true);
+  assert.equal(p.element('enabled')['aria-describedby'], undefined);
+  await p.revokeAccess();
+  assert.equal(p.element('data-use').hidden, false);
 
   const refused = await popup({interpolationEnabled: false}, null, 'en', false);
   await refused.toggle('enabled', true);
   assert.equal(refused.stored.interpolationEnabled, false);
-  assert.equal(refused.element('enabled').checked, false);
+  assert.equal(refused.element('enabled').ariaChecked, 'false');
+  assert.equal(refused.element('status-card').hidden, false);
   assert.match(refused.element('detail').textContent, /needs access to sites/);
   assert(!('enableRequested' in refused.session));
 
-  // After access was lost, as in an update, the popup says why Auto-apply is off.
+  // After access was lost, as in an update, the popup says why power is off.
   const lost = await popup({interpolationEnabled: false}, null, 'en', true, {accessLost: true});
   assert.match(lost.element('detail').textContent, /no longer has access to sites/);
+});
+
+test('power stays off during the permission prompt and ignores repeated activation', async () => {
+  let allow;
+  const grant = new Promise(resolve => { allow = resolve; });
+  const p = await popup({interpolationEnabled: false}, null, 'en', grant);
+  const power = p.element('enabled');
+  power.dispatchEvent(new Event('click'));
+  power.dispatchEvent(new Event('click'));
+  assert.equal(power.ariaChecked, 'false');
+  assert.equal(power.ariaDisabled, 'true');
+  assert.equal(p.requests.length, 1);
+  allow(true);
+  await settle();
+  assert.equal(power.ariaChecked, 'true');
+  assert.equal(power.ariaDisabled, 'false');
 });

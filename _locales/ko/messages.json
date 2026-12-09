@@ -11,9 +11,21 @@
     "message": "ko",
     "description": "The code of the language of this file. Do not translate."
   },
-  "autoApply": {
-    "message": "자동 적용",
+  "effectPower": {
+    "message": "보간 전원",
     "description": "Label of the switch that turns interpolation on for all sites."
+  },
+  "powerOn": {
+    "message": "효과 켜짐"
+  },
+  "powerOff": {
+    "message": "효과 꺼짐"
+  },
+  "toolbarOn": {
+    "message": "Smoother · 전체 효과 켜짐"
+  },
+  "toolbarOff": {
+    "message": "Smoother · 전체 효과 꺼짐"
   },
   "switchOn": {
     "message": "켜짐"
@@ -33,21 +45,6 @@
   "measuredOutput": {
     "message": "실제 출력"
   },
-  "motionSample": {
-    "message": "움직임 비교 예시"
-  },
-  "sampleOriginal": {
-    "message": "원본"
-  },
-  "sampleInterpolated": {
-    "message": "보간 적용"
-  },
-  "samplePlay": {
-    "message": "예시 재생"
-  },
-  "samplePause": {
-    "message": "예시 일시정지"
-  },
   "playbackSettings": {
     "message": "재생 설정"
   },
@@ -58,7 +55,7 @@
     "message": "자동(2×)으로 복원"
   },
   "dataUse": {
-    "message": "영상을 찾기 위해 모든 사이트 접근 권한을 요청합니다. 페이지·영상 주소, 플레이어 조작, 프레임과 자막은 기기 안에서만 처리합니다."
+    "message": "보간을 켜면 영상을 찾기 위해 모든 사이트 접근 권한을 요청합니다. 페이지·영상 주소, 플레이어 조작, 프레임과 자막은 이 기기에서만 처리합니다."
   },
   "privacyPolicy": {
     "message": "개인정보처리방침"
@@ -155,16 +152,16 @@
     "message": "미사용"
   },
   "loadEnabledFailed": {
-    "message": "자동 적용 설정을 읽지 못했습니다. 팝업을 다시 열어 주세요."
+    "message": "전원 설정을 읽지 못했습니다. 팝업을 다시 열어 주세요."
   },
   "saveEnabledFailed": {
-    "message": "자동 적용 설정을 저장하지 못했습니다. 다시 시도해 주세요."
+    "message": "전원 설정을 저장하지 못했습니다. 다시 시도해 주세요."
   },
   "siteAccessNeeded": {
-    "message": "영상을 찾아 보간하려면 사이트 접근 권한이 필요합니다. 자동 적용을 다시 켜고 권한을 허용해 주세요."
+    "message": "영상을 찾으려면 사이트 접근 권한이 필요합니다. 전원 버튼을 다시 누르고 권한을 허용하세요."
   },
   "siteAccessLost": {
-    "message": "사이트 접근 권한이 없어져 자동 적용이 꺼졌습니다. 다시 켜고 권한을 허용해 주세요."
+    "message": "사이트 접근 권한이 해제되었습니다. 전원 버튼을 누르고 권한을 다시 허용하세요."
   },
   "saveSiteFailed": {
     "message": "사이트 설정을 저장하지 못했습니다. 다시 시도해 주세요."
@@ -179,10 +176,10 @@
     "message": "보간 설정을 읽지 못했습니다."
   },
   "stateOff": {
-    "message": "자동 적용이 꺼져 있습니다."
+    "message": "보간이 꺼져 있습니다."
   },
   "siteOff": {
-    "message": "이 사이트에서는 자동 적용을 껐습니다."
+    "message": "이 사이트에서는 보간이 꺼져 있습니다."
   },
   "tabHidden": {
     "message": "탭을 다시 표시하면 보간을 재개합니다."
@@ -252,7 +249,7 @@
     "message": "연속된 두 프레임을 시간 안에 보간할 수 없어 원본을 재생합니다. 영상 화질이나 목표 FPS를 낮추면 다시 시도합니다."
   },
   "outputStalled": {
-    "message": "기본 동영상 출력이 진행되지 않아 원본으로 복귀했습니다. 팝업에서 껐다 켜면 다시 시도합니다."
+    "message": "영상 출력이 멈춰 원본을 재생합니다. 전원을 껐다 켜면 다시 시도합니다."
   },
   "retrySoon": {
     "message": "$1 잠시 후 다시 시도합니다.",

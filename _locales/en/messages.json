@@ -11,9 +11,21 @@
     "message": "en",
     "description": "The code of the language of this file. Do not translate."
   },
-  "autoApply": {
-    "message": "Auto-apply",
+  "effectPower": {
+    "message": "Interpolation power",
     "description": "Label of the switch that turns interpolation on for all sites."
+  },
+  "powerOn": {
+    "message": "Effect on"
+  },
+  "powerOff": {
+    "message": "Effect off"
+  },
+  "toolbarOn": {
+    "message": "Smoother · Global effect on"
+  },
+  "toolbarOff": {
+    "message": "Smoother · Global effect off"
   },
   "switchOn": {
     "message": "On"
@@ -33,21 +45,6 @@
   "measuredOutput": {
     "message": "Actual output"
   },
-  "motionSample": {
-    "message": "Motion sample"
-  },
-  "sampleOriginal": {
-    "message": "Original"
-  },
-  "sampleInterpolated": {
-    "message": "Interpolated"
-  },
-  "samplePlay": {
-    "message": "Play sample"
-  },
-  "samplePause": {
-    "message": "Pause sample"
-  },
   "playbackSettings": {
     "message": "Playback settings"
   },
@@ -58,7 +55,7 @@
     "message": "Reset to auto (2×)"
   },
   "dataUse": {
-    "message": "Auto-apply requests access to all sites to find videos. Page and video addresses, player input, frames and captions stay on this device."
+    "message": "Turning on interpolation requests access to all sites to find videos. Page and video addresses, player input, frames and captions stay on this device."
   },
   "privacyPolicy": {
     "message": "Privacy policy"
@@ -155,16 +152,16 @@
     "message": "Not in use"
   },
   "loadEnabledFailed": {
-    "message": "Could not read the Auto-apply setting. Reopen the popup."
+    "message": "Could not read the power setting. Reopen the popup."
   },
   "saveEnabledFailed": {
-    "message": "Could not save the Auto-apply setting. Try again."
+    "message": "Could not save the power setting. Try again."
   },
   "siteAccessNeeded": {
-    "message": "Smoother needs access to sites to find and interpolate videos. Turn Auto-apply on again and allow it."
+    "message": "Smoother needs access to sites to find videos. Press the power button again and allow access."
   },
   "siteAccessLost": {
-    "message": "Auto-apply turned off because Smoother no longer has access to sites. Turn it on again and allow the access."
+    "message": "Smoother no longer has access to sites. Press the power button to allow access again."
   },
   "saveSiteFailed": {
     "message": "Could not save the site setting. Try again."
@@ -179,10 +176,10 @@
     "message": "Could not read the interpolation settings."
   },
   "stateOff": {
-    "message": "Auto-apply is off."
+    "message": "Interpolation is off."
   },
   "siteOff": {
-    "message": "Auto-apply is turned off for this site."
+    "message": "Interpolation is off on this site."
   },
   "tabHidden": {
     "message": "Interpolation resumes when the tab is shown again."
@@ -252,7 +249,7 @@
     "message": "Two consecutive frames could not be interpolated in time, so the original plays. Lowering the video quality or the target FPS tries again."
   },
   "outputStalled": {
-    "message": "The video output stopped advancing, so the original plays. Turning Auto-apply off and on in the popup tries again."
+    "message": "Video output stalled, so the original is playing. Turn interpolation off and back on to retry."
   },
   "retrySoon": {
     "message": "$1 Trying again shortly.",

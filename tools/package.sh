@@ -9,7 +9,7 @@ files=(
   engine/rife.js engine/adapter.js engine/SOURCES.txt engine/LICENSE-FrameBoost.txt
   engine/models/rife425.bin engine/models/rife425.json engine/models/LICENSE
   direct-output.js native-output.js media-sites.js presentation.js playback.js
-  popup.html popup.css popup.js preview.css preview.js settings-ui.js
+  popup.html popup.css popup.js settings-ui.js
   icons/icon-16.png icons/icon-32.png icons/icon-48.png icons/icon-128.png
   store/privacy.html store/privacy.ko.html
 )

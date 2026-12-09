@@ -24,23 +24,23 @@ The name and the summary come from `_locales` in the package, for each language.
 
 ### Detailed description
 
-Smoother estimates the motion between two consecutive frames of a web video and shows frames in between. Turn on Auto-apply in the popup and play a video. The default target is twice the original FPS. You can set an FPS of your own, choose between compatibility output and low-latency output, and turn Smoother off for a single site.
+Smoother estimates the motion between two consecutive frames of a web video and shows frames in between. Press the power button in the popup and play a video. The default target is twice the original FPS. You can set an FPS of your own, choose between compatibility output and low-latency output, and turn Smoother off for a single site.
 
 The popup shows the original FPS, the target FPS, the FPS actually shown and the number of generated frames. The FPS actually shown depends on the GPU and on the video's resolution. Where the display's refresh rate is no higher than the original FPS, or where the interpolated video shows fewer frames than the original, the original plays.
 
 On macOS, Smoother supports a Mac with Apple M1 or later. On Windows, it supports a PC with a discrete GPU. On Linux, support for a PC with a discrete GPU is experimental. It needs Chrome 125 or later with graphics acceleration turned on and WebGPU available. Play SDR video on an HTTPS page. HDR video, DRM-protected video, video whose frames the site does not let extensions read, and live streams such as video calls play as the original.
 
-Auto-apply is off when Smoother is first installed, and Smoother then runs nothing in web pages. When you turn it on, Chrome asks for access to sites, and Smoother processes on your device the frames and captions of the current video and the input needed to choose and operate the player. The addresses of the page and the video are used to tell a change of video from an advertisement and to recognize the sites you turned off. Only four playback settings and the list of sites you turned off are stored in the browser, and no video or viewing history is sent to the developer or to third parties.
+Interpolation is off when Smoother is first installed, and Smoother then runs nothing in web pages. When you turn it on, Chrome asks for access to sites, and Smoother processes on your device the frames and captions of the current video and the input needed to choose and operate the player. The addresses of the page and the video are used to tell a change of video from an advertisement and to recognize the sites you turned off. Only four playback settings and the list of sites you turned off are stored in the browser, and no video or viewing history is sent to the developer or to third parties.
 
 ## Privacy practices tab
 
 **Single purpose** — Generates in-between frames for video playing on the web, so that motion looks smoother.
 
-**Storage permission (`storage`)** — Stores, in the Chrome profile on this device, whether Auto-apply is on, the target FPS, whether to snap the target to a multiple of the original FPS, the output method and the list of domains of the sites for which the user turned interpolation off. The same settings apply the next time a video plays.
+**Storage permission (`storage`)** — Stores, in the Chrome profile on this device, whether interpolation is on, the target FPS, whether to snap the target to a multiple of the original FPS, the output method and the list of domains of the sites for which the user turned interpolation off. The same settings apply the next time a video plays.
 
-**Site access (optional host permissions)** — Not requested at installation. When the user turns on Auto-apply, the popup asks for access to all HTTP and HTTPS sites. With it, Smoother finds and interpolates the playing video on web pages and in embedded players without a click on each site. A site and its player can be on different domains, so the page scripts also run in subframes. Interpolation needs a secure context in which WebGPU is available. On plain HTTP, Smoother tells the user to use the HTTPS page.
+**Site access (optional host permissions)** — Not requested at installation. When the user turns on interpolation, the popup asks for access to all HTTP and HTTPS sites. With it, Smoother finds and interpolates the playing video on web pages and in embedded players without a click on each site. A site and its player can be on different domains, so the page scripts also run in subframes. Interpolation needs a secure context in which WebGPU is available. On plain HTTP, Smoother tells the user to use the HTTPS page.
 
-**Scripting permission (`scripting`)** — Registers the page scripts when the user turns on Auto-apply, and adds them to the tabs that are already open, so that a video that is playing is interpolated without a reload. Turning Auto-apply off removes the registration.
+**Scripting permission (`scripting`)** — Registers the page scripts when the user turns on interpolation, and adds them to the tabs that are already open, so that a video that is playing is interpolated without a reload. Turning interpolation off removes the registration.
 
 **Remote code** — “No.” The JavaScript, the GPU shaders and the weights and index of the Practical-RIFE v4.25 model are all in the submitted ZIP. The model that is read at run time is a resource of the installed extension.
 
@@ -53,9 +53,9 @@ When you declare the types of data used in the dashboard, compare each with the 
 ## Test instructions for reviewers
 
 1. Install the extension in Chrome 125 or later with WebGPU and graphics acceleration turned on. No sign-in or test account is needed.
-2. Read the note on data handling in the popup, turn on “Auto-apply” and allow the access to sites that Chrome asks for. Select “Compatibility output” and “Auto (2×)”, then open this video in a new tab and play it. [25 fps SDR test video provided by the W3C](https://media.w3.org/2010/05/bunny/trailer.mp4)
-3. Open the popup while the video tab stays on screen. Once preparation finishes, the number of “Interpolated frames” goes up, and “Input → target” shows the measured input FPS and a target of twice that. This video is 25 fps. “Player output” shows the FPS that the device actually reaches.
-4. Turning Auto-apply off returns to the original playback. Close and reopen the popup to see that the setting stays off.
+2. Read the note on data handling in the popup, press the power button and allow access to all sites when Chrome asks. Use the defaults in “Playback settings” (compatibility output and an automatic 2× target), then open this video in a new tab and play it. [25 fps SDR test video provided by the W3C](https://media.w3.org/2010/05/bunny/trailer.mp4)
+3. Open the popup while the video is playing. Once “Interpolation active” appears, compare the 25 fps source with “Actual output”. Under “Playback details”, check that “Input → target” shows a target of about 50 fps and that the interpolated frame count increases.
+4. Turning interpolation off returns to the original playback. Close and reopen the popup to see that the setting stays off.
 
 <details>
 <summary>How the icon was made</summary>

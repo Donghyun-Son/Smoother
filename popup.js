@@ -3,10 +3,31 @@
 const byId = id => document.getElementById(id);
 const t = SmootherText;
 const toggle = byId('enabled');
+const isEnabled = () => toggle.ariaChecked === 'true';
 const siteSetting = byId('site-setting'), siteToggle = byId('site-enabled');
+const allSites = {origins: ['https://*/*', 'http://*/*']};
 let poll, shownRank = -1, refreshTimer;
 let site, disabledSites = [], changedSites = false, accessLost = false;
 let receivedChange = false, notice = '';
+let hasAccess = false, accessRead = 0;
+
+function showPermissionNote() {
+  const show = !isEnabled() && !hasAccess;
+  byId('data-use').hidden = !show;
+  if (show) toggle.setAttribute('aria-describedby', 'data-use');
+  else toggle.removeAttribute('aria-describedby');
+}
+
+async function readAccess() {
+  const revision = ++accessRead;
+  const granted = await chrome.permissions.contains(allSites).catch(() => false);
+  if (revision !== accessRead) return;
+  hasAccess = granted;
+  showPermissionNote();
+}
+chrome.permissions.onAdded.addListener(readAccess);
+chrome.permissions.onRemoved.addListener(readAccess);
+readAccess();
 
 function showText(id, value) {
   const element = byId(id);
@@ -17,6 +38,7 @@ function showDetail(detail) {
   const message = notice || detail;
   showText('detail', message);
   byId('detail').hidden = !message;
+  byId('status-card').hidden = !isEnabled() && !message;
 }
 
 function startPolling(name) {
@@ -27,7 +49,8 @@ function startPolling(name) {
 }
 
 function showEnabled(enabled) {
-  toggle.checked = enabled;
+  toggle.ariaChecked = String(enabled);
+  showPermissionNote();
   poll = undefined;
   clearInterval(refreshTimer);
   if (enabled) {
@@ -40,7 +63,7 @@ function showEnabled(enabled) {
 }
 // The page tells which site it belongs to, once automatic playback is on.
 function showSite(name) {
-  site = toggle.checked ? name : undefined;
+  site = isEnabled() ? name : undefined;
   siteSetting.hidden = !site;
   if (!site) return;
   showText('site-label', site);
@@ -65,7 +88,7 @@ siteToggle.addEventListener('change', async () => {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'session' && changes.accessLost) {
     accessLost = changes.accessLost.newValue === true;
-    if (!toggle.checked && !toggle.disabled) showEnabled(false);
+    if (!isEnabled() && !toggle.disabled) showEnabled(false);
   }
   if (area !== 'local') return;
   if (changes.disabledSites) {
@@ -76,6 +99,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   if (!changes.interpolationEnabled) return;
   receivedChange = true;
+  notice = '';
   showEnabled(changes.interpolationEnabled.newValue === true);
 });
 Promise.all([chrome.storage.local.get({interpolationEnabled: false, disabledSites: []}),
@@ -86,15 +110,16 @@ Promise.all([chrome.storage.local.get({interpolationEnabled: false, disabledSite
   if (!receivedChange) showEnabled(interpolationEnabled === true);
   toggle.disabled = false;
 }).catch(() => { render({kind: 'unavailable', detail: t('loadEnabledFailed')}); });
-const allSites = {origins: ['https://*/*', 'http://*/*']};
-toggle.addEventListener('change', async () => {
-  const enabled = toggle.checked;
-  toggle.disabled = true;
+toggle.addEventListener('click', async () => {
+  if (toggle.disabled || toggle.ariaDisabled === 'true') return;
+  const enabled = !isEnabled();
+  // Keep keyboard focus and the last confirmed power state while Chrome handles the request.
+  toggle.ariaDisabled = 'true';
   notice = '';
   try {
     if (enabled) {
       // Chrome asks the user, and its dialog may close this popup before the answer. The note
-      // lets the background script turn Auto-apply on in that case.
+      // lets the background script turn interpolation on in that case.
       chrome.storage.session.set({enableRequested: Date.now()});
       const granted = await chrome.permissions.request(allSites);
       await chrome.storage.session.remove('enableRequested');
@@ -107,9 +132,9 @@ toggle.addEventListener('change', async () => {
     await chrome.storage.local.set({interpolationEnabled: enabled});
   } catch {
     notice = t('saveEnabledFailed');
-    showEnabled(!enabled);
+    showEnabled(isEnabled());
   } finally {
-    toggle.disabled = false;
+    toggle.ariaDisabled = 'false';
   }
 });
 async function refresh() {

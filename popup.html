@@ -5,30 +5,28 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Smoother</title>
   <link rel="stylesheet" href="popup.css">
-  <link rel="stylesheet" href="preview.css">
   <script defer src="messages.js"></script>
   <script defer src="engine/adapter.js"></script>
   <script defer src="settings-ui.js"></script>
-  <script defer src="preview.js"></script>
   <script defer src="popup.js"></script>
 </head>
 <body>
 <main>
   <header class="masthead">
     <h1><img src="icons/icon-48.png" alt="" width="34" height="34">Smoother</h1>
-    <label class="master-control">
-      <span id="master-label" data-i18n="autoApply">Auto-apply</span>
-      <span class="switch">
-        <input type="checkbox" id="enabled" role="switch" aria-labelledby="master-label" aria-describedby="data-use" disabled>
-        <span class="switch-track" aria-hidden="true">
-          <span class="when-on" data-i18n="switchOn">On</span>
-          <span class="when-off" data-i18n="switchOff">Off</span>
-        </span>
-      </span>
-    </label>
+    <a id="privacy-link" href="store/privacy.html" target="_blank" rel="noopener"><span data-i18n="privacyPolicy">Privacy policy</span><span aria-hidden="true">↗</span></a>
   </header>
 
-  <section id="status-card" data-state="waiting" aria-labelledby="tab-label">
+  <button id="enabled" class="power-control" type="button" role="switch" aria-checked="false" aria-labelledby="master-label" aria-describedby="data-use" disabled>
+    <span class="power-copy">
+      <span id="master-label" data-i18n="effectPower">Interpolation power</span>
+      <strong aria-hidden="true"><span class="power-on" data-i18n="powerOn">Effect on</span><span class="power-off" data-i18n="powerOff">Effect off</span></strong>
+    </span>
+    <span class="power-ring" aria-hidden="true"><span class="power-key"><i class="power-symbol"></i></span></span>
+  </button>
+  <p id="data-use" data-i18n="dataUse">Turning on interpolation requests access to all sites to find videos. Page and video addresses, player input, frames and captions stay on this device.</p>
+
+  <section id="status-card" data-state="waiting" aria-labelledby="tab-label" hidden>
     <h2 id="tab-label" class="section-label" data-i18n="currentTab">Current tab</h2>
     <div class="status-message" role="status" aria-atomic="true">
       <p class="status-line"><span class="status-light" aria-hidden="true"></span><strong id="status-title" data-i18n="checkingTab">Checking the tab…</strong></p>
@@ -48,24 +46,6 @@
       <div class="readout"><span class="readout-label" data-i18n="sourceFps">Source</span><span class="reading"><b id="source-rate">—</b> fps</span></div>
       <span class="rate-arrow" aria-hidden="true">→</span>
       <div class="readout"><span class="readout-label" data-i18n="measuredOutput">Actual output</span><span class="reading"><b id="output-rate">—</b> fps</span></div>
-    </div>
-    <p id="data-use" data-i18n="dataUse">Auto-apply requests access to all sites to find videos. Page and video addresses, player input, frames and captions stay on this device.</p>
-  </section>
-
-  <section class="motion-preview" aria-labelledby="preview-title">
-    <div class="preview-heading">
-      <h2 id="preview-title" data-i18n="motionSample">Motion sample</h2>
-      <button id="preview-toggle" type="button" data-playing="false" aria-label="Play sample"><span aria-hidden="true"></span></button>
-    </div>
-    <div class="preview-lanes">
-      <div class="preview-lane">
-        <div class="preview-label"><span data-i18n="sampleOriginal">Original</span><small>12 fps</small></div>
-        <div class="preview-track" aria-hidden="true"><i class="preview-cursor"></i></div>
-      </div>
-      <div class="preview-lane preview-interpolated">
-        <div class="preview-label"><span data-i18n="sampleInterpolated">Interpolated</span><small>24 fps</small></div>
-        <div class="preview-track" aria-hidden="true"><i class="preview-cursor"></i></div>
-      </div>
     </div>
   </section>
 
@@ -115,7 +95,6 @@
       </div>
     </details>
   </div>
-  <footer><a id="privacy-link" href="store/privacy.html" target="_blank" rel="noopener"><span data-i18n="privacyPolicy">Privacy policy</span><span aria-hidden="true">↗</span></a></footer>
 </main>
 </body>
 </html>

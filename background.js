@@ -1,7 +1,9 @@
-// Smoother's scripts run in web pages only while Auto-apply is on, with access to sites that
+// Smoother's scripts run in web pages only while the effect is on, with access to sites that
 // the user granted. Chrome asks for that access when the popup requests it, and showing its
-// dialog may close the popup: this script then finishes turning Auto-apply on.
+// dialog may close the popup: this script then finishes enabling the effect.
 'use strict';
+importScripts('messages.js');
+const t = SmootherText;
 
 const sites = {origins: ['https://*/*', 'http://*/*']};
 const scripts = ['messages.js', 'engine/rife.js', 'engine/adapter.js', 'direct-output.js', 'native-output.js',
@@ -29,7 +31,14 @@ async function apply() {
     chrome.scripting.getRegisteredContentScripts({ids: [id]})
   ]);
   const wanted = interpolationEnabled === true && granted;
-  // Auto-apply cannot stay on without access: the user withdrew it, or an update from a
+  // The global switch is independent of whether a particular video is being processed.
+  const toolbarUpdate = Promise.all([
+    chrome.action.setBadgeBackgroundColor({color: wanted ? '#19695e' : '#59615f'}),
+    chrome.action.setBadgeTextColor({color: '#ffffff'}),
+    chrome.action.setTitle({title: t(wanted ? 'toolbarOn' : 'toolbarOff')}),
+    chrome.action.setBadgeText({text: wanted ? 'ON' : 'OFF'})
+  ]).catch(error => console.warn('Smoother could not update its toolbar status.', error));
+  // The effect cannot stay on without access: the user withdrew it, or an update from a
   // version that had access to all sites from installation did not carry it over. The popup
   // says so until the browser restarts.
   if (interpolationEnabled === true && !granted) {
@@ -44,6 +53,7 @@ async function apply() {
   } else if (!wanted && registered.length) {
     await chrome.scripting.unregisterContentScripts({ids: [id]});
   }
+  await toolbarUpdate;
 }
 
 // One change at a time: events can follow each other faster than a change completes.
