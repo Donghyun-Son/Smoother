@@ -13,6 +13,10 @@
   let saved;
 
   document.getElementById('model').textContent = YTRifeEngine.modelName;
+  // RTX Video exists only on NVIDIA GPUs.
+  navigator.gpu?.requestAdapter({powerPreference: 'high-performance'})?.then(adapter => {
+    document.getElementById('rtx-hint').hidden = !/nvidia/i.test(adapter?.info?.vendor ?? '');
+  }, () => {});
 
   function showSetting(key, value) {
     const el = controls[key];
