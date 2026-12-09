@@ -13,14 +13,14 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 // The popup with stored settings, in front of a tab whose page reports the given state.
 async function popup(stored, state, locale = 'en', grant = true, session = {}) {
   const elements = new Map(), changed = [], requests = [];
-  let onMessage;
+  let onMessage, refreshTick, serial = 0;
   const element = id => {
-    if (!elements.has(id)) elements.set(id, Object.assign(new EventTarget(), {textContent: '', hidden: false, checked: false, disabled: false}));
+    if (!elements.has(id)) elements.set(id, Object.assign(new EventTarget(), {dataset: {}, textContent: '', hidden: false, checked: false, disabled: false}));
     return elements.get(id);
   };
   const context = {
     document: {getElementById: element}, SmootherText: text(locale), RifeSettingsUI: {showBackend() {}},
-    crypto: {randomUUID: () => 'request'}, setInterval: () => 1, clearInterval() {},
+    crypto: {randomUUID: () => String(++serial)}, setInterval: fn => { refreshTick = fn; return 1; }, clearInterval() {},
     chrome: {
       permissions: {
         async request(permissions) {
@@ -48,7 +48,8 @@ async function popup(stored, state, locale = 'en', grant = true, session = {}) {
         async query() { return [{id: 7}]; },
         async sendMessage(tabId, message) {
           if (!state) throw Error('No page script in this tab.');
-          queueMicrotask(() => onMessage({type: 'rife-frame', token: message.token, state}, {tab: {id: tabId}}));
+          for (const frame of [].concat(state))
+            queueMicrotask(() => onMessage({type: 'rife-frame', token: message.token, state: frame}, {tab: {id: tabId}}));
         }
       },
       runtime: {onMessage: {addListener(listener) { onMessage = listener; }}}
@@ -58,6 +59,7 @@ async function popup(stored, state, locale = 'en', grant = true, session = {}) {
   await settle();
   return {
     element, requests, session, stored,
+    async poll(next) { state = next; await refreshTick(); await settle(); },
     // The list as the popup saved it.
     sites: () => Array.from(stored.disabledSites ?? []),
     async toggle(id, checked) {
@@ -71,11 +73,12 @@ async function popup(stored, state, locale = 'en', grant = true, session = {}) {
 test('the popup turns a site off and on, and shows the switch only where a page reports its site', async () => {
   const p = await popup({interpolationEnabled: true}, {kind: 'waiting', detail: 'Interpolation starts when a video plays.', site: 'example.test'});
   assert.equal(p.element('site-setting').hidden, false);
-  assert.equal(p.element('site-label').textContent, 'Use on this site (example.test)');
+  assert.equal(p.element('site-label').textContent, 'example.test');
   assert.equal(p.element('site-enabled').checked, true);
   await p.toggle('site-enabled', false);
   assert.deepEqual(p.sites(), ['example.test']);
   assert.equal(p.element('site-enabled').checked, false);
+  assert.equal(p.element('status-title').textContent, 'Off on this site');
   await p.toggle('site-enabled', true);
   assert.deepEqual(p.sites(), []);
 
@@ -87,10 +90,12 @@ test('the popup turns a site off and on, and shows the switch only where a page 
 
   const off = await popup({interpolationEnabled: false, disabledSites: ['example.test']}, {kind: 'off', detail: 'Auto-apply is off.'});
   assert.equal(off.element('site-setting').hidden, true);
-  assert.equal(off.element('detail').textContent, 'Turn on Auto-apply to start interpolating web video.');
+  assert.equal(off.element('status-title').textContent, 'Interpolation off');
+  assert.equal(off.element('detail').hidden, true);
   const elsewhere = await popup({interpolationEnabled: true}, null);
   assert.equal(elsewhere.element('site-setting').hidden, true);
-  assert.equal(elsewhere.element('detail').textContent, 'Open a page with a web video. If one is already open, reload the page.');
+  assert.equal(elsewhere.element('status-title').textContent, 'Waiting for playback');
+  assert.equal(elsewhere.element('detail').textContent, text()('noVideoPage'));
 });
 
 test('the popup shows playback figures in the language of the browser', async () => {
@@ -99,12 +104,63 @@ test('the popup shows playback figures in the language of the browser', async ()
   const en = await popup({interpolationEnabled: true}, state);
   const shown = p => Object.fromEntries(['rate', 'actual', 'interpolation', 'generated', 'codec', 'delay'].map(id => [id, p.element(id).textContent]));
   assert.equal(en.element('stats').hidden, false);
+  assert.equal(en.element('live-rates').hidden, false);
+  assert.equal(en.element('status-title').textContent, 'Interpolation active');
+  assert.equal(en.element('detail').hidden, true);
+  assert.equal(en.element('source-rate').textContent, '29.97');
+  assert.equal(en.element('output-rate').textContent, '59.9');
   assert.deepEqual(shown(en), {rate: '29.97 → 59.94 fps', actual: '59.9 fps', interpolation: '12.3 ms/frame',
     generated: (1234).toLocaleString() + ' frames', codec: 'Compatibility · avc1.42e02a', delay: '95 ms'});
   const ko = await popup({interpolationEnabled: true}, {...state, outputMode: 'lowLatency', interpolationMs: null}, 'ko');
-  assert.equal(ko.element('site-label').textContent, '이 사이트(example.test)에서 사용');
+  assert.equal(ko.element('status-title').textContent, '보간 적용 중');
   assert.deepEqual(shown(ko), {rate: '29.97 → 59.94 fps', actual: '59.9 fps', interpolation: '측정 중',
     generated: (1234).toLocaleString() + '장', codec: '저지연 · 동영상 트랙', delay: '95 ms'});
+});
+
+test('the headline and live rates follow the visible output, including a yet-unmeasured rate', async () => {
+  const state = {kind: 'running', visible: true, site: 'example.test', inputFps: 30, targetFps: 120};
+  const p = await popup({interpolationEnabled: true}, state);
+  assert.equal(p.element('status-card').dataset.state, 'active');
+  assert.equal(p.element('output-rate').textContent, '—');
+  const t = text();
+  for (const [report, mode, title, detail] of [
+    [{...state, visible: false}, 'original', 'Original playback', t('originalControlsShown')],
+    [{kind: 'waiting', detail: t('playToStart')}, 'waiting', 'Waiting for playback', ''],
+    [{kind: 'warming', detail: t('measuringRate')}, 'waiting', 'Preparing interpolation', t('measuringRate')],
+    [{kind: 'original', detail: t('protectedVideo')}, 'original', 'Original playback', t('protectedVideo')],
+    [{kind: 'error', detail: t('webgpuUnavailable')}, 'error', 'Interpolation error', t('webgpuUnavailable')]
+  ]) {
+    const testPopup = await popup({interpolationEnabled: true}, report);
+    assert.equal(testPopup.element('live-rates').hidden, true);
+    assert.equal(testPopup.element('status-card').dataset.state, mode);
+    assert.equal(testPopup.element('status-title').textContent, title);
+    assert.equal(testPopup.element('detail').textContent, detail);
+  }
+  const fallback = t('fallbackDirectUnsupported');
+  await p.poll({...state, outputFallback: fallback});
+  assert.equal(p.element('detail').hidden, false);
+  assert.equal(p.element('detail').textContent, fallback);
+});
+
+test('polling idle frames does not re-announce an unchanged active player, and a paused player clears the readout', async () => {
+  const waiting = {kind: 'waiting', detail: text()('playToStart')};
+  const running = {kind: 'running', visible: true, inputFps: 24, outputFps: 47, targetFps: 48};
+  const p = await popup({interpolationEnabled: true}, [waiting, running]);
+  const title = p.element('status-title'), announcements = [title.textContent];
+  Object.defineProperty(title, 'textContent', {
+    get() { return announcements.at(-1); },
+    set(value) { announcements.push(value); }
+  });
+  await p.poll([waiting, {...running, outputFps: 48}]);
+  assert.deepEqual(announcements, ['Interpolation active']);
+  assert.equal(p.element('output-rate').textContent, '48');
+  await p.poll([waiting]);
+  await p.poll([waiting]);
+  assert.equal(p.element('live-rates').hidden, true);
+  assert.deepEqual(announcements, ['Interpolation active', 'Waiting for playback']);
+  await p.poll([]);
+  await p.poll([]);
+  assert.equal(p.element('detail').textContent, text()('noVideoPage'));
 });
 
 test('turning Auto-apply on asks for access to all sites first', async () => {

@@ -12,7 +12,8 @@ const locale = name => JSON.parse(read(`_locales/${name}/messages.json`));
 const manifest = JSON.parse(read('manifest.json'));
 // The background script names the scripts that run in pages.
 const pageScripts = [...read('background.js').matchAll(/'([\w\/.-]+\.js)'/g)].map(match => match[1]);
-const scripts = ['background.js', 'settings-ui.js', 'popup.js', ...pageScripts];
+const popupScripts = [...read('popup.html').matchAll(/<script[^>]* src="([^"]+)"/g)].map(match => match[1]);
+const scripts = [...new Set(['background.js', ...popupScripts, ...pageScripts])];
 
 test('both languages have the same messages with the same substitutions', () => {
   const en = locale('en'), ko = locale('ko');

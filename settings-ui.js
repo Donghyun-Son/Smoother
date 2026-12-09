@@ -12,6 +12,7 @@
   const input = document.getElementById('target-fps');
   const apply = document.getElementById('apply-fps');
   const auto = document.getElementById('auto-fps');
+  const targetSummary = document.getElementById('settings-target');
   const error = document.getElementById('fps-error');
   const output = document.getElementById('output-mode');
   const align = document.getElementById('align-fps');
@@ -56,10 +57,12 @@
     apply.disabled = saved === undefined || (input.validity.valid &&
       (input.value === '' ? saved === 'auto' : input.valueAsNumber === saved));
     auto.disabled = saved === undefined || (saved === 'auto' && !input.value && !input.validity.badInput);
+    auto.hidden = auto.disabled;
   }
 
   function show(value) {
     saved = Number.isFinite(value) && value >= 1 && value <= 240 ? value : 'auto';
+    targetSummary.textContent = saved === 'auto' ? t('autoDouble') : saved + ' fps';
     input.value = saved === 'auto' ? '' : String(saved);
     input.disabled = false;
     updateButtons();

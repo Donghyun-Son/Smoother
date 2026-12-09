@@ -15,8 +15,50 @@
     "message": "Auto-apply",
     "description": "Label of the switch that turns interpolation on for all sites."
   },
+  "switchOn": {
+    "message": "On"
+  },
+  "switchOff": {
+    "message": "Off"
+  },
+  "currentTab": {
+    "message": "Current tab"
+  },
+  "thisSite": {
+    "message": "Use on this site"
+  },
+  "sourceFps": {
+    "message": "Source"
+  },
+  "measuredOutput": {
+    "message": "Actual output"
+  },
+  "motionSample": {
+    "message": "Motion sample"
+  },
+  "sampleOriginal": {
+    "message": "Original"
+  },
+  "sampleInterpolated": {
+    "message": "Interpolated"
+  },
+  "samplePlay": {
+    "message": "Play sample"
+  },
+  "samplePause": {
+    "message": "Pause sample"
+  },
+  "playbackSettings": {
+    "message": "Playback settings"
+  },
+  "playbackDetails": {
+    "message": "Playback details"
+  },
+  "restoreAuto": {
+    "message": "Reset to auto (2×)"
+  },
   "dataUse": {
-    "message": "Turning Auto-apply on asks for access to all sites. Smoother then finds the playing video from page and video addresses and from how you operate the player. Frames are interpolated on your device's GPU, and captions are shown over the video. Only the playback settings and the list of sites you turned off are stored, and none of this is sent anywhere."
+    "message": "Auto-apply requests access to all sites to find videos. Page and video addresses, player input, frames and captions stay on this device."
   },
   "privacyPolicy": {
     "message": "Privacy policy"
@@ -25,18 +67,14 @@
     "message": "store/privacy.html",
     "description": "Path of the privacy policy in this language. Do not translate."
   },
-  "siteEnabled": {
-    "message": "Use on this site ($1)",
-    "description": "$1 is the site's host name."
-  },
   "outputMode": {
     "message": "Output method"
   },
   "outputCompatibilityOption": {
-    "message": "Compatibility output (default)"
+    "message": "Compatibility (default)"
   },
   "outputLowLatencyOption": {
-    "message": "Low-latency output"
+    "message": "Low latency"
   },
   "targetFps": {
     "message": "Target FPS"
@@ -49,7 +87,7 @@
     "message": "Apply"
   },
   "alignFps": {
-    "message": "Snap a fixed target to the nearest multiple of the original FPS"
+    "message": "Align fixed target to a multiple of source FPS"
   },
   "checkingTab": {
     "message": "Checking the tab…"
@@ -82,11 +120,8 @@
   "rtxHint": {
     "message": "Check the status of RTX Video HDR and VSR in the NVIDIA app under System → Video."
   },
-  "turnOnToStart": {
-    "message": "Turn on Auto-apply to start interpolating web video."
-  },
   "noVideoPage": {
-    "message": "Open a page with a web video. If one is already open, reload the page."
+    "message": "Open a video page, or reload the current one."
   },
   "originalControlsShown": {
     "message": "Showing the original player's controls or captions."
@@ -312,5 +347,29 @@
   },
   "directPlaybackError": {
     "message": "Low-latency video track playback error"
+  },
+  "effectOff": {
+    "message": "Interpolation off"
+  },
+  "effectOffSite": {
+    "message": "Off on this site"
+  },
+  "effectWaiting": {
+    "message": "Waiting for playback"
+  },
+  "effectWarming": {
+    "message": "Preparing interpolation"
+  },
+  "effectActive": {
+    "message": "Interpolation active"
+  },
+  "effectOriginal": {
+    "message": "Original playback"
+  },
+  "effectError": {
+    "message": "Interpolation error"
+  },
+  "statusUnavailable": {
+    "message": "Status unavailable"
   }
 }

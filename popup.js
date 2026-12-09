@@ -4,19 +4,38 @@ const byId = id => document.getElementById(id);
 const t = SmootherText;
 const toggle = byId('enabled');
 const siteSetting = byId('site-setting'), siteToggle = byId('site-enabled');
-let tabId, token, best = -1, refreshTimer;
+let poll, shownRank = -1, refreshTimer;
 let site, disabledSites = [], changedSites = false, accessLost = false;
-let receivedChange = false;
+let receivedChange = false, notice = '';
+
+function showText(id, value) {
+  const element = byId(id);
+  if (element.textContent !== value) element.textContent = value;
+}
+
+function showDetail(detail) {
+  const message = notice || detail;
+  showText('detail', message);
+  byId('detail').hidden = !message;
+}
+
+function startPolling(name) {
+  poll = undefined;
+  shownRank = -1;
+  render({kind: 'checking', site: name});
+  refresh();
+}
 
 function showEnabled(enabled) {
   toggle.checked = enabled;
-  token = null;
+  poll = undefined;
   clearInterval(refreshTimer);
   if (enabled) {
-    refresh();
+    accessLost = false;
+    startPolling();
     refreshTimer = setInterval(refresh, 650);
   } else {
-    render({kind: 'off', detail: t(accessLost ? 'siteAccessLost' : 'turnOnToStart')});
+    render({kind: 'off', detail: accessLost ? t('siteAccessLost') : ''});
   }
 }
 // The page tells which site it belongs to, once automatic playback is on.
@@ -24,29 +43,36 @@ function showSite(name) {
   site = toggle.checked ? name : undefined;
   siteSetting.hidden = !site;
   if (!site) return;
-  byId('site-label').textContent = t('siteEnabled', site);
+  showText('site-label', site);
   if (!siteToggle.disabled) siteToggle.checked = !disabledSites.includes(site);
 }
 const siteList = value => Array.isArray(value) ? value : [];
 siteToggle.addEventListener('change', async () => {
   const use = siteToggle.checked, name = site;
   siteToggle.disabled = true;
+  notice = '';
   try {
     const saved = siteList((await chrome.storage.local.get({disabledSites: []})).disabledSites);
     await chrome.storage.local.set({disabledSites: [...saved.filter(entry => entry !== name), ...(use ? [] : [name])]});
   } catch {
     siteToggle.checked = !use;
-    byId('detail').textContent = t('saveSiteFailed');
+    notice = t('saveSiteFailed');
+    showDetail('');
   } finally {
     siteToggle.disabled = false;
   }
 });
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session' && changes.accessLost) {
+    accessLost = changes.accessLost.newValue === true;
+    if (!toggle.checked && !toggle.disabled) showEnabled(false);
+  }
   if (area !== 'local') return;
   if (changes.disabledSites) {
+    const wasExcluded = disabledSites.includes(site);
     disabledSites = siteList(changes.disabledSites.newValue);
     changedSites = true;
-    showSite(site);
+    if (site && wasExcluded !== disabledSites.includes(site)) startPolling(site);
   }
   if (!changes.interpolationEnabled) return;
   receivedChange = true;
@@ -59,11 +85,12 @@ Promise.all([chrome.storage.local.get({interpolationEnabled: false, disabledSite
   if (!changedSites) disabledSites = siteList(prefs.disabledSites);
   if (!receivedChange) showEnabled(interpolationEnabled === true);
   toggle.disabled = false;
-}).catch(() => { byId('detail').textContent = t('loadEnabledFailed'); });
+}).catch(() => { render({kind: 'unavailable', detail: t('loadEnabledFailed')}); });
 const allSites = {origins: ['https://*/*', 'http://*/*']};
 toggle.addEventListener('change', async () => {
   const enabled = toggle.checked;
   toggle.disabled = true;
+  notice = '';
   try {
     if (enabled) {
       // Chrome asks the user, and its dialog may close this popup before the answer. The note
@@ -72,51 +99,94 @@ toggle.addEventListener('change', async () => {
       const granted = await chrome.permissions.request(allSites);
       await chrome.storage.session.remove('enableRequested');
       if (!granted) {
+        notice = t('siteAccessNeeded');
         showEnabled(false);
-        byId('detail').textContent = t('siteAccessNeeded');
         return;
       }
     }
     await chrome.storage.local.set({interpolationEnabled: enabled});
   } catch {
+    notice = t('saveEnabledFailed');
     showEnabled(!enabled);
-    byId('detail').textContent = t('saveEnabledFailed');
   } finally {
     toggle.disabled = false;
   }
 });
 async function refresh() {
-  const request = crypto.randomUUID();
-  token = request;
+  // When a player disappears or stops, publish the best reply from the completed poll.
+  // An idle iframe replying first on the next poll must not briefly replace a playing one.
+  if (poll?.complete && (!poll.frame || poll.rank < shownRank)) {
+    shownRank = poll.rank;
+    render(poll.frame);
+  }
+  const request = {token: crypto.randomUUID(), rank: -1};
+  poll = request;
   try {
     const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
-    if (request !== token) return;
-    tabId = tab?.id;
-    best = -1;
+    if (request !== poll) return;
+    request.tabId = tab?.id;
     // A tab's playing video may live in a cross-origin iframe. Collect replies
     // from all matching frames without requesting browsing history permissions.
-    await chrome.tabs.sendMessage(tabId, {type: 'rife-collect', token});
+    await chrome.tabs.sendMessage(request.tabId, {type: 'rife-collect', token: request.token});
+    request.complete = true;
   } catch {
-    if (request === token) render();
+    request.complete = true;
+    if (request === poll && !request.frame) {
+      shownRank = -1;
+      render();
+    }
   }
 }
 chrome.runtime.onMessage.addListener((message, sender) => {
-  if (message?.type !== 'rife-frame' || message.token !== token || sender.tab?.id !== tabId) return;
+  if (!poll || message?.type !== 'rife-frame' || message.token !== poll.token || sender.tab?.id !== poll.tabId) return;
   const info = message.state;
   const group = {running: 6, warming: 5, error: 4, original: 3, off: 2, waiting: 1}[info.kind] || 0;
   const rank = group * 1e12 + (info.visible ? 1e10 : 0) + (info.width || 0) * (info.height || 0);
-  if (rank > best) { best = rank; render(info); }
+  if (rank <= poll.rank) return;
+  poll.rank = rank;
+  poll.frame = info;
+  if (rank >= shownRank) {
+    shownRank = rank;
+    render(info);
+  }
 });
+
+function playbackStatus(state) {
+  if (site && (disabledSites.includes(site) || state?.kind === 'off'))
+    return ['off', t('effectOffSite')];
+  switch (state?.kind) {
+    case 'off': return ['off', t('effectOff'), state.detail];
+    case 'checking': return ['waiting', t('checkingTab')];
+    case 'running': return state.visible === true
+      ? ['active', t('effectActive')]
+      : ['original', t('effectOriginal'), t('originalControlsShown')];
+    case 'original': return ['original', t('effectOriginal'), state.detail];
+    case 'warming': return ['waiting', t('effectWarming'), state.detail];
+    case 'error': return ['error', t('effectError'), state.detail];
+    case 'unavailable': return ['error', t('statusUnavailable'), state.detail];
+    case 'waiting': return ['waiting', t('effectWaiting'), state.detail === t('playToStart') ? '' : state.detail];
+    default: return ['waiting', t('effectWaiting'), t('noVideoPage')];
+  }
+}
+
+const formatRate = (fps, digits = 2) => Number.isFinite(fps)
+  ? fps.toLocaleString(undefined, {maximumFractionDigits: digits}) : '—';
+
 function render(state) {
   showSite(state?.site);
-  RifeSettingsUI.showBackend(state?.backendName, state?.precision, state?.kind);
-  byId('detail').textContent = state?.detail || t('noVideoPage');
-  if (state?.kind === 'running' && state.visible === false)
-    byId('detail').textContent = t('originalControlsShown');
-  if (state?.outputFallback) byId('detail').textContent += ' ' + state.outputFallback;
-  byId('stats').hidden = !state?.codec;
-  if (!state?.codec) return;
-  const formatRate = fps => fps.toLocaleString(undefined, {maximumFractionDigits: 2});
+  const [mode, title, detail] = playbackStatus(state);
+  byId('status-card').dataset.state = mode;
+  showText('status-title', title);
+  showDetail([detail, mode !== 'off' && state?.outputFallback].filter(Boolean).join(' '));
+  byId('live-rates').hidden = mode !== 'active';
+  if (mode === 'active') {
+    showText('source-rate', formatRate(state.inputFps));
+    showText('output-rate', formatRate(state.outputFps, 1));
+  }
+  const diagnostics = mode === 'off' ? undefined : state;
+  RifeSettingsUI.showBackend(diagnostics?.backendName, diagnostics?.precision, diagnostics?.kind);
+  byId('stats').hidden = !diagnostics?.codec;
+  if (byId('stats').hidden) return;
   byId('rate').textContent = formatRate(state.inputFps) + ' → ' + formatRate(state.targetFps) + ' fps';
   byId('actual').textContent = state.outputFps == null ? t('measuring') : state.outputFps.toFixed(1) + ' fps';
   byId('interpolation').textContent = state.interpolationMs == null ? t('measuring') : t('msPerFrame', state.interpolationMs.toFixed(1));

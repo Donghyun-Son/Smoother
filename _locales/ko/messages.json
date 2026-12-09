@@ -15,8 +15,50 @@
     "message": "자동 적용",
     "description": "Label of the switch that turns interpolation on for all sites."
   },
+  "switchOn": {
+    "message": "켜짐"
+  },
+  "switchOff": {
+    "message": "꺼짐"
+  },
+  "currentTab": {
+    "message": "현재 탭"
+  },
+  "thisSite": {
+    "message": "이 사이트에서 사용"
+  },
+  "sourceFps": {
+    "message": "원본"
+  },
+  "measuredOutput": {
+    "message": "실제 출력"
+  },
+  "motionSample": {
+    "message": "움직임 비교 예시"
+  },
+  "sampleOriginal": {
+    "message": "원본"
+  },
+  "sampleInterpolated": {
+    "message": "보간 적용"
+  },
+  "samplePlay": {
+    "message": "예시 재생"
+  },
+  "samplePause": {
+    "message": "예시 일시정지"
+  },
+  "playbackSettings": {
+    "message": "재생 설정"
+  },
+  "playbackDetails": {
+    "message": "재생 정보"
+  },
+  "restoreAuto": {
+    "message": "자동(2×)으로 복원"
+  },
   "dataUse": {
-    "message": "자동 적용을 켜면 모든 사이트에 접근할 권한을 요청합니다. 그 뒤 페이지·영상 주소와 플레이어 조작을 바탕으로 재생 중인 영상을 찾습니다. 프레임은 기기의 GPU에서 보간하고 자막은 영상 위에 표시합니다. 재생 설정과 사용자가 끈 사이트 목록만 저장하며 이 정보를 외부로 보내지 않습니다."
+    "message": "영상을 찾기 위해 모든 사이트 접근 권한을 요청합니다. 페이지·영상 주소, 플레이어 조작, 프레임과 자막은 기기 안에서만 처리합니다."
   },
   "privacyPolicy": {
     "message": "개인정보처리방침"
@@ -24,10 +66,6 @@
   "privacyPage": {
     "message": "store/privacy.ko.html",
     "description": "Path of the privacy policy in this language. Do not translate."
-  },
-  "siteEnabled": {
-    "message": "이 사이트($1)에서 사용",
-    "description": "$1 is the site's host name."
   },
   "outputMode": {
     "message": "출력 방식"
@@ -49,7 +87,7 @@
     "message": "적용"
   },
   "alignFps": {
-    "message": "고정 목표를 가까운 원본 FPS 배수에 맞춤"
+    "message": "고정 목표를 원본 FPS의 가까운 배수에 맞춤"
   },
   "checkingTab": {
     "message": "탭 상태를 확인하는 중…"
@@ -82,11 +120,8 @@
   "rtxHint": {
     "message": "RTX Video HDR과 VSR 상태는 NVIDIA 앱의 시스템 → 비디오에서 확인하세요."
   },
-  "turnOnToStart": {
-    "message": "자동 적용을 켜면 웹 동영상 보간을 시작합니다."
-  },
   "noVideoPage": {
-    "message": "웹 동영상이 있는 페이지를 열어 주세요. 이미 열려 있다면 페이지를 새로고침해 주세요."
+    "message": "영상 페이지를 열거나 현재 페이지를 새로고침하세요."
   },
   "originalControlsShown": {
     "message": "원래 플레이어 조작부 또는 자막을 표시 중입니다."
@@ -312,5 +347,29 @@
   },
   "directPlaybackError": {
     "message": "저지연 동영상 트랙 재생 오류"
+  },
+  "effectOff": {
+    "message": "프레임 보간 꺼짐"
+  },
+  "effectOffSite": {
+    "message": "이 사이트에서 꺼짐"
+  },
+  "effectWaiting": {
+    "message": "재생 대기 중"
+  },
+  "effectWarming": {
+    "message": "보간 준비 중"
+  },
+  "effectActive": {
+    "message": "보간 적용 중"
+  },
+  "effectOriginal": {
+    "message": "원본 재생 중"
+  },
+  "effectError": {
+    "message": "보간 오류"
+  },
+  "statusUnavailable": {
+    "message": "상태 확인 불가"
   }
 }

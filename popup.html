@@ -1,39 +1,121 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Smoother</title>
-<link rel="stylesheet" href="popup.css">
-<script defer src="messages.js"></script>
-<script defer src="engine/adapter.js"></script>
-<script defer src="settings-ui.js"></script>
-<script defer src="popup.js"></script></head>
-<body><main>
-  <header><h1>Smoother</h1><label><input type="checkbox" id="enabled" aria-describedby="data-use" disabled> <span data-i18n="autoApply">Auto-apply</span></label></header>
-  <p id="data-use"><span data-i18n="dataUse">Turning Auto-apply on asks for access to all sites. Smoother then finds the playing video from page and video addresses and from how you operate the player. Frames are interpolated on your device's GPU, and captions are shown over the video. Only the playback settings and the list of sites you turned off are stored, and none of this is sent anywhere.</span> <a id="privacy-link" href="store/privacy.html" target="_blank" rel="noopener" data-i18n="privacyPolicy">Privacy policy</a></p>
-  <label class="site-setting" id="site-setting" hidden><input id="site-enabled" type="checkbox"> <span id="site-label"></span></label>
-  <div class="playback-settings">
-    <label for="output-mode" data-i18n="outputMode">Output method</label>
-    <select id="output-mode" disabled><option value="compatibility" data-i18n="outputCompatibilityOption">Compatibility output (default)</option><option value="lowLatency" data-i18n="outputLowLatencyOption">Low-latency output</option></select>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smoother</title>
+  <link rel="stylesheet" href="popup.css">
+  <link rel="stylesheet" href="preview.css">
+  <script defer src="messages.js"></script>
+  <script defer src="engine/adapter.js"></script>
+  <script defer src="settings-ui.js"></script>
+  <script defer src="preview.js"></script>
+  <script defer src="popup.js"></script>
+</head>
+<body>
+<main>
+  <header class="masthead">
+    <h1><img src="icons/icon-48.png" alt="" width="34" height="34">Smoother</h1>
+    <label class="master-control">
+      <span id="master-label" data-i18n="autoApply">Auto-apply</span>
+      <span class="switch">
+        <input type="checkbox" id="enabled" role="switch" aria-labelledby="master-label" aria-describedby="data-use" disabled>
+        <span class="switch-track" aria-hidden="true">
+          <span class="when-on" data-i18n="switchOn">On</span>
+          <span class="when-off" data-i18n="switchOff">Off</span>
+        </span>
+      </span>
+    </label>
+  </header>
+
+  <section id="status-card" data-state="waiting" aria-labelledby="tab-label">
+    <h2 id="tab-label" class="section-label" data-i18n="currentTab">Current tab</h2>
+    <div class="status-message" role="status" aria-atomic="true">
+      <p class="status-line"><span class="status-light" aria-hidden="true"></span><strong id="status-title" data-i18n="checkingTab">Checking the tab…</strong></p>
+      <p id="detail" hidden></p>
+    </div>
+    <label class="site-control" id="site-setting" hidden>
+      <span class="site-caption"><span id="site-scope" data-i18n="thisSite">Use on this site</span><b id="site-label"></b></span>
+      <span class="switch">
+        <input id="site-enabled" type="checkbox" role="switch" aria-labelledby="site-scope site-label">
+        <span class="switch-track" aria-hidden="true">
+          <span class="when-on" data-i18n="switchOn">On</span>
+          <span class="when-off" data-i18n="switchOff">Off</span>
+        </span>
+      </span>
+    </label>
+    <div id="live-rates" hidden>
+      <div class="readout"><span class="readout-label" data-i18n="sourceFps">Source</span><span class="reading"><b id="source-rate">—</b> fps</span></div>
+      <span class="rate-arrow" aria-hidden="true">→</span>
+      <div class="readout"><span class="readout-label" data-i18n="measuredOutput">Actual output</span><span class="reading"><b id="output-rate">—</b> fps</span></div>
+    </div>
+    <p id="data-use" data-i18n="dataUse">Auto-apply requests access to all sites to find videos. Page and video addresses, player input, frames and captions stay on this device.</p>
+  </section>
+
+  <section class="motion-preview" aria-labelledby="preview-title">
+    <div class="preview-heading">
+      <h2 id="preview-title" data-i18n="motionSample">Motion sample</h2>
+      <button id="preview-toggle" type="button" data-playing="false" aria-label="Play sample"><span aria-hidden="true"></span></button>
+    </div>
+    <div class="preview-lanes">
+      <div class="preview-lane">
+        <div class="preview-label"><span data-i18n="sampleOriginal">Original</span><small>12 fps</small></div>
+        <div class="preview-track" aria-hidden="true"><i class="preview-cursor"></i></div>
+      </div>
+      <div class="preview-lane preview-interpolated">
+        <div class="preview-label"><span data-i18n="sampleInterpolated">Interpolated</span><small>24 fps</small></div>
+        <div class="preview-track" aria-hidden="true"><i class="preview-cursor"></i></div>
+      </div>
+    </div>
+  </section>
+
+  <div class="panels">
+    <details name="panels" id="settings-panel">
+      <summary>
+        <span class="summary-icon sliders-icon" aria-hidden="true"></span>
+        <span data-i18n="playbackSettings">Playback settings</span>
+        <span id="settings-target" class="summary-value"></span>
+      </summary>
+      <div class="panel-content">
+        <form id="fps-setting">
+          <label for="target-fps" data-i18n="targetFps">Target FPS</label>
+          <div class="fps-controls">
+            <input type="number" id="target-fps" min="1" max="240" step="any" placeholder="Auto (2×)" data-i18n-placeholder="autoDouble" list="fps-presets" disabled>
+            <datalist id="fps-presets"><option value="48"><option value="60"><option value="90"><option value="120"><option value="144"><option value="240"></datalist>
+            <button id="apply-fps" type="submit" data-i18n="apply" disabled>Apply</button>
+          </div>
+          <button id="auto-fps" type="button" data-i18n="restoreAuto" hidden disabled>Reset to auto (2×)</button>
+        </form>
+        <label class="align-setting"><input id="align-fps" type="checkbox" disabled><span data-i18n="alignFps">Align target to a multiple of source FPS</span></label>
+        <label class="output-control"><span data-i18n="outputMode">Output method</span>
+          <select id="output-mode" disabled>
+            <option value="compatibility" data-i18n="outputCompatibilityOption">Compatibility (default)</option>
+            <option value="lowLatency" data-i18n="outputLowLatencyOption">Low latency</option>
+          </select>
+        </label>
+      </div>
+    </details>
+    <p id="fps-error" role="alert" hidden></p>
+    <details name="panels" id="diagnostics-panel">
+      <summary><span class="summary-icon meter-icon" aria-hidden="true"></span><span data-i18n="playbackDetails">Playback details</span></summary>
+      <div class="panel-content">
+        <dl>
+          <dt data-i18n="labelModel">Interpolation model</dt><dd id="model"></dd>
+          <dt data-i18n="labelBackend">Inference backend</dt><dd id="backend"></dd>
+        </dl>
+        <dl id="stats" hidden>
+          <dt data-i18n="labelRate">Input → target</dt><dd id="rate"></dd>
+          <dt data-i18n="labelOutputFps">Player output</dt><dd id="actual"></dd>
+          <dt data-i18n="labelInterpolationTime">Average interpolation time</dt><dd id="interpolation"></dd>
+          <dt data-i18n="labelGenerated">Interpolated frames</dt><dd id="generated"></dd>
+          <dt data-i18n="labelOutputMethod">Output method in use</dt><dd id="codec"></dd>
+          <dt data-i18n="labelDelay">Estimated video delay</dt><dd id="delay"></dd>
+        </dl>
+        <p class="hint" id="rtx-hint" data-i18n="rtxHint" hidden>Check RTX Video HDR and VSR under System → Video in the NVIDIA app.</p>
+      </div>
+    </details>
   </div>
-  <form id="fps-setting">
-    <label for="target-fps" data-i18n="targetFps">Target FPS</label>
-    <input type="number" id="target-fps" min="1" max="240" step="any" placeholder="Auto (2×)" data-i18n-placeholder="autoDouble" list="fps-presets" disabled>
-    <datalist id="fps-presets"><option value="48"><option value="60"><option value="90"><option value="120"><option value="144"><option value="240"></datalist>
-    <button id="apply-fps" type="submit" data-i18n="apply" disabled>Apply</button>
-    <button id="auto-fps" type="button" data-i18n="autoDouble" disabled>Auto (2×)</button>
-  </form>
-  <label class="align-setting"><input id="align-fps" type="checkbox" disabled> <span data-i18n="alignFps">Snap a fixed target to the nearest multiple of the original FPS</span></label>
-  <p id="fps-error" role="alert" hidden></p>
-  <p id="detail" role="status" data-i18n="checkingTab">Checking the tab…</p>
-  <dl>
-    <dt data-i18n="labelModel">Interpolation model</dt><dd id="model"></dd>
-    <dt data-i18n="labelBackend">Inference backend</dt><dd id="backend"></dd>
-  </dl>
-  <dl id="stats" hidden>
-    <dt data-i18n="labelRate">Input → target</dt><dd id="rate"></dd>
-    <dt data-i18n="labelOutputFps">Player output</dt><dd id="actual"></dd>
-    <dt data-i18n="labelInterpolationTime">Average interpolation time</dt><dd id="interpolation"></dd>
-    <dt data-i18n="labelGenerated">Interpolated frames</dt><dd id="generated"></dd>
-    <dt data-i18n="labelOutputMethod">Output method in use</dt><dd id="codec"></dd>
-    <dt data-i18n="labelDelay">Estimated video delay</dt><dd id="delay"></dd>
-  </dl>
-  <p class="hint" id="rtx-hint" data-i18n="rtxHint" hidden>Check the status of RTX Video HDR and VSR in the NVIDIA app under System → Video.</p>
-</main></body></html>
+  <footer><a id="privacy-link" href="store/privacy.html" target="_blank" rel="noopener"><span data-i18n="privacyPolicy">Privacy policy</span><span aria-hidden="true">↗</span></a></footer>
+</main>
+</body>
+</html>
