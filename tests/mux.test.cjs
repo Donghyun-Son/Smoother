@@ -5,6 +5,7 @@ const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {test} = require('node:test');
 const {runInNewContext} = require('node:vm');
+const {text} = require('./text.cjs');
 
 const output = readFileSync(join(__dirname, '..', 'native-output.js'), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -57,6 +58,7 @@ async function sink({webm = false, stuck = false} = {}) {
   });
   const context = {
     MediaSource: Source, VideoEncoder: Encoder, AbortController, performance, setTimeout, clearTimeout,
+    SmootherText: text(),
     VideoFrame: class { constructor(_, init) { Object.assign(this, init); } close() {} },
     OffscreenCanvas: class {
       constructor(width, height) { Object.assign(this, {width, height}); }

@@ -1,5 +1,6 @@
 (() => {
   'use strict';
+  const t = SmootherText;
 
   let enabled = false;
   let targetPreference = 'auto';
@@ -15,14 +16,14 @@
   let lastFailure = null;
   let timer;
   let pageEvents;
-  let state = {kind: 'off', detail: '자동 적용이 꺼져 있습니다.'};
+  let state = {kind: 'off', detail: t('stateOff')};
 
   // The popup asks for the state. Nothing about it is written into the page.
   function report(kind, detail) {
     state = {kind, detail};
   }
   function reason(error) {
-    if (error?.name === 'SecurityError') return '이 영상은 사이트의 교차 출처 정책 또는 콘텐츠 보호로 프레임을 읽을 수 없어 원본으로 재생합니다.';
+    if (error?.name === 'SecurityError') return t('frameUnreadable');
     return String(error?.message || error).slice(0, 240);
   }
   function sourceKey(source) {
@@ -44,7 +45,7 @@
   }
   function reportOutcome() {
     if (lastFailure.retryAt === null) report(lastFailure.kind, lastFailure.detail);
-    else report('waiting', lastFailure.detail + ' 잠시 후 다시 시도합니다.');
+    else report('waiting', t('retrySoon', lastFailure.detail));
   }
   function fail(job, error) {
     // Frames that a page does not let us read stay unreadable.
@@ -249,7 +250,7 @@
           if (session === this) {
             if (event === 'waiting') stalledSource = this.source;
             const reusable = ['pause', 'seeking', 'waiting', 'ratechange'].includes(event);
-            idle('원본 영상의 재생을 기다리는 중입니다.', 'waiting', reusable);
+            idle(t('waitingForSource'), 'waiting', reusable);
           }
         }, {signal: this.abort.signal});
       }
@@ -258,7 +259,7 @@
       const cached = takeWarm(this);
       this.engineReady = cached?.ready;
       if (cached?.cadence && !awaitingRefresh(this)) this.setCadence(cached.cadence);
-      else report('warming', '원본 영상의 프레임률을 측정하는 중입니다.');
+      else report('warming', t('measuringRate'));
     }
 
     measure(delta, count) {
@@ -335,11 +336,10 @@
       if (next.bypass) {
         this.engineReady?.then(engine => engine.close(), () => {});
         this.engineReady = null;
-        report('original', next.limited
-          ? '화면 주사율 ' + Math.round(refreshHz) + ' Hz로는 ' + (playbackRate === 1 ? '' : playbackRate + '배속 ') +
-            '원본 ' + next.inputFps.toFixed(2) + ' fps보다 많은 프레임을 표시할 수 없어 원본을 재생합니다.'
-          : '원본 ' + next.inputFps.toFixed(2) + ' fps가 목표 ' +
-            next.targetFps.toFixed(2) + ' fps에 도달해 원본을 재생합니다.');
+        const hz = Math.round(refreshHz), fps = next.inputFps.toFixed(2);
+        report('original', !next.limited ? t('originalReachesTarget', fps, next.targetFps.toFixed(2))
+          : playbackRate === 1 ? t('originalDisplayLimit', hz, fps)
+            : t('originalDisplayLimitAtSpeed', hz, playbackRate, fps));
       } else if (first) {
         this.initialize().catch(error => fail(this, error));
       } else if (gridChanged) {
@@ -358,7 +358,7 @@
       const count = meta.presentedFrames - this.lastSequence;
       this.lastSequence = meta.presentedFrames;
       this.lastTimestamp = timestamp;
-      if (delta < 0) return idle('영상 시간이 변경되어 원본을 표시합니다.', 'waiting', true);
+      if (delta < 0) return idle(t('timeChanged'), 'waiting', true);
       this.measure(delta, count);
       if (this.disposed || !this.out || !this.engine || this.source.readyState < 2) return;
       if (this.source.seeking || this.source.paused || this.disposed) return;
@@ -382,12 +382,12 @@
     }
 
     async initialize() {
-      if (this.inputFps < 0.99) throw original('약 1 fps 미만의 입력은 원본으로 재생합니다.');
+      if (this.inputFps < 0.99) throw original(t('inputTooSlow'));
       const width = this.source.videoWidth, height = this.source.videoHeight;
       const probe = new VideoFrame(this.source, {timestamp: 0});
       try {
         if (['pq', 'hlg', 'smpte2084', 'arib-std-b67'].includes(probe.colorSpace.transfer)) {
-          throw original('HDR 영상은 보간하지 않고 원본으로 재생합니다.');
+          throw original(t('hdrOriginal'));
         }
       } finally { probe.close(); }
       // Both original and inferred frames must start with the same YUV-to-RGB
@@ -395,8 +395,8 @@
       // matrices on low-resolution BT.709 material, causing alternating hues.
       this.rgbSurface = new OffscreenCanvas(width, height);
       this.rgbContext = this.rgbSurface.getContext('2d', {alpha: false, colorSpace: 'srgb'});
-      if (!this.rgbContext) throw Error('SDR 프레임의 색상을 변환할 수 없습니다.');
-      report('warming', 'GPU에 ' + YTRifeEngine.modelName + ' 모델을 준비하는 중입니다.');
+      if (!this.rgbContext) throw Error(t('colorConversionFailed'));
+      report('warming', t('preparingModel', YTRifeEngine.modelName));
       const createEngine = () => YTRifeEngine.create(width, height);
       this.engineReady = this.engineReady ? this.engineReady.then(engine => {
         if (engine.reusable !== false || this.disposed) return engine;
@@ -426,7 +426,7 @@
       this.lastTotal = 0;
       this.sampledSequence = this.lastSequence;
       this.sampledSkipped = this.skipped;
-      report('warming', '기본 플레이어에서 보간 결과의 재생을 기다리는 중입니다.');
+      report('warming', t('waitingForOutput'));
       this.watchForPresentation();
     }
 
@@ -534,7 +534,7 @@
         this.view.show();
         this.shown = true;
         this.cancelShowRequest();
-        report('running', 'RIFE 보간 영상을 브라우저 기본 플레이어로 재생 중입니다.');
+        report('running', t('running'));
       }
     }
 
@@ -568,17 +568,16 @@
       if (this.shown && now - this.lastPresentation > 750) {
         this.view.hide();
         this.shown = false;
-        report('warming', '출력이 버퍼링되어 원본을 표시 중입니다.');
+        report('warming', t('outputBuffering'));
         this.watchForPresentation();
       }
-      const retryHint = ' 영상 화질이나 목표 FPS를 낮추면 다시 시도합니다.';
       if (this.behind >= 3) {
-        conclude(this, 'original', '보간 영상이 원본보다 적은 프레임으로 표시되어 원본을 재생합니다.' + retryHint);
+        conclude(this, 'original', t('originalFewerFrames'));
       } else if (!document.hidden && !this.source.paused && this.source.readyState >= 3 &&
           now - this.lastPresentation > 8000) {
-        fail(this, Error('기본 동영상 출력이 진행되지 않아 원본으로 복귀했습니다. 팝업에서 껐다 켜면 다시 시도합니다.'));
+        fail(this, Error(t('outputStalled')));
       } else if (!this.generated && !this.source.paused && this.source.readyState >= 3 && now - this.outputStarted > 6000) {
-        conclude(this, 'original', '연속된 두 프레임을 시간 안에 보간할 수 없어 원본을 재생합니다.' + retryHint);
+        conclude(this, 'original', t('originalTooSlow'));
       }
     }
 
@@ -628,23 +627,23 @@
     return location.hostname;
   }
   function reconcile() {
-    if (document.hidden) { watch(null); return idle('탭을 다시 표시하면 보간을 재개합니다.'); }
+    if (document.hidden) { watch(null); return idle(t('tabHidden')); }
     const source = NativeRifeSites.findVideo();
     watch(source);
     if (!source || source === stalledSource || source.paused || source.ended || source.seeking ||
         source.readyState < 2 || !source.videoWidth) {
       const reusable = source && !source.ended && (session || warm)?.source === source;
-      return idle('영상을 재생하면 보간을 시작합니다.', 'waiting', reusable);
+      return idle(t('playToStart'), 'waiting', reusable);
     }
-    if (NativeRifeSites.isAdVideo(source)) return idle('광고가 끝나면 보간을 시작합니다.');
-    if (source.mediaKeys) return idle('보호된 영상은 기본 재생을 유지합니다.', 'original');
+    if (NativeRifeSites.isAdVideo(source)) return idle(t('adPlaying'));
+    if (source.mediaKeys) return idle(t('protectedVideo'), 'original');
     // A call, a camera or a game stream is live: frames held back for interpolation add delay.
     if (globalThis.MediaStream && source.srcObject instanceof MediaStream) {
-      return idle('실시간 스트림은 지연이 늘지 않도록 원본으로 재생합니다.', 'original');
+      return idle(t('liveStream'), 'original');
     }
-    if (source.playbackRate <= 0) return idle('정방향 재생에서 보간을 시작합니다.');
+    if (source.playbackRate <= 0) return idle(t('forwardOnly'));
     const scope = source.getRootNode();
-    if (document.pictureInPictureElement || scope.pictureInPictureElement) return idle('PIP 창에서는 원본을 재생합니다.', 'original');
+    if (document.pictureInPictureElement || scope.pictureInPictureElement) return idle(t('pictureInPicture'), 'original');
     const key = sourceKey(source);
     if (lastFailure && !lastFailure.retrying && sameSource(lastFailure, {source, key, stream: source.srcObject})) {
       if (lastFailure.retryAt === null || performance.now() < lastFailure.retryAt) {
@@ -659,7 +658,7 @@
     if (!globalThis.VideoFrame || !navigator.gpu || !source.requestVideoFrameCallback ||
         ((outputMode !== 'lowLatency' || !YTRifeNativeOutput.supportsDirect()) &&
           (!globalThis.VideoEncoder || !globalThis.MediaSource))) {
-      return report('error', isSecureContext ? 'WebGPU 또는 선택한 출력 방식에 필요한 동영상 API를 사용할 수 없습니다. 브라우저 그래픽 가속과 사이트 권한을 확인해 주세요.' : '보안 컨텍스트가 필요한 기능입니다. 같은 영상의 HTTPS 페이지에서 다시 시도하세요.');
+      return report('error', t(isSecureContext ? 'apiUnavailable' : 'insecureContext'));
     }
     session = new Playback(source, key);
     try { session.start(); } catch (error) { fail(session, error); }
@@ -673,7 +672,7 @@
       watch(null);
       stop();
       NativeRifeSites.disconnect();
-      return report('off', '이 사이트에서는 자동 적용을 껐습니다.');
+      return report('off', t('siteOff'));
     }
     reconcile();
     if (!document.hidden) timer = setTimeout(check, session ? 300 : 850);
@@ -719,7 +718,7 @@
         watch(null);
         stop();
         NativeRifeSites.disconnect();
-        report('off', '자동 적용이 꺼져 있습니다.');
+        report('off', t('stateOff'));
       }
       return;
     }

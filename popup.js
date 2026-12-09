@@ -1,6 +1,7 @@
 'use strict';
 
 const byId = id => document.getElementById(id);
+const t = SmootherText;
 const toggle = byId('enabled');
 const siteSetting = byId('site-setting'), siteToggle = byId('site-enabled');
 let tabId, token, best = -1, refreshTimer;
@@ -15,7 +16,7 @@ function showEnabled(enabled) {
     refresh();
     refreshTimer = setInterval(refresh, 650);
   } else {
-    render({kind: 'off', detail: '자동 적용을 켜면 웹 동영상 보간을 시작합니다.'});
+    render({kind: 'off', detail: t('turnOnToStart')});
   }
 }
 // The page tells which site it belongs to, once automatic playback is on.
@@ -23,7 +24,7 @@ function showSite(name) {
   site = toggle.checked ? name : undefined;
   siteSetting.hidden = !site;
   if (!site) return;
-  byId('site-label').textContent = '이 사이트(' + site + ')에서 사용';
+  byId('site-label').textContent = t('siteEnabled', site);
   if (!siteToggle.disabled) siteToggle.checked = !disabledSites.includes(site);
 }
 const siteList = value => Array.isArray(value) ? value : [];
@@ -35,7 +36,7 @@ siteToggle.addEventListener('change', async () => {
     await chrome.storage.local.set({disabledSites: [...saved.filter(entry => entry !== name), ...(use ? [] : [name])]});
   } catch {
     siteToggle.checked = !use;
-    byId('detail').textContent = '사이트 설정을 저장하지 못했습니다. 다시 시도해 주세요.';
+    byId('detail').textContent = t('saveSiteFailed');
   } finally {
     siteToggle.disabled = false;
   }
@@ -56,7 +57,7 @@ chrome.storage.local.get({interpolationEnabled: false, disabledSites: []}).then(
   if (!changedSites) disabledSites = siteList(prefs.disabledSites);
   if (!receivedChange) showEnabled(interpolationEnabled === true);
   toggle.disabled = false;
-}).catch(() => { byId('detail').textContent = '자동 적용 설정을 읽지 못했습니다. 팝업을 다시 열어 주세요.'; });
+}).catch(() => { byId('detail').textContent = t('loadEnabledFailed'); });
 toggle.addEventListener('change', async () => {
   const enabled = toggle.checked;
   toggle.disabled = true;
@@ -64,7 +65,7 @@ toggle.addEventListener('change', async () => {
     await chrome.storage.local.set({interpolationEnabled: enabled});
   } catch {
     showEnabled(!enabled);
-    byId('detail').textContent = '자동 적용 설정을 저장하지 못했습니다. 다시 시도해 주세요.';
+    byId('detail').textContent = t('saveEnabledFailed');
   } finally {
     toggle.disabled = false;
   }
@@ -94,17 +95,17 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 function render(state) {
   showSite(state?.site);
   RifeSettingsUI.showBackend(state?.backendName, state?.precision, state?.kind);
-  byId('detail').textContent = state?.detail || '웹 동영상이 있는 페이지를 열어 주세요. 이미 열려 있다면 페이지를 새로고침해 주세요.';
+  byId('detail').textContent = state?.detail || t('noVideoPage');
   if (state?.kind === 'running' && state.visible === false)
-    byId('detail').textContent = '원래 플레이어 조작부 또는 자막을 표시 중입니다.';
+    byId('detail').textContent = t('originalControlsShown');
   if (state?.outputFallback) byId('detail').textContent += ' ' + state.outputFallback;
   byId('stats').hidden = !state?.codec;
   if (!state?.codec) return;
-  const formatRate = fps => fps.toLocaleString('ko-KR', {maximumFractionDigits: 2});
+  const formatRate = fps => fps.toLocaleString(undefined, {maximumFractionDigits: 2});
   byId('rate').textContent = formatRate(state.inputFps) + ' → ' + formatRate(state.targetFps) + ' fps';
-  byId('actual').textContent = state.outputFps == null ? '측정 중' : state.outputFps.toFixed(1) + ' fps';
-  byId('interpolation').textContent = state.interpolationMs == null ? '측정 중' : state.interpolationMs.toFixed(1) + ' ms/장';
-  byId('generated').textContent = state.generated.toLocaleString() + '장';
-  byId('codec').textContent = state.outputMode === 'lowLatency' ? '저지연 · 동영상 트랙' : '호환 · ' + state.codec;
-  byId('delay').textContent = Number.isFinite(state.lagMs) ? Math.round(state.lagMs) + ' ms' : '측정 중';
+  byId('actual').textContent = state.outputFps == null ? t('measuring') : state.outputFps.toFixed(1) + ' fps';
+  byId('interpolation').textContent = state.interpolationMs == null ? t('measuring') : t('msPerFrame', state.interpolationMs.toFixed(1));
+  byId('generated').textContent = t('frameCount', state.generated.toLocaleString());
+  byId('codec').textContent = state.outputMode === 'lowLatency' ? t('outputLowLatency') : t('outputCompatibility', state.codec);
+  byId('delay').textContent = Number.isFinite(state.lagMs) ? Math.round(state.lagMs) + ' ms' : t('measuring');
 }

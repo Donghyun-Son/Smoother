@@ -1,5 +1,12 @@
 (() => {
   'use strict';
+  const t = SmootherText;
+  // The page's own text is English. Replace it with the browser's language, where there are
+  // messages in it.
+  document.documentElement.lang = t('language');
+  for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = t(el.dataset.i18n);
+  for (const el of document.querySelectorAll('[data-i18n-placeholder]')) el.placeholder = t(el.dataset.i18nPlaceholder);
+  document.getElementById('privacy-link').href = t('privacyPage');
   // A blank field represents automatic 2× playback.
   const form = document.getElementById('fps-setting');
   const input = document.getElementById('target-fps');
@@ -37,7 +44,7 @@
         error.hidden = true;
       } catch {
         showSetting(key, selected[key]);
-        error.textContent = '재생 설정을 저장하지 못했습니다. 다시 시도해 주세요.';
+        error.textContent = t('saveSettingsFailed');
         error.hidden = false;
       } finally {
         el.disabled = false;
@@ -64,7 +71,7 @@
       error.hidden = true;
       show(value);
     } catch {
-      error.textContent = '목표 FPS를 저장하지 못했습니다. 다시 시도해 주세요.';
+      error.textContent = t('saveTargetFailed');
       error.hidden = false;
     }
   }
@@ -88,12 +95,12 @@
       if (!Object.hasOwn(selected, key)) showSetting(key, prefs[key]);
     }
   }).catch(() => {
-    error.textContent = '보간 설정을 읽지 못했습니다.';
+    error.textContent = t('loadSettingsFailed');
     error.hidden = false;
   });
 
   function showBackend(backendName, precision, kind) {
-    const inactive = kind === 'warming' ? '준비 중' : kind === 'waiting' ? '대기 중' : '미사용';
+    const inactive = kind === 'warming' ? t('backendPreparing') : kind === 'waiting' ? t('backendWaiting') : t('backendUnused');
     document.getElementById('backend').textContent = backendName
       ? [backendName, precision].filter(Boolean).join(' · ') : inactive;
   }

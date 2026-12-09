@@ -5,6 +5,7 @@ const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {test} = require('node:test');
 const {runInNewContext} = require('node:vm');
+const {text} = require('./text.cjs');
 
 const playback = readFileSync(join(__dirname, '..', 'playback.js'), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -34,7 +35,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
     close() { assert(!this.closed, 'frame closed twice'); this.closed = true; }
   }
   const context = {
-    get location() { urlReads++; return pageUrl; }, URLSearchParams, AbortController,
+    get location() { urlReads++; return pageUrl; }, URLSearchParams, AbortController, SmootherText: text(),
     performance: display ? {now: () => clock} : performance,
     ...(display && {
       requestAnimationFrame(fn) { animations.set(++animationId, fn); return animationId; },
@@ -465,11 +466,11 @@ test('the automatic target plays the original where the display has no room for 
   const ntsc = 60000 / 1001;
   // No room for more frames: the original plays and no engine starts.
   for (const [setup, reason] of [
-    [{hz: 60, fps: 60}, /화면 주사율 60 Hz로는 원본 60\.00 fps/],
-    [{hz: 60, fps: ntsc}, /화면 주사율 60 Hz/],
-    [{hz: ntsc, fps: 60}, /화면 주사율 60 Hz/],
-    [{hz: 60, fps: 30, playbackRate: 2}, /60 Hz로는 2배속 원본 30\.00 fps/],
-    [{hz: 120, fps: 60, playbackRate: 2}, /120 Hz로는 2배속/]
+    [{hz: 60, fps: 60}, /^A 60 Hz display cannot show more frames than the original's 60\.00 fps, /],
+    [{hz: 60, fps: ntsc}, /^A 60 Hz display /],
+    [{hz: ntsc, fps: 60}, /^A 60 Hz display /],
+    [{hz: 60, fps: 30, playbackRate: 2}, /^A 60 Hz display .* the original's 30\.00 fps at 2× speed/],
+    [{hz: 120, fps: 60, playbackRate: 2}, /^A 120 Hz display .* at 2× speed/]
   ]) {
     const p = await play(setup);
     assert.equal(p.status().kind, 'original');
@@ -552,7 +553,7 @@ test('the refresh measurement tolerates timestamp jitter and skipped animation f
       for (let i = 0; i < 40; i++) { p.frame(Math.round(i * 1e6 / fps)); await settle(); }
       if (fps === hz) {
         assert.equal(p.status().kind, 'original');
-        assert.match(p.status().detail, new RegExp(`화면 주사율 ${hz} Hz`));
+        assert.match(p.status().detail, new RegExp(`^A ${hz} Hz display `));
       } else {
         assert(Math.abs(p.status().targetFps - hz) < .01);
         assert(p.inferences.length > 0);
@@ -589,7 +590,7 @@ test('playback returns to the original when fewer frames reach the screen than t
   assert.equal(p.status().kind, 'running');
   p.present(shown += 40); await second();
   assert.equal(p.status().kind, 'original');
-  assert.match(p.status().detail, /원본보다 적은 프레임/);
+  assert.match(p.status().detail, /fewer frames than the original/);
   await settle();
   assert(p.engines.length === 1 && p.engines[0].closed);
   assert(p.frames.every(frame => frame.closed));
@@ -623,7 +624,7 @@ test('a failure that may pass is retried twice, each time after a longer wait', 
     for (let i = 0; i < count; i++) { p.frame(Math.round(n++ * 1e6 / 30)); await settle(); }
   };
   const failOnce = async () => {
-    p.faults.inference = Error('GPU 연결이 끊어졌습니다.');
+    p.faults.inference = Error('The connection to the GPU was lost.');
     await feed(2);
     p.faults.inference = null;
   };
@@ -631,7 +632,7 @@ test('a failure that may pass is retried twice, each time after a longer wait', 
   assert(p.inferences.length > 0);
   await failOnce();
   assert.equal(p.status().kind, 'waiting');
-  assert.equal(p.status().detail, 'GPU 연결이 끊어졌습니다. 잠시 후 다시 시도합니다.');
+  assert.equal(p.status().detail, 'The connection to the GPU was lost. Trying again shortly.');
   assert(p.engines[0].closed);
   p.advance(1900); p.poll(); await feed(20);
   assert.equal(p.engines.length, 1);
@@ -649,7 +650,7 @@ test('a failure that may pass is retried twice, each time after a longer wait', 
   assert.equal(p.engines.length, 3);
   await failOnce();
   assert.equal(p.status().kind, 'error');
-  assert.equal(p.status().detail, 'GPU 연결이 끊어졌습니다.');
+  assert.equal(p.status().detail, 'The connection to the GPU was lost.');
   p.advance(60000); p.poll(); await feed(20);
   assert.equal(p.engines.length, 3);
   assert(p.engines.every(engine => engine.closed) && p.frames.every(frame => frame.closed));
@@ -678,7 +679,7 @@ test('frames that cannot be read and HDR video are not retried', async () => {
   blocked.faults.draw = Object.assign(Error('tainted'), {name: 'SecurityError'});
   await feed(blocked);
   assert.equal(blocked.status().kind, 'error');
-  assert.match(blocked.status().detail, /교차 출처/);
+  assert.match(blocked.status().detail, /cross-origin/);
   blocked.faults.draw = null;
   blocked.advance(60000); blocked.poll(); await feed(blocked);
   assert.equal(blocked.status().kind, 'error');
@@ -698,7 +699,7 @@ test('a site the user turned off is left alone, and other sites do not restart p
   const off = await player(60, {disabledSites: ['example.test']});
   off.poll();
   assert.equal(off.status().kind, 'off');
-  assert.match(off.status().detail, /이 사이트/);
+  assert.match(off.status().detail, /this site/);
   assert.equal(off.status().site, 'example.test');
   assert.equal(off.activity().searches, 0);
   off.change('disabledSites', []);
@@ -735,7 +736,7 @@ test('a live stream plays the original', async () => {
   p.poll();
   for (let i = 0; i < 20; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
   assert.equal(p.status().kind, 'original');
-  assert.match(p.status().detail, /실시간 스트림/);
+  assert.match(p.status().detail, /live stream/);
   assert.equal(p.engines.length, 0);
   p.source.srcObject = null;
   p.poll();

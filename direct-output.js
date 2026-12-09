@@ -3,6 +3,7 @@
 // as fast as its producer can write them.
 (() => {
   'use strict';
+  const t = SmootherText;
 
   function supported() {
     return typeof MediaStreamTrackGenerator === 'function' &&
@@ -12,7 +13,7 @@
   function create({video, sourceVideo, width, height, fps, inputFps, playbackRate = 1, signal, onError}) {
     signal?.throwIfAborted();
     if (!supported() || !sourceVideo || !(playbackRate > 0)) {
-      throw Error('이 환경에서는 저지연 동영상 트랙을 열 수 없습니다.');
+      throw Error(t('directUnavailable'));
     }
 
     const track = new MediaStreamTrackGenerator({kind: 'video'});
@@ -55,7 +56,7 @@
       onError?.(error);
     }
     function mediaError() {
-      fail(new Error(video.error?.message || '저지연 동영상 트랙 재생 오류'));
+      fail(new Error(video.error?.message || t('directPlaybackError')));
     }
     function onPresented(_, meta) {
       if (closed) return;

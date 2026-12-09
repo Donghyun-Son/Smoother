@@ -2,6 +2,7 @@
 // cheap and avoids a GOP of additional delay. Audio stays with the source video.
 (() => {
   "use strict";
+  const t = SmootherText;
 
   const ascii = text => Uint8Array.from(text, ch => ch.charCodeAt(0));
   const empty = size => new Uint8Array(size);
@@ -146,7 +147,7 @@
         if ((await VideoEncoder.isConfigSupported(config)).supported) return { config, mime };
       } catch { /* An optional codec may be unavailable in this build. */ }
     }
-    throw new Error("이 해상도·프레임률에서 사용할 수 있는 H.264/VP8 인코더가 없습니다.");
+    throw new Error(t("encoderUnavailable"));
   }
 
   function supportsDirect() {
@@ -158,7 +159,7 @@
     signal?.throwIfAborted();
     if (!video || !Number.isInteger(width) || !Number.isInteger(height) ||
         width < 2 || height < 2 || !Number.isFinite(fps) || fps < 1 || fps > 240) {
-      throw new Error("동영상 출력 크기 또는 목표 프레임률이 유효하지 않습니다.");
+      throw new Error(t("outputConfigInvalid"));
     }
     let outputFallback = null;
     if (outputMode === "lowLatency") {
@@ -166,10 +167,10 @@
         try { return NativeRifeDirectOutput.create(options); }
         catch (error) {
           signal?.throwIfAborted();
-          outputFallback = "저지연 트랙을 열 수 없어 호환 출력을 사용합니다. " + error.message;
+          outputFallback = t("fallbackDirectFailed", error.message);
         }
       } else {
-        outputFallback = "이 브라우저에서 저지연 트랙을 지원하지 않아 호환 출력을 사용합니다.";
+        outputFallback = t("fallbackDirectUnsupported");
       }
     }
     return createMse(options, outputFallback);
@@ -177,7 +178,7 @@
 
   async function createMse({video, width, height, fps, playbackRate = 1, onError, signal}, outputFallback) {
     if (!globalThis.MediaSource || !globalThis.VideoEncoder || !globalThis.VideoFrame) {
-      throw new Error("이 브라우저에서는 WebCodecs 또는 Media Source Extensions를 사용할 수 없습니다.");
+      throw new Error(t("webcodecsUnavailable"));
     }
     const { config, mime } = await chooseCodec(width, height, fps);
     signal?.throwIfAborted();
@@ -192,7 +193,7 @@
       }
       if (!conversion) {
         conversion = new OffscreenCanvas(width, height).getContext("2d", { alpha: false, colorSpace: "srgb" });
-        if (!conversion) throw new Error("SDR 동영상 인코딩 표면을 만들 수 없습니다.");
+        if (!conversion) throw new Error(t("encodingSurfaceFailed"));
       }
       conversion.drawImage(image, 0, 0, width, height);
       return conversion.canvas;
@@ -264,7 +265,7 @@
       queuedBytes += bytes.byteLength;
       if (queue.length >= 120 || queuedBytes > 32 * 1024 * 1024) {
         // No fault that passes: playback.js keeps the original for this video.
-        throw Object.assign(new Error("브라우저 동영상 출력이 인코딩 속도를 따라가지 못해 원본을 재생합니다."), { original: true });
+        throw Object.assign(new Error(t("outputOverrun")), { original: true });
       }
       queue.push(bytes);
       pump();
@@ -283,13 +284,13 @@
       if (closed) return;
       try {
         if (pending && chunk.timestamp <= pending.time) {
-          throw new Error("인코더가 재생 순서가 뒤바뀐 프레임을 반환했습니다.");
+          throw new Error(t("encoderReordered"));
         }
         emitPending(chunk.timestamp);
         const description = metadata.decoderConfig?.description;
         if (!init || (isAvc && description)) {
           const spec = description && new Uint8Array(description);
-          if (isAvc && !spec?.length) throw new Error("H.264 디코더 설정 정보가 없습니다.");
+          if (isAvc && !spec?.length) throw new Error(t("avcConfigMissing"));
           if (!init || spec.length !== init.length || !spec.every((x, i) => x === init[i])) {
             init = isAvc ? spec.slice() : new Uint8Array(0);
             const colors = metadata.decoderConfig?.colorSpace ?? {};
@@ -336,7 +337,7 @@
     try {
       // sourceopen is fired only after the attached <video> starts loading the blob.
       await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => finish(new Error("기본 동영상 출력 초기화 시간 초과")), 5000);
+        const timer = setTimeout(() => finish(new Error(t("outputInitTimeout"))), 5000);
         const open = () => finish();
         const cancel = () => finish(new DOMException("Cancelled", "AbortError"));
         function finish(error) {
@@ -357,8 +358,8 @@
       signal?.throwIfAborted();
       buffer = source.addSourceBuffer(mime);
       source.duration = Infinity;
-      listen(buffer, "error", () => fail(new Error("브라우저가 보간 스트림을 디코딩할 수 없습니다.")));
-      listen(video, "error", () => fail(new Error(video.error?.message || "기본 동영상 재생 오류")));
+      listen(buffer, "error", () => fail(new Error(t("decodeFailed"))));
+      listen(video, "error", () => fail(new Error(video.error?.message || t("playbackError"))));
       listen(buffer, "updateend", () => {
         if (closed) return;
         const ranges = buffer.buffered;

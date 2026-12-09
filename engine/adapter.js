@@ -2,6 +2,7 @@
 // No page canvas is displayed. The output is a VideoFrame for the WebCodecs encoder.
 (() => {
   "use strict";
+  const t = SmootherText;
   const modelId = "4.25";
   const modelName = "Practical-RIFE v" + modelId;
 
@@ -110,22 +111,22 @@
 
   async function loadAsset(file, parse) {
     const response = await fetch(chrome.runtime.getURL("engine/models/" + file));
-    if (!response.ok) throw new Error("RIFE 모델을 읽을 수 없습니다: " + file);
+    if (!response.ok) throw new Error(t("modelReadFailed", file));
     return response[parse]();
   }
 
   async function create(width, height, requestedModel = modelId) {
     if (requestedModel !== modelId) {
-      throw new Error("지원하지 않는 RIFE 모델입니다.");
+      throw new Error(t("modelUnsupported"));
     }
     if (![width, height].every((n) => Number.isInteger(n) && n > 0)) {
-      throw new Error("유효하지 않은 비디오 크기입니다.");
+      throw new Error(t("videoSizeInvalid"));
     }
     const requestAdapter = () => navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
     const adapter = await requestAdapter();
-    if (!adapter) throw new Error("WebGPU를 사용할 수 없습니다. 브라우저 그래픽 가속을 확인하세요.");
+    if (!adapter) throw new Error(t("webgpuUnavailable"));
     if (width > adapter.limits.maxTextureDimension2D || height > adapter.limits.maxTextureDimension2D) {
-      throw new Error("입력 영상이 GPU의 최대 텍스처 크기를 초과했습니다.");
+      throw new Error(t("textureTooLarge"));
     }
     const [bytes, index] = await Promise.all([
       loadAsset("rife425.bin", "arrayBuffer"), loadAsset("rife425.json", "json"),
@@ -134,7 +135,7 @@
         index["encode.cnn3.weight"]?.shape[1] !== 4 ||
         index["block4.conv0.0.0.weight"]?.shape[1] !== 28 ||
         index["block4.lastconv.0.weight"]?.shape[1] !== 52) {
-      throw new Error(modelName + " 모델 파일을 확인해 주세요.");
+      throw new Error(t("modelFileInvalid", modelName));
     }
     const weights = new Float32Array(bytes);
     if (adapter.features.has("shader-f16") && typeof Float16Array !== "undefined") {
@@ -220,7 +221,7 @@
     let closed = false;
     let gpuError = null;
     device.addEventListener("uncapturederror", (event) => { gpuError = event.error.message; });
-    device.lost.then((info) => { gpuError = info.message || "GPU 연결이 끊어졌습니다."; });
+    device.lost.then((info) => { gpuError = info.message || t("gpuLost"); });
     function prepareFrame(pass, slot, frame) {
       device.queue.copyExternalImageToTexture({ source: frame }, { texture: slot.texture, colorSpace: "srgb" }, [width, height]);
       pass.setPipeline(prepare);
@@ -230,13 +231,13 @@
     }
     // Caller owns both inputs and the returned frame; await each output before the next.
     async function interpolate(previous, current, timestamp, fraction) {
-      if (closed || gpuError) throw new Error(gpuError || "RIFE 엔진이 종료되었습니다.");
-      if (pending) throw new Error("이전 RIFE 프레임이 처리 중입니다.");
+      if (closed || gpuError) throw new Error(gpuError || t("engineClosed"));
+      if (pending) throw new Error(t("engineBusy"));
       if (!Number.isFinite(fraction) || fraction <= 0 || fraction >= 1) {
-        throw new Error("RIFE 보간 위치는 두 원본 프레임 사이여야 합니다.");
+        throw new Error(t("fractionInvalid"));
       }
       if ([previous, current].some((f) => f.displayWidth !== width || f.displayHeight !== height)) {
-        throw new Error("입력 해상도가 변경되어 RIFE 엔진을 다시 시작해야 합니다.");
+        throw new Error(t("resolutionChanged"));
       }
       pending = true;
       let frame;
@@ -269,7 +270,7 @@
         // Snapshot while this task still owns the current canvas texture.
         frame = new VideoFrame(canvas, { timestamp, alpha: "discard" });
         await device.queue.onSubmittedWorkDone();
-        if (closed || gpuError) throw new Error(gpuError || "RIFE 엔진이 종료되었습니다.");
+        if (closed || gpuError) throw new Error(gpuError || t("engineClosed"));
         a.input = previous;
         b.input = current;
         return frame;

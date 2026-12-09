@@ -90,7 +90,7 @@ async function main() {
       console.log(result.name, result.precision, result.centers);
     }
     await assert.rejects(page.evaluate(() => YTRifeEngine.create(128, 128, 'unknown')),
-      /지원하지 않는 RIFE 모델/);
+      /Unsupported RIFE model|지원하지 않는 RIFE 모델/);
     assert.deepEqual(errors, [], 'The extension popup must run without uncaught exceptions.');
   } finally { await context.close(); }
 }

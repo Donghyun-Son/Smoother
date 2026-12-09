@@ -1,0 +1,310 @@
+{
+  "extName": {
+    "message": "Smoother – 실시간 동영상 프레임 보간",
+    "description": "Name of the extension."
+  },
+  "extDescription": {
+    "message": "기기의 GPU에서 웹 동영상의 중간 프레임을 생성해 움직임을 부드럽게 합니다. 목표 FPS와 출력 방식을 선택할 수 있습니다.",
+    "description": "Description of the extension, at most 132 characters."
+  },
+  "language": {
+    "message": "ko",
+    "description": "The code of the language of this file. Do not translate."
+  },
+  "autoApply": {
+    "message": "자동 적용",
+    "description": "Label of the switch that turns interpolation on for all sites."
+  },
+  "dataUse": {
+    "message": "자동 적용을 켜면 페이지·영상 주소와 플레이어 조작을 바탕으로 재생 중인 영상을 찾습니다. 프레임은 기기의 GPU에서 보간하고 자막은 영상 위에 표시합니다. 재생 설정과 사용자가 끈 사이트 목록만 저장하며 이 정보를 외부로 보내지 않습니다."
+  },
+  "privacyPolicy": {
+    "message": "개인정보처리방침"
+  },
+  "privacyPage": {
+    "message": "store/privacy.ko.html",
+    "description": "Path of the privacy policy in this language. Do not translate."
+  },
+  "siteEnabled": {
+    "message": "이 사이트($1)에서 사용",
+    "description": "$1 is the site's host name."
+  },
+  "outputMode": {
+    "message": "출력 방식"
+  },
+  "outputCompatibilityOption": {
+    "message": "호환 출력 (기본)"
+  },
+  "outputLowLatencyOption": {
+    "message": "저지연 출력"
+  },
+  "targetFps": {
+    "message": "목표 FPS"
+  },
+  "autoDouble": {
+    "message": "자동 (2×)",
+    "description": "The automatic target: twice the original frame rate."
+  },
+  "apply": {
+    "message": "적용"
+  },
+  "alignFps": {
+    "message": "고정 목표를 가까운 원본 FPS 배수에 맞춤"
+  },
+  "checkingTab": {
+    "message": "탭 상태를 확인하는 중…"
+  },
+  "labelModel": {
+    "message": "보간 모델"
+  },
+  "labelBackend": {
+    "message": "추론 백엔드"
+  },
+  "labelRate": {
+    "message": "입력 → 목표"
+  },
+  "labelOutputFps": {
+    "message": "기본 플레이어 출력",
+    "description": "Frames per second that the browser's player shows."
+  },
+  "labelInterpolationTime": {
+    "message": "평균 보간 시간"
+  },
+  "labelGenerated": {
+    "message": "보간 프레임"
+  },
+  "labelOutputMethod": {
+    "message": "실제 출력 방식"
+  },
+  "labelDelay": {
+    "message": "영상 지연 추정"
+  },
+  "rtxHint": {
+    "message": "RTX Video HDR과 VSR 상태는 NVIDIA 앱의 시스템 → 비디오에서 확인하세요."
+  },
+  "turnOnToStart": {
+    "message": "자동 적용을 켜면 웹 동영상 보간을 시작합니다."
+  },
+  "noVideoPage": {
+    "message": "웹 동영상이 있는 페이지를 열어 주세요. 이미 열려 있다면 페이지를 새로고침해 주세요."
+  },
+  "originalControlsShown": {
+    "message": "원래 플레이어 조작부 또는 자막을 표시 중입니다."
+  },
+  "measuring": {
+    "message": "측정 중",
+    "description": "Shown in place of a value that is not known yet."
+  },
+  "msPerFrame": {
+    "message": "$1 ms/장",
+    "description": "$1 is a number of milliseconds."
+  },
+  "frameCount": {
+    "message": "$1장",
+    "description": "$1 is a number of frames."
+  },
+  "outputLowLatency": {
+    "message": "저지연 · 동영상 트랙"
+  },
+  "outputCompatibility": {
+    "message": "호환 · $1",
+    "description": "$1 is a codec, such as avc1.42e02a."
+  },
+  "backendPreparing": {
+    "message": "준비 중"
+  },
+  "backendWaiting": {
+    "message": "대기 중"
+  },
+  "backendUnused": {
+    "message": "미사용"
+  },
+  "loadEnabledFailed": {
+    "message": "자동 적용 설정을 읽지 못했습니다. 팝업을 다시 열어 주세요."
+  },
+  "saveEnabledFailed": {
+    "message": "자동 적용 설정을 저장하지 못했습니다. 다시 시도해 주세요."
+  },
+  "saveSiteFailed": {
+    "message": "사이트 설정을 저장하지 못했습니다. 다시 시도해 주세요."
+  },
+  "saveSettingsFailed": {
+    "message": "재생 설정을 저장하지 못했습니다. 다시 시도해 주세요."
+  },
+  "saveTargetFailed": {
+    "message": "목표 FPS를 저장하지 못했습니다. 다시 시도해 주세요."
+  },
+  "loadSettingsFailed": {
+    "message": "보간 설정을 읽지 못했습니다."
+  },
+  "stateOff": {
+    "message": "자동 적용이 꺼져 있습니다."
+  },
+  "siteOff": {
+    "message": "이 사이트에서는 자동 적용을 껐습니다."
+  },
+  "tabHidden": {
+    "message": "탭을 다시 표시하면 보간을 재개합니다."
+  },
+  "playToStart": {
+    "message": "영상을 재생하면 보간을 시작합니다."
+  },
+  "adPlaying": {
+    "message": "광고가 끝나면 보간을 시작합니다."
+  },
+  "forwardOnly": {
+    "message": "정방향 재생에서 보간을 시작합니다."
+  },
+  "waitingForSource": {
+    "message": "원본 영상의 재생을 기다리는 중입니다."
+  },
+  "timeChanged": {
+    "message": "영상 시간이 변경되어 원본을 표시합니다."
+  },
+  "measuringRate": {
+    "message": "원본 영상의 프레임률을 측정하는 중입니다."
+  },
+  "preparingModel": {
+    "message": "GPU에 $1 모델을 준비하는 중입니다.",
+    "description": "$1 is the model's name, such as Practical-RIFE v4.25."
+  },
+  "waitingForOutput": {
+    "message": "기본 플레이어에서 보간 결과의 재생을 기다리는 중입니다."
+  },
+  "running": {
+    "message": "RIFE 보간 영상을 브라우저 기본 플레이어로 재생 중입니다."
+  },
+  "outputBuffering": {
+    "message": "출력이 버퍼링되어 원본을 표시 중입니다."
+  },
+  "protectedVideo": {
+    "message": "보호된 영상은 기본 재생을 유지합니다."
+  },
+  "liveStream": {
+    "message": "실시간 스트림은 지연이 늘지 않도록 원본으로 재생합니다."
+  },
+  "pictureInPicture": {
+    "message": "PIP 창에서는 원본을 재생합니다."
+  },
+  "hdrOriginal": {
+    "message": "HDR 영상은 보간하지 않고 원본으로 재생합니다."
+  },
+  "inputTooSlow": {
+    "message": "약 1 fps 미만의 입력은 원본으로 재생합니다."
+  },
+  "originalReachesTarget": {
+    "message": "원본 $1 fps가 목표 $2 fps에 도달해 원본을 재생합니다.",
+    "description": "$1 and $2 are frame rates."
+  },
+  "originalDisplayLimit": {
+    "message": "화면 주사율 $1 Hz로는 원본 $2 fps보다 많은 프레임을 표시할 수 없어 원본을 재생합니다.",
+    "description": "$1 is the display's refresh rate and $2 the video's frame rate."
+  },
+  "originalDisplayLimitAtSpeed": {
+    "message": "화면 주사율 $1 Hz로는 $2배속 원본 $3 fps보다 많은 프레임을 표시할 수 없어 원본을 재생합니다.",
+    "description": "$1 is the display's refresh rate, $2 the playback speed and $3 the video's frame rate."
+  },
+  "originalFewerFrames": {
+    "message": "보간 영상이 원본보다 적은 프레임으로 표시되어 원본을 재생합니다. 영상 화질이나 목표 FPS를 낮추면 다시 시도합니다."
+  },
+  "originalTooSlow": {
+    "message": "연속된 두 프레임을 시간 안에 보간할 수 없어 원본을 재생합니다. 영상 화질이나 목표 FPS를 낮추면 다시 시도합니다."
+  },
+  "outputStalled": {
+    "message": "기본 동영상 출력이 진행되지 않아 원본으로 복귀했습니다. 팝업에서 껐다 켜면 다시 시도합니다."
+  },
+  "retrySoon": {
+    "message": "$1 잠시 후 다시 시도합니다.",
+    "description": "$1 is the message of the failure."
+  },
+  "frameUnreadable": {
+    "message": "이 영상은 사이트의 교차 출처 정책 또는 콘텐츠 보호로 프레임을 읽을 수 없어 원본으로 재생합니다."
+  },
+  "apiUnavailable": {
+    "message": "WebGPU 또는 선택한 출력 방식에 필요한 동영상 API를 사용할 수 없습니다. 브라우저 그래픽 가속과 사이트 권한을 확인해 주세요."
+  },
+  "insecureContext": {
+    "message": "보안 컨텍스트가 필요한 기능입니다. 같은 영상의 HTTPS 페이지에서 다시 시도하세요."
+  },
+  "colorConversionFailed": {
+    "message": "SDR 프레임의 색상을 변환할 수 없습니다."
+  },
+  "modelReadFailed": {
+    "message": "RIFE 모델을 읽을 수 없습니다: $1",
+    "description": "$1 is a file name."
+  },
+  "modelUnsupported": {
+    "message": "지원하지 않는 RIFE 모델입니다."
+  },
+  "videoSizeInvalid": {
+    "message": "유효하지 않은 비디오 크기입니다."
+  },
+  "webgpuUnavailable": {
+    "message": "WebGPU를 사용할 수 없습니다. 브라우저 그래픽 가속을 확인하세요."
+  },
+  "textureTooLarge": {
+    "message": "입력 영상이 GPU의 최대 텍스처 크기를 초과했습니다."
+  },
+  "modelFileInvalid": {
+    "message": "$1 모델 파일을 확인해 주세요.",
+    "description": "$1 is the model's name."
+  },
+  "gpuLost": {
+    "message": "GPU 연결이 끊어졌습니다."
+  },
+  "engineClosed": {
+    "message": "RIFE 엔진이 종료되었습니다."
+  },
+  "engineBusy": {
+    "message": "이전 RIFE 프레임이 처리 중입니다."
+  },
+  "fractionInvalid": {
+    "message": "RIFE 보간 위치는 두 원본 프레임 사이여야 합니다."
+  },
+  "resolutionChanged": {
+    "message": "입력 해상도가 변경되어 RIFE 엔진을 다시 시작해야 합니다."
+  },
+  "encoderUnavailable": {
+    "message": "이 해상도·프레임률에서 사용할 수 있는 H.264/VP8 인코더가 없습니다."
+  },
+  "outputConfigInvalid": {
+    "message": "동영상 출력 크기 또는 목표 프레임률이 유효하지 않습니다."
+  },
+  "fallbackDirectFailed": {
+    "message": "저지연 트랙을 열 수 없어 호환 출력을 사용합니다. $1",
+    "description": "$1 is the message of the failure."
+  },
+  "fallbackDirectUnsupported": {
+    "message": "이 브라우저에서 저지연 트랙을 지원하지 않아 호환 출력을 사용합니다."
+  },
+  "webcodecsUnavailable": {
+    "message": "이 브라우저에서는 WebCodecs 또는 Media Source Extensions를 사용할 수 없습니다."
+  },
+  "encodingSurfaceFailed": {
+    "message": "SDR 동영상 인코딩 표면을 만들 수 없습니다."
+  },
+  "outputOverrun": {
+    "message": "브라우저 동영상 출력이 인코딩 속도를 따라가지 못해 원본을 재생합니다."
+  },
+  "encoderReordered": {
+    "message": "인코더가 재생 순서가 뒤바뀐 프레임을 반환했습니다."
+  },
+  "avcConfigMissing": {
+    "message": "H.264 디코더 설정 정보가 없습니다."
+  },
+  "outputInitTimeout": {
+    "message": "기본 동영상 출력 초기화 시간 초과"
+  },
+  "decodeFailed": {
+    "message": "브라우저가 보간 스트림을 디코딩할 수 없습니다."
+  },
+  "playbackError": {
+    "message": "기본 동영상 재생 오류"
+  },
+  "directUnavailable": {
+    "message": "이 환경에서는 저지연 동영상 트랙을 열 수 없습니다."
+  },
+  "directPlaybackError": {
+    "message": "저지연 동영상 트랙 재생 오류"
+  }
+}

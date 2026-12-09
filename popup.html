@@ -1,38 +1,39 @@
 <!doctype html>
-<html lang="ko"><head><meta charset="utf-8"><title>Smoother</title>
+<html lang="en"><head><meta charset="utf-8"><title>Smoother</title>
 <link rel="stylesheet" href="popup.css">
+<script defer src="messages.js"></script>
 <script defer src="engine/adapter.js"></script>
 <script defer src="settings-ui.js"></script>
 <script defer src="popup.js"></script></head>
 <body><main>
-  <header><h1>Smoother</h1><label><input type="checkbox" id="enabled" aria-describedby="data-use" disabled> 자동 적용</label></header>
-  <p id="data-use">자동 적용을 켜면 페이지·영상 주소와 플레이어 조작을 바탕으로 재생 중인 영상을 찾습니다. 프레임은 기기의 GPU에서 보간하고 자막은 영상 위에 표시합니다. 재생 설정과 사용자가 끈 사이트 목록만 저장하며 이 정보를 외부로 보내지 않습니다. <a href="store/privacy.html" target="_blank" rel="noopener">개인정보처리방침</a></p>
+  <header><h1>Smoother</h1><label><input type="checkbox" id="enabled" aria-describedby="data-use" disabled> <span data-i18n="autoApply">Auto-apply</span></label></header>
+  <p id="data-use"><span data-i18n="dataUse">When Auto-apply is on, Smoother finds the playing video from page and video addresses and from how you operate the player. Frames are interpolated on your device's GPU, and captions are shown over the video. Only the playback settings and the list of sites you turned off are stored, and none of this is sent anywhere.</span> <a id="privacy-link" href="store/privacy.html" target="_blank" rel="noopener" data-i18n="privacyPolicy">Privacy policy</a></p>
   <label class="site-setting" id="site-setting" hidden><input id="site-enabled" type="checkbox"> <span id="site-label"></span></label>
   <div class="playback-settings">
-    <label for="output-mode">출력 방식</label>
-    <select id="output-mode" disabled><option value="compatibility">호환 출력 (기본)</option><option value="lowLatency">저지연 출력</option></select>
+    <label for="output-mode" data-i18n="outputMode">Output method</label>
+    <select id="output-mode" disabled><option value="compatibility" data-i18n="outputCompatibilityOption">Compatibility output (default)</option><option value="lowLatency" data-i18n="outputLowLatencyOption">Low-latency output</option></select>
   </div>
   <form id="fps-setting">
-    <label for="target-fps">목표 FPS</label>
-    <input type="number" id="target-fps" min="1" max="240" step="any" placeholder="자동 (2×)" list="fps-presets" disabled>
+    <label for="target-fps" data-i18n="targetFps">Target FPS</label>
+    <input type="number" id="target-fps" min="1" max="240" step="any" placeholder="Auto (2×)" data-i18n-placeholder="autoDouble" list="fps-presets" disabled>
     <datalist id="fps-presets"><option value="48"><option value="60"><option value="90"><option value="120"><option value="144"><option value="240"></datalist>
-    <button id="apply-fps" type="submit" disabled>적용</button>
-    <button id="auto-fps" type="button" disabled>자동 (2×)</button>
+    <button id="apply-fps" type="submit" data-i18n="apply" disabled>Apply</button>
+    <button id="auto-fps" type="button" data-i18n="autoDouble" disabled>Auto (2×)</button>
   </form>
-  <label class="align-setting"><input id="align-fps" type="checkbox" disabled> 고정 목표를 가까운 원본 FPS 배수에 맞춤</label>
+  <label class="align-setting"><input id="align-fps" type="checkbox" disabled> <span data-i18n="alignFps">Snap a fixed target to the nearest multiple of the original FPS</span></label>
   <p id="fps-error" role="alert" hidden></p>
-  <p id="detail" role="status">탭 상태를 확인하는 중…</p>
+  <p id="detail" role="status" data-i18n="checkingTab">Checking the tab…</p>
   <dl>
-    <dt>보간 모델</dt><dd id="model"></dd>
-    <dt>추론 백엔드</dt><dd id="backend"></dd>
+    <dt data-i18n="labelModel">Interpolation model</dt><dd id="model"></dd>
+    <dt data-i18n="labelBackend">Inference backend</dt><dd id="backend"></dd>
   </dl>
   <dl id="stats" hidden>
-    <dt>입력 → 목표</dt><dd id="rate"></dd>
-    <dt>기본 플레이어 출력</dt><dd id="actual"></dd>
-    <dt>평균 보간 시간</dt><dd id="interpolation"></dd>
-    <dt>보간 프레임</dt><dd id="generated"></dd>
-    <dt>실제 출력 방식</dt><dd id="codec"></dd>
-    <dt>영상 지연 추정</dt><dd id="delay"></dd>
+    <dt data-i18n="labelRate">Input → target</dt><dd id="rate"></dd>
+    <dt data-i18n="labelOutputFps">Player output</dt><dd id="actual"></dd>
+    <dt data-i18n="labelInterpolationTime">Average interpolation time</dt><dd id="interpolation"></dd>
+    <dt data-i18n="labelGenerated">Interpolated frames</dt><dd id="generated"></dd>
+    <dt data-i18n="labelOutputMethod">Output method in use</dt><dd id="codec"></dd>
+    <dt data-i18n="labelDelay">Estimated video delay</dt><dd id="delay"></dd>
   </dl>
-  <p class="hint" id="rtx-hint" hidden>RTX Video HDR과 VSR 상태는 NVIDIA 앱의 시스템 → 비디오에서 확인하세요.</p>
+  <p class="hint" id="rtx-hint" data-i18n="rtxHint" hidden>Check the status of RTX Video HDR and VSR in the NVIDIA app under System → Video.</p>
 </main></body></html>

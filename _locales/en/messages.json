@@ -1,0 +1,310 @@
+{
+  "extName": {
+    "message": "Smoother – Real-Time Video Frame Interpolation",
+    "description": "Name of the extension."
+  },
+  "extDescription": {
+    "message": "Generates in-between frames for web video on your device's GPU for smoother motion. Choose a target FPS and an output method.",
+    "description": "Description of the extension, at most 132 characters."
+  },
+  "language": {
+    "message": "en",
+    "description": "The code of the language of this file. Do not translate."
+  },
+  "autoApply": {
+    "message": "Auto-apply",
+    "description": "Label of the switch that turns interpolation on for all sites."
+  },
+  "dataUse": {
+    "message": "When Auto-apply is on, Smoother finds the playing video from page and video addresses and from how you operate the player. Frames are interpolated on your device's GPU, and captions are shown over the video. Only the playback settings and the list of sites you turned off are stored, and none of this is sent anywhere."
+  },
+  "privacyPolicy": {
+    "message": "Privacy policy"
+  },
+  "privacyPage": {
+    "message": "store/privacy.html",
+    "description": "Path of the privacy policy in this language. Do not translate."
+  },
+  "siteEnabled": {
+    "message": "Use on this site ($1)",
+    "description": "$1 is the site's host name."
+  },
+  "outputMode": {
+    "message": "Output method"
+  },
+  "outputCompatibilityOption": {
+    "message": "Compatibility output (default)"
+  },
+  "outputLowLatencyOption": {
+    "message": "Low-latency output"
+  },
+  "targetFps": {
+    "message": "Target FPS"
+  },
+  "autoDouble": {
+    "message": "Auto (2×)",
+    "description": "The automatic target: twice the original frame rate."
+  },
+  "apply": {
+    "message": "Apply"
+  },
+  "alignFps": {
+    "message": "Snap a fixed target to the nearest multiple of the original FPS"
+  },
+  "checkingTab": {
+    "message": "Checking the tab…"
+  },
+  "labelModel": {
+    "message": "Interpolation model"
+  },
+  "labelBackend": {
+    "message": "Inference backend"
+  },
+  "labelRate": {
+    "message": "Input → target"
+  },
+  "labelOutputFps": {
+    "message": "Player output",
+    "description": "Frames per second that the browser's player shows."
+  },
+  "labelInterpolationTime": {
+    "message": "Average interpolation time"
+  },
+  "labelGenerated": {
+    "message": "Interpolated frames"
+  },
+  "labelOutputMethod": {
+    "message": "Output method in use"
+  },
+  "labelDelay": {
+    "message": "Estimated video delay"
+  },
+  "rtxHint": {
+    "message": "Check the status of RTX Video HDR and VSR in the NVIDIA app under System → Video."
+  },
+  "turnOnToStart": {
+    "message": "Turn on Auto-apply to start interpolating web video."
+  },
+  "noVideoPage": {
+    "message": "Open a page with a web video. If one is already open, reload the page."
+  },
+  "originalControlsShown": {
+    "message": "Showing the original player's controls or captions."
+  },
+  "measuring": {
+    "message": "Measuring",
+    "description": "Shown in place of a value that is not known yet."
+  },
+  "msPerFrame": {
+    "message": "$1 ms/frame",
+    "description": "$1 is a number of milliseconds."
+  },
+  "frameCount": {
+    "message": "$1 frames",
+    "description": "$1 is a number of frames."
+  },
+  "outputLowLatency": {
+    "message": "Low latency · video track"
+  },
+  "outputCompatibility": {
+    "message": "Compatibility · $1",
+    "description": "$1 is a codec, such as avc1.42e02a."
+  },
+  "backendPreparing": {
+    "message": "Preparing"
+  },
+  "backendWaiting": {
+    "message": "Waiting"
+  },
+  "backendUnused": {
+    "message": "Not in use"
+  },
+  "loadEnabledFailed": {
+    "message": "Could not read the Auto-apply setting. Reopen the popup."
+  },
+  "saveEnabledFailed": {
+    "message": "Could not save the Auto-apply setting. Try again."
+  },
+  "saveSiteFailed": {
+    "message": "Could not save the site setting. Try again."
+  },
+  "saveSettingsFailed": {
+    "message": "Could not save the playback settings. Try again."
+  },
+  "saveTargetFailed": {
+    "message": "Could not save the target FPS. Try again."
+  },
+  "loadSettingsFailed": {
+    "message": "Could not read the interpolation settings."
+  },
+  "stateOff": {
+    "message": "Auto-apply is off."
+  },
+  "siteOff": {
+    "message": "Auto-apply is turned off for this site."
+  },
+  "tabHidden": {
+    "message": "Interpolation resumes when the tab is shown again."
+  },
+  "playToStart": {
+    "message": "Interpolation starts when a video plays."
+  },
+  "adPlaying": {
+    "message": "Interpolation starts when the ad ends."
+  },
+  "forwardOnly": {
+    "message": "Interpolation starts in forward playback."
+  },
+  "waitingForSource": {
+    "message": "Waiting for the original video to play."
+  },
+  "timeChanged": {
+    "message": "The video time changed, so the original is shown."
+  },
+  "measuringRate": {
+    "message": "Measuring the frame rate of the original video."
+  },
+  "preparingModel": {
+    "message": "Preparing the $1 model on the GPU.",
+    "description": "$1 is the model's name, such as Practical-RIFE v4.25."
+  },
+  "waitingForOutput": {
+    "message": "Waiting for the interpolated video to start in the browser's player."
+  },
+  "running": {
+    "message": "Playing the RIFE-interpolated video in the browser's player."
+  },
+  "outputBuffering": {
+    "message": "The output is buffering, so the original is shown."
+  },
+  "protectedVideo": {
+    "message": "Protected video keeps its original playback."
+  },
+  "liveStream": {
+    "message": "A live stream plays as the original, so that no delay is added."
+  },
+  "pictureInPicture": {
+    "message": "A picture-in-picture window plays the original."
+  },
+  "hdrOriginal": {
+    "message": "HDR video is not interpolated and plays as the original."
+  },
+  "inputTooSlow": {
+    "message": "Input under about 1 fps plays as the original."
+  },
+  "originalReachesTarget": {
+    "message": "The original's $1 fps reaches the target of $2 fps, so the original plays.",
+    "description": "$1 and $2 are frame rates."
+  },
+  "originalDisplayLimit": {
+    "message": "A $1 Hz display cannot show more frames than the original's $2 fps, so the original plays.",
+    "description": "$1 is the display's refresh rate and $2 the video's frame rate."
+  },
+  "originalDisplayLimitAtSpeed": {
+    "message": "A $1 Hz display cannot show more frames than the original's $3 fps at $2× speed, so the original plays.",
+    "description": "$1 is the display's refresh rate, $2 the playback speed and $3 the video's frame rate."
+  },
+  "originalFewerFrames": {
+    "message": "The interpolated video showed fewer frames than the original, so the original plays. Lowering the video quality or the target FPS tries again."
+  },
+  "originalTooSlow": {
+    "message": "Two consecutive frames could not be interpolated in time, so the original plays. Lowering the video quality or the target FPS tries again."
+  },
+  "outputStalled": {
+    "message": "The video output stopped advancing, so the original plays. Turning Auto-apply off and on in the popup tries again."
+  },
+  "retrySoon": {
+    "message": "$1 Trying again shortly.",
+    "description": "$1 is the message of the failure."
+  },
+  "frameUnreadable": {
+    "message": "The site's cross-origin policy or content protection keeps this video's frames from being read, so the original plays."
+  },
+  "apiUnavailable": {
+    "message": "WebGPU or a video API that the selected output method needs is unavailable. Check the browser's graphics acceleration and the site's permissions."
+  },
+  "insecureContext": {
+    "message": "This feature needs a secure context. Try again on the HTTPS page of the same video."
+  },
+  "colorConversionFailed": {
+    "message": "Cannot convert the colors of SDR frames."
+  },
+  "modelReadFailed": {
+    "message": "Cannot read the RIFE model: $1",
+    "description": "$1 is a file name."
+  },
+  "modelUnsupported": {
+    "message": "Unsupported RIFE model."
+  },
+  "videoSizeInvalid": {
+    "message": "Invalid video size."
+  },
+  "webgpuUnavailable": {
+    "message": "WebGPU is unavailable. Check the browser's graphics acceleration."
+  },
+  "textureTooLarge": {
+    "message": "The video is larger than the GPU's maximum texture size."
+  },
+  "modelFileInvalid": {
+    "message": "Check the $1 model file.",
+    "description": "$1 is the model's name."
+  },
+  "gpuLost": {
+    "message": "The connection to the GPU was lost."
+  },
+  "engineClosed": {
+    "message": "The RIFE engine has shut down."
+  },
+  "engineBusy": {
+    "message": "The previous RIFE frame is still being processed."
+  },
+  "fractionInvalid": {
+    "message": "The RIFE interpolation position must lie between the two original frames."
+  },
+  "resolutionChanged": {
+    "message": "The input resolution changed, so the RIFE engine has to restart."
+  },
+  "encoderUnavailable": {
+    "message": "No H.264 or VP8 encoder is available at this resolution and frame rate."
+  },
+  "outputConfigInvalid": {
+    "message": "The video output size or target frame rate is invalid."
+  },
+  "fallbackDirectFailed": {
+    "message": "The low-latency track could not be opened, so compatibility output is used. $1",
+    "description": "$1 is the message of the failure."
+  },
+  "fallbackDirectUnsupported": {
+    "message": "This browser does not support the low-latency track, so compatibility output is used."
+  },
+  "webcodecsUnavailable": {
+    "message": "WebCodecs or Media Source Extensions is unavailable in this browser."
+  },
+  "encodingSurfaceFailed": {
+    "message": "Cannot create the surface for encoding SDR video."
+  },
+  "outputOverrun": {
+    "message": "The browser's video output could not keep up with encoding, so the original plays."
+  },
+  "encoderReordered": {
+    "message": "The encoder returned frames out of playback order."
+  },
+  "avcConfigMissing": {
+    "message": "The H.264 decoder configuration is missing."
+  },
+  "outputInitTimeout": {
+    "message": "Timed out starting the video output."
+  },
+  "decodeFailed": {
+    "message": "The browser cannot decode the interpolated stream."
+  },
+  "playbackError": {
+    "message": "Video playback error"
+  },
+  "directUnavailable": {
+    "message": "The low-latency video track cannot be opened in this environment."
+  },
+  "directPlaybackError": {
+    "message": "Low-latency video track playback error"
+  }
+}

@@ -5,13 +5,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 files=(
-  manifest.json LICENSE
+  manifest.json LICENSE messages.js _locales/en/messages.json _locales/ko/messages.json
   engine/rife.js engine/adapter.js engine/SOURCES.txt engine/LICENSE-FrameBoost.txt
   engine/models/rife425.bin engine/models/rife425.json engine/models/LICENSE
   direct-output.js native-output.js media-sites.js presentation.js playback.js
   popup.html popup.css popup.js settings-ui.js
   icons/icon-16.png icons/icon-32.png icons/icon-48.png icons/icon-128.png
-  store/privacy.html
+  store/privacy.html store/privacy.ko.html
 )
 
 # Every file the manifest refers to has to be in the package.
@@ -21,6 +21,7 @@ node -e '
     ...manifest.content_scripts.flatMap(script => [...(script.js || []), ...(script.css || [])]),
     ...Object.values(manifest.icons || {}),
     manifest.action?.default_popup,
+    manifest.default_locale && `_locales/${manifest.default_locale}/messages.json`,
     ...(manifest.web_accessible_resources || []).flatMap(entry => entry.resources),
   ].filter(Boolean);
   const missing = referenced.filter(file => !packaged.has(file));

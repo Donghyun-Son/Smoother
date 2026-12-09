@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Smoother 개인정보처리방침</title>
+  <title>Smoother Privacy Policy</title>
   <style>
     :root { color-scheme: light dark; font-family: system-ui, sans-serif; line-height: 1.75; }
     body { max-width: 42rem; margin: 3rem auto; padding: 0 1.25rem; overflow-wrap: anywhere; }
@@ -14,23 +14,24 @@
 </head>
 <body>
   <main>
-    <h1>Smoother 개인정보처리방침</h1>
-    <p>적용 버전 0.5.1 · 작성일 <time datetime="2026-12-09">2026년 12월 9일</time></p>
-    <p>Smoother는 웹 동영상의 움직임을 부드럽게 하기 위해 사용자의 기기에서 중간 프레임을 만듭니다. 영상과 재생 정보를 개발자 서버나 제3자에게 전송하지 않습니다.</p>
+    <p><a href="privacy.ko.html" lang="ko" hreflang="ko">한국어</a></p>
+    <h1>Smoother Privacy Policy</h1>
+    <p>Last updated <time datetime="2026-12-09">9 December 2026</time></p>
+    <p>Smoother generates in-between frames on your device to make motion in web video smoother. It does not send video or playback information to the developer's servers or to third parties.</p>
 
-    <h2>재생 중 처리하는 정보</h2>
-    <p>처음 설치하면 자동 적용은 꺼져 있습니다. 팝업의 안내를 읽고 자동 적용을 켜면 Smoother가 웹페이지와 그 안에 삽입된 플레이어에서 재생 중인 영상을 찾습니다. 영상 전환과 광고 재생을 구분하기 위해 현재 사이트의 도메인, 페이지 경로, 영상 식별자와 영상 소스 주소를 기기 메모리에서 확인합니다. 사용자가 보간을 끈 사이트인지 알기 위해 현재 페이지의 도메인을, 삽입된 플레이어에서는 그 플레이어를 담은 페이지의 도메인을 확인합니다.</p>
-    <p>보간할 플레이어를 선택하고 원래 조작부를 표시하기 위해 포인터 위치와 재생 관련 키 조작을 확인합니다. 자막을 켠 경우에는 현재 표시 중인 자막의 문구와 배치를 읽어 보간 영상 위에도 같은 자막을 표시합니다. 이런 조작과 자막은 기록으로 남기지 않습니다.</p>
-    <p>영상 프레임을 기기의 GPU에서 보간하고 팝업에 프레임 속도, 보간 시간과 생성한 프레임 수를 표시합니다. 화면이 프레임을 더 표시할 수 있는지 알기 위해 화면 주사율을 측정합니다. Smoother는 영상 사본이나 시청 기록을 저장하지 않습니다.</p>
+    <h2>Information processed during playback</h2>
+    <p>Auto-apply is off when Smoother is first installed. When you read the note in the popup and turn Auto-apply on, Smoother looks for the playing video on web pages and in the players embedded in them. To tell a change of video from an advertisement, it checks the domain of the current site, the page path, the video identifier and the address of the video source, in the device's memory. To know whether you turned interpolation off for a site, it checks the domain of the current page or, in an embedded player, of the page that embeds the player.</p>
+    <p>To choose the player to interpolate and to show the original controls, it checks the pointer position and the keys that control playback. When captions are on, it reads the text and placement of the caption being shown and shows the same caption over the interpolated video. These operations and captions are not recorded.</p>
+    <p>It interpolates video frames on the device's GPU and shows the frame rate, the interpolation time and the number of generated frames in the popup. It measures the display's refresh rate to know whether the display can show more frames. Smoother does not store copies of video or a viewing history.</p>
 
-    <h2>저장하는 설정과 삭제 방법</h2>
-    <p>이 Chrome 프로필의 확장 프로그램 저장소에는 네 가지 재생 설정과 사용자가 보간을 끈 사이트의 도메인 목록만 저장합니다. 재생 설정은 자동 적용 여부, 목표 프레임 속도(FPS), 목표를 원본 FPS 배수에 맞출지 여부, 출력 방식입니다. 팝업에서 ‘이 사이트에서 사용’을 끄면 그 사이트의 도메인이 목록에 들어가고, 다시 켜면 목록에서 빠집니다. 팝업에서 언제든 설정을 바꾸거나 자동 적용을 끌 수 있습니다. Smoother를 제거하면 Chrome이 저장된 설정도 삭제합니다.</p>
+    <h2>Stored settings and how to delete them</h2>
+    <p>In the extension storage of this Chrome profile, Smoother stores only four playback settings and the list of domains of the sites for which you turned interpolation off. The playback settings are whether Auto-apply is on, the target frame rate (FPS), whether to snap the target to a multiple of the original FPS, and the output method. Turning off “Use on this site” in the popup adds that site's domain to the list, and turning it on again removes it. You can change the settings or turn Auto-apply off in the popup at any time. When you remove Smoother, Chrome deletes the stored settings as well.</p>
 
-    <h2>이용 및 공유</h2>
-    <p>Smoother는 이 정보를 프레임 보간, 재생 상태 표시, 설정 유지에만 사용합니다. 광고, 이용 분석 또는 판매를 위해 사용하거나 공유하지 않습니다. 모델과 실행 코드는 확장 프로그램에 포함되어 있습니다. Smoother는 Chrome 웹 스토어 사용자 데이터 정책의 제한적 사용 요건을 준수합니다.</p>
+    <h2>Use and sharing</h2>
+    <p>Smoother uses this information only for frame interpolation, for showing the playback status and for keeping your settings. It does not use or share it for advertising, usage analysis or sale. The model and the code that runs are included in the extension. Smoother complies with the Limited Use requirements of the Chrome Web Store User Data Policy.</p>
 
-    <h2>문의</h2>
-    <p>개발자 Donghyun Son에게 개인정보 처리에 관해 문의할 수 있습니다. 문의 글은 공개되므로 영상 주소나 개인정보는 제외해 주세요. <a href="https://github.com/Donghyun-Son/Smoother/issues">Smoother 문의 게시판</a></p>
+    <h2>Contact</h2>
+    <p>You can ask the developer, Donghyun Son, about the handling of personal information. Questions are public, so leave out video addresses and personal information. <a href="https://github.com/Donghyun-Son/Smoother/issues">Smoother issue tracker</a></p>
   </main>
 </body>
 </html>

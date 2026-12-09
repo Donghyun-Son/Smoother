@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {runInNewContext} = require('node:vm');
+const {text} = require('./text.cjs');
 
 const direct = readFileSync(join(__dirname, '..', 'direct-output.js'), 'utf8');
 const output = readFileSync(join(__dirname, '..', 'native-output.js'), 'utf8');
@@ -53,7 +54,7 @@ function fixture({fps = 60, inputFps = 30, playbackRate = 1, immediateWrites = f
       static async isConfigSupported() { return {supported: true}; }
       configure() {} close() {}
     },
-    AbortController, performance: {now: () => now},
+    AbortController, performance: {now: () => now}, SmootherText: text(),
     URL: {createObjectURL: () => 'blob:test', revokeObjectURL() {}},
     setTimeout(fn, ms) { const id = ++timerId; timers.set(id, {fn, due: now + ms}); return id; },
     clearTimeout(id) { timers.delete(id); }
@@ -221,7 +222,7 @@ test('the default is compatibility, and unavailable direct output reports why it
   f.context.MediaStreamTrackGenerator = undefined;
   const fallback = await f.create('lowLatency');
   assert.equal(fallback.stats().outputMode, 'compatibility');
-  assert.match(fallback.stats().outputFallback, /호환 출력/);
+  assert.match(fallback.stats().outputFallback, /compatibility output is used/);
   fallback.close();
   const compat = await f.create();
   assert.equal(compat.stats().outputMode, 'compatibility');
