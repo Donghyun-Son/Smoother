@@ -18,4 +18,3 @@ dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; font-variant
 dl[hidden] { display: none; }
 dd { text-align: right; margin: 0; overflow-wrap: anywhere; }
 .hint { font-size: 12px; margin-bottom: 0; opacity: .76; }
-#open-file { margin-top: 14px; padding: 5px 10px; font: inherit; cursor: pointer; }

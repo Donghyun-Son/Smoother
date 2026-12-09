@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  // Used by both extension pages. A blank field represents automatic 2× playback.
+  // A blank field represents automatic 2× playback.
   const form = document.getElementById('fps-setting');
   const input = document.getElementById('target-fps');
   const apply = document.getElementById('apply-fps');

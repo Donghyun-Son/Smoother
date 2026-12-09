@@ -2,46 +2,54 @@
 
 const byId = id => document.getElementById(id);
 const toggle = byId('enabled');
-toggle.disabled = true;
-chrome.storage.local.get({enabled: true}).then(({enabled}) => {
-  toggle.checked = enabled;
-  toggle.disabled = false;
-});
-toggle.addEventListener('change', () => chrome.storage.local.set({enabled: toggle.checked}));
-byId('open-file').addEventListener('click', async () => {
-  let url = chrome.runtime.getURL('local.html');
-  if (directFile && tabId != null) {
-    try {
-      const info = await chrome.tabs.sendMessage(tabId, {type: 'rife-local-file'}, {frameId: 0});
-      const file = new URL(info.url);
-      if (file.protocol === 'file:' && !file.hostname) {
-        const fragment = new URLSearchParams({file: file.href, t: String(info.time), paused: info.paused ? '1' : '0'});
-        await chrome.tabs.update(tabId, {url: url + '#' + fragment});
-        window.close();
-        return;
-      }
-    } catch { /* A navigated tab can still open the file picker. */ }
-  }
-  await chrome.tabs.create({url});
-  window.close();
-});
+let tabId, token, best = -1, refreshTimer;
+let receivedChange = false;
 
-let tabId, token, best = -1, directFile = false;
-async function refresh() {
-  const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
-  tabId = tab?.id;
-  best = -1;
-  token = crypto.randomUUID();
+function showEnabled(enabled) {
+  toggle.checked = enabled;
+  token = null;
+  clearInterval(refreshTimer);
+  if (enabled) {
+    refresh();
+    refreshTimer = setInterval(refresh, 650);
+  } else {
+    render({kind: 'off', detail: '자동 적용을 켜면 웹 동영상 보간을 시작합니다.'});
+  }
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes.interpolationEnabled) return;
+  receivedChange = true;
+  showEnabled(changes.interpolationEnabled.newValue === true);
+});
+chrome.storage.local.get({interpolationEnabled: false}).then(({interpolationEnabled}) => {
+  if (!receivedChange) showEnabled(interpolationEnabled === true);
+  toggle.disabled = false;
+}).catch(() => { byId('detail').textContent = '자동 적용 설정을 읽지 못했습니다. 팝업을 다시 열어 주세요.'; });
+toggle.addEventListener('change', async () => {
+  const enabled = toggle.checked;
+  toggle.disabled = true;
   try {
+    await chrome.storage.local.set({interpolationEnabled: enabled});
+  } catch {
+    showEnabled(!enabled);
+    byId('detail').textContent = '자동 적용 설정을 저장하지 못했습니다. 다시 시도해 주세요.';
+  } finally {
+    toggle.disabled = false;
+  }
+});
+async function refresh() {
+  const request = crypto.randomUUID();
+  token = request;
+  try {
+    const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
+    if (request !== token) return;
+    tabId = tab?.id;
+    best = -1;
     // A tab's playing video may live in a cross-origin iframe. Collect replies
     // from all matching frames without requesting browsing history permissions.
     await chrome.tabs.sendMessage(tabId, {type: 'rife-collect', token});
   } catch {
-    // The local file picker is a regular extension page, not a content script.
-    try {
-      const info = await chrome.runtime.sendMessage({type: 'rife-local-status', tabId});
-      render(info);
-    } catch { render(); }
+    if (request === token) render();
   }
 }
 chrome.runtime.onMessage.addListener((message, sender) => {
@@ -53,9 +61,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 });
 function render(state) {
   RifeSettingsUI.showBackend(state?.backendName, state?.precision, state?.kind);
-  directFile = state?.localFile === true;
-  byId('open-file').textContent = directFile ? '이 파일을 보간해서 열기' : '로컬 동영상 열기';
-  byId('detail').textContent = state?.detail || '영상 페이지를 새로고침해 주세요. PC의 파일은 아래 버튼으로 열 수 있습니다. 브라우저 내부 설정 페이지에서는 실행되지 않습니다.';
+  byId('detail').textContent = state?.detail || '웹 동영상이 있는 페이지를 열어 주세요. 이미 열려 있다면 페이지를 새로고침해 주세요.';
   if (state?.kind === 'running' && state.visible === false)
     byId('detail').textContent = '원래 플레이어 조작부 또는 자막을 표시 중입니다.';
   if (state?.outputFallback) byId('detail').textContent += ' ' + state.outputFallback;
@@ -69,5 +75,3 @@ function render(state) {
   byId('codec').textContent = state.outputMode === 'lowLatency' ? '저지연 · 동영상 트랙' : '호환 · ' + state.codec;
   byId('delay').textContent = Number.isFinite(state.lagMs) ? Math.round(state.lagMs) + ' ms' : '측정 중';
 }
-refresh();
-setInterval(refresh, 650);

@@ -1,8 +1,9 @@
 'use strict';
 
-// node tests/webgpu-models.cjs <Chrome for Testing executable>
+// node tests/webgpu-models.cjs <Chrome for Testing executable> [unpacked extension directory]
 const {chromium} = require(process.env.RIFE_PLAYWRIGHT || 'playwright-core');
 const {resolve} = require('node:path');
+const {realpathSync} = require('node:fs');
 const assert = require('node:assert/strict');
 
 async function checkModel(forceFp32) {
@@ -62,7 +63,8 @@ async function checkModel(forceFp32) {
 }
 
 async function main() {
-  const executablePath = process.argv[2], extension = resolve(__dirname, '..');
+  const executablePath = process.argv[2];
+  const extension = realpathSync(process.argv[3] || resolve(__dirname, '..'));
   if (!executablePath) throw Error('Expected the Chrome for Testing executable path.');
   const context = await chromium.launchPersistentContext('', {executablePath, headless: true,
     ignoreDefaultArgs: ['--disable-extensions'], args: ['--enable-gpu',
@@ -73,7 +75,10 @@ async function main() {
     const entries = JSON.parse(await page.locator('pre').innerText());
     const id = entries.find(e => e.path && resolve(e.path).toLowerCase() === extension.toLowerCase())?.id;
     assert(id, 'Project extension must be loaded in Chrome.');
-    await page.goto('chrome-extension://' + id + '/local.html');
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto('chrome-extension://' + id + '/popup.html');
+    await page.addScriptTag({url: 'engine/rife.js'});
     for (const forceFp32 of [false, true]) {
       const result = await page.evaluate(checkModel, forceFp32);
       assert.equal(result.modelId, '4.25');
@@ -86,6 +91,7 @@ async function main() {
     }
     await assert.rejects(page.evaluate(() => YTRifeEngine.create(128, 128, 'unknown')),
       /지원하지 않는 RIFE 모델/);
+    assert.deepEqual(errors, [], 'The extension popup must run without uncaught exceptions.');
   } finally { await context.close(); }
 }
 

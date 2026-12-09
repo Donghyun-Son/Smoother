@@ -68,7 +68,7 @@ async function trial(label, dir, mode) {
     const id = installed.find(e => e.path && resolve(e.path).toLowerCase() === dir.toLowerCase())?.id;
     if (!id) throw Error('Test extension did not load.');
     await ctl.goto('chrome-extension://' + id + '/probe-controller.html');
-    await ctl.evaluate(outputMode => chrome.storage.local.set({enabled: true, targetFps: 60, alignFps: true, outputMode}), mode);
+    await ctl.evaluate(outputMode => chrome.storage.local.set({interpolationEnabled: true, targetFps: 60, alignFps: true, outputMode}), mode);
     await page.goto('http://127.0.0.1:' + server.address().port);
     await page.bringToFront();
     const tabId = await ctl.evaluate(async () => (await chrome.tabs.query({active: true, currentWindow: true}))[0].id);

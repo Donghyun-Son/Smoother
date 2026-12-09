@@ -11,11 +11,13 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // Drive the actual content script through frame callbacks and storage changes.
 // The GPU and encoder doubles record which media timestamps reach each stage.
-async function player(targetFps, preferences = {}) {
+async function player(targetFps, preferences = {}, optedIn = true) {
   const writes = [], inferences = [], frames = [], engines = [], outputs = [];
   const timers = new Map();
   let callback, storageListener, messageListener, frameNumber = 0;
   let pressure = false, gpuWait;
+  let searches = 0, urlReads = 0;
+  const pageUrl = new URL('https://example.test/player');
   const source = Object.assign(new EventTarget(), {
     videoWidth: 64, videoHeight: 64, playbackRate: 1, readyState: 4,
     getRootNode: () => ({}),
@@ -27,7 +29,7 @@ async function player(targetFps, preferences = {}) {
     close() { assert(!this.closed, 'frame closed twice'); this.closed = true; }
   }
   const context = {
-    location: new URL('https://example.test/player'), URLSearchParams, performance, AbortController,
+    get location() { urlReads++; return pageUrl; }, URLSearchParams, performance, AbortController,
     document: {documentElement: {dataset: {}}, addEventListener() {}}, window: {addEventListener() {}},
     setTimeout(fn, ms) { const id = {}; timers.set(id, {fn, ms}); return id; },
     clearTimeout(id) { timers.delete(id); },
@@ -35,10 +37,12 @@ async function player(targetFps, preferences = {}) {
     OffscreenCanvas: class { getContext() { return {drawImage() {}}; } }, navigator: {gpu: {}},
     chrome: {
       runtime: {id: 'extension', onMessage: {addListener(fn) { messageListener = fn; }}},
-      storage: {local: {async get(defaults) { return {...defaults, enabled: true, targetFps, ...preferences}; }},
+      storage: {local: {async get(defaults) {
+        return {...defaults, ...(optedIn ? {interpolationEnabled: true} : {}), targetFps, ...preferences};
+      }},
         onChanged: {addListener(fn) { storageListener = fn; }}}
     },
-    NativeRifeSites: {findVideo: () => source, isAdVideo: () => false, disconnect() {}},
+    NativeRifeSites: {findVideo() { searches++; return source; }, isAdVideo: () => false, disconnect() {}},
     NativeRifePresentation: {create: () => ({
       video: {
         readyState: 2, probe: null,
@@ -86,6 +90,7 @@ async function player(targetFps, preferences = {}) {
   await settle();
   return {
     writes, inferences, frames, engines, outputs, source,
+    activity() { return {searches, urlReads}; },
     frame(us, count = 1) {
       source.currentTime = us / 1e6;
       frameNumber += count;
@@ -108,6 +113,27 @@ async function player(targetFps, preferences = {}) {
   };
 }
 
+test('video discovery requires opt-in, including when a legacy install had automatic playback enabled', async () => {
+  const p = await player(60, {enabled: true}, false);
+  p.change('targetFps', 48);
+  p.change('enabled', true);
+  p.poll();
+  assert.equal(p.status().kind, 'off');
+  assert.deepEqual(p.activity(), {searches: 0, urlReads: 0});
+  p.change('interpolationEnabled', true);
+  for (let i = 0; i < 24; i++) { p.frame(Math.round(i * 1e6 / 24)); await settle(); }
+  assert(p.activity().searches > 0 && p.activity().urlReads > 0);
+  assert(p.inferences.length > 0);
+  assert(Math.abs(p.status().targetFps - 48) < .001);
+  p.change('interpolationEnabled', false);
+  const stopped = p.activity();
+  p.event('playing');
+  p.poll();
+  assert.equal(p.status().kind, 'off');
+  assert.deepEqual(p.activity(), stopped);
+  assert(p.frames.every(frame => frame.closed));
+});
+
 test('fixed and automatic targets follow the media clock over many source intervals', async () => {
   for (const [fps, target] of [[24, 60], [24000 / 1001, 59.94], [30, 'auto'], [30, 75.5], [24, 240]]) {
     const p = await player(target);
@@ -122,7 +148,7 @@ test('fixed and automatic targets follow the media clock over many source interv
     if (fps === 24 && target === 60) {
       assert.deepEqual(p.inferences.slice(0, 4).map(f => Math.round(f * 10) / 10), [.4, .8, .2, .6]);
     }
-    p.change('enabled', false);
+    p.change('interpolationEnabled', false);
     assert(p.frames.every(frame => frame.closed));
   }
 });
@@ -260,7 +286,7 @@ test('sustained VFR transitions enter and leave original bypass and retarget aut
       assert(p.inferences.length > slowCount);
       assert.equal(p.engines.length, 1);
     }
-    p.change('enabled', false);
+    p.change('interpolationEnabled', false);
     await settle();
     assert(p.frames.every(f => f.closed));
   }
@@ -316,7 +342,7 @@ test('loss of a parked device and a replaced media stream both invalidate warm r
   await feed(0, 15);
   assert(p.engines[1].closed && p.engines.length === 3);
   p.source.paused = true; p.event('pause');
-  p.change('enabled', false); await settle();
+  p.change('interpolationEnabled', false); await settle();
   assert(p.engines[2].closed);
 });
 
@@ -396,6 +422,6 @@ test('the first presented frames reveal output before the monitor timer and disa
   p.source.paused = false; p.event('playing'); await settle();
   const resumed = p.outputs[1].video;
   assert.equal(typeof resumed.probe, 'function');
-  p.change('enabled', false);
+  p.change('interpolationEnabled', false);
   assert.equal(resumed.probe, null);
 });

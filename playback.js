@@ -12,9 +12,8 @@
   let stalledSource = null;
   let lastFailure = null;
   let timer;
-  let localTabId;
-  if (location.protocol === 'chrome-extension:') chrome.tabs.getCurrent().then(tab => { localTabId = tab?.id; });
-  let state = {kind: 'waiting', detail: '재생 중인 동영상을 기다리는 중입니다.'};
+  let pageEvents;
+  let state = {kind: 'off', detail: '자동 적용이 꺼져 있습니다.'};
   const root = document.documentElement;
 
   function report(kind, detail) {
@@ -24,7 +23,6 @@
     root.dataset.ytRifeDetail = detail;
   }
   function reason(error) {
-    if (location.protocol === 'file:' && error?.name === 'SecurityError') return '브라우저가 직접 연 파일의 프레임 읽기를 제한했습니다. 팝업 아래의 파일 열기 버튼으로 같은 동영상을 재생할 수 있습니다.';
     if (error?.name === 'SecurityError') return '이 영상은 사이트의 교차 출처 정책 또는 콘텐츠 보호로 프레임을 읽을 수 없어 원본으로 재생합니다.';
     return String(error?.message || error).slice(0, 240);
   }
@@ -72,7 +70,6 @@
       delete root.dataset.ytRifeModel;
       delete root.dataset.ytRifeBackend;
       delete root.dataset.ytRifePrecision;
-      delete root.dataset.ytRifePerformance;
       delete root.dataset.ytRifeOutputMode;
       delete root.dataset.ytRifeOutputFallback;
     }
@@ -466,10 +463,6 @@
         this.interpolationMs = count ? (this.interpolationTotalMs - this.sampledTotalMs) / count : null;
         this.sampledCount = this.interpolationCount;
         this.sampledTotalMs = this.interpolationTotalMs;
-        if (location.protocol === 'chrome-extension:' && this.interpolationMs != null) {
-          root.dataset.ytRifePerformance = '보간 ' + this.interpolationMs.toFixed(1) + ' ms/장 · 출력 ' +
-            this.outputFps.toFixed(1) + ' fps';
-        }
         this.sampleAt = now;
         this.lastTotal = total;
       }
@@ -525,7 +518,6 @@
     report(kind, detail);
   }
   function reconcile() {
-    if (!enabled) { watch(null); stop(); report('off', '자동 적용이 꺼져 있습니다.'); return; }
     if (document.hidden) { watch(null); return idle('탭을 다시 표시하면 보간을 재개합니다.'); }
     const source = NativeRifeSites.findVideo();
     watch(source);
@@ -557,47 +549,64 @@
 
   function check() {
     clearTimeout(timer);
+    if (!enabled) return;
     if (!chrome.runtime?.id) { watch(null); stop(); NativeRifeSites.disconnect(); return; }
     reconcile();
-    if (enabled && !document.hidden) timer = setTimeout(check, session ? 300 : 850);
+    if (!document.hidden) timer = setTimeout(check, session ? 300 : 850);
   }
-  document.addEventListener('yt-navigate-start', () => { lastFailure = null; stop(); });
-  document.addEventListener('visibilitychange', check);
-  window.addEventListener('pagehide', () => { clearTimeout(timer); watch(null); stop(); NativeRifeSites.disconnect(); });
-  window.addEventListener('pageshow', check);
+  function watchPage() {
+    pageEvents = new AbortController();
+    const options = {signal: pageEvents.signal};
+    document.addEventListener('yt-navigate-start', () => { lastFailure = null; stop(); }, options);
+    document.addEventListener('visibilitychange', check, options);
+    window.addEventListener('pagehide', () => { clearTimeout(timer); watch(null); stop(); NativeRifeSites.disconnect(); }, options);
+    window.addEventListener('pageshow', check, options);
+  }
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
-    const localFile = location.protocol === 'file:' && self === top &&
-      (document.contentType.startsWith('video/') || Array.from(document.querySelectorAll('video')).some(video => video.currentSrc === location.href));
-    const snapshot = () => ({...state, ...session?.stats(), localFile,
+    const snapshot = () => ({...state, ...session?.stats(),
       visible: session?.view?.visible, width: session?.source.videoWidth, height: session?.source.videoHeight});
-    if (message?.type === 'rife-local-file' && localFile && sender.id === chrome.runtime.id) {
-      const original = document.querySelector('video');
-      reply({url: location.href, time: original?.currentTime || 0, paused: original?.paused !== false});
-    }
     if (message?.type === 'rife-status') reply(snapshot());
-    if (localTabId != null && message?.type === 'rife-local-status' && message.tabId === localTabId) reply(snapshot());
     if (message?.type === 'rife-collect' && sender.id === chrome.runtime.id) {
       chrome.runtime.sendMessage({type: 'rife-frame', token: message.token, state: snapshot()}).catch(() => {});
       reply(true);
     }
   });
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'local' || !['enabled', 'targetFps', 'alignFps', 'outputMode'].some(key => changes[key])) return;
-    if (changes.enabled) enabled = changes.enabled.newValue !== false;
-    if (changes.targetFps) targetPreference = validTarget(changes.targetFps.newValue);
-    if (changes.alignFps) alignFps = changes.alignFps.newValue !== false;
-    if (changes.outputMode) outputMode = changes.outputMode.newValue === 'lowLatency' ? 'lowLatency' : 'compatibility';
-    if (!enabled) stop();
-    else if (session) stop(true);
+  const defaults = {interpolationEnabled: false, targetFps: 'auto', alignFps: true, outputMode: 'compatibility'};
+  function applySettings(prefs) {
+    if ('interpolationEnabled' in prefs) enabled = prefs.interpolationEnabled === true;
+    if ('targetFps' in prefs) targetPreference = validTarget(prefs.targetFps);
+    if ('alignFps' in prefs) alignFps = prefs.alignFps !== false;
+    if ('outputMode' in prefs) outputMode = prefs.outputMode === 'lowLatency' ? 'lowLatency' : 'compatibility';
     lastFailure = null;
-    if (!enabled) NativeRifeSites.disconnect();
+    if (!enabled) {
+      if (pageEvents) {
+        pageEvents.abort();
+        pageEvents = null;
+        clearTimeout(timer);
+        watch(null);
+        stop();
+        NativeRifeSites.disconnect();
+        report('off', '자동 적용이 꺼져 있습니다.');
+      }
+      return;
+    }
+    if (!pageEvents) watchPage();
+    if (session) stop(true);
     check();
+  }
+  let startupChanges = {};
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return;
+    const prefs = {};
+    for (const key of Object.keys(defaults)) {
+      if (changes[key]) prefs[key] = changes[key].newValue ?? defaults[key];
+    }
+    if (!Object.keys(prefs).length) return;
+    if (startupChanges) Object.assign(startupChanges, prefs);
+    else applySettings(prefs);
   });
-  chrome.storage.local.get({enabled: true, targetFps: 'auto', alignFps: true, outputMode: 'compatibility'}).then(prefs => {
-    enabled = prefs.enabled;
-    targetPreference = validTarget(prefs.targetFps);
-    alignFps = prefs.alignFps !== false;
-    outputMode = prefs.outputMode === 'lowLatency' ? 'lowLatency' : 'compatibility';
-    check();
+  chrome.storage.local.get(defaults).then(prefs => {
+    applySettings({...prefs, ...startupChanges});
+    startupChanges = null;
   });
 })();
