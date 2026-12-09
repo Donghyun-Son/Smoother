@@ -431,8 +431,8 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
         const shuffled = tensor(w, h, carryFeatures ? 16 : 8);
         const group = (l, src, dst, dim) => this.#convGroup(l, src, dim, dst);
         const steps = [];
-        const conv = (l, src, dst, dim, outW, outH, taps = 9) =>
-          steps.push(this.#step(l.pipeline, group(l, src, dst, dim), outW, outH, outW * outH * group4(l.inChannels) * group4(l.outChannels) * taps * 16, l.dispatchGroups));
+        const conv = (l, src, dst, dim, outW, outH) =>
+          steps.push(this.#step(l.pipeline, group(l, src, dst, dim), outW, outH, l.dispatchGroups));
         conv(layer.conv0, input, half, uniform([w, h, w2, h2]), w2, h2);
         conv(layer.conv1, half, res0, uniform([w2, h2, w4, h4]), w4, h4);
         const resDim = uniform([w4, h4, w4, h4]);
@@ -440,7 +440,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
         // The final block contributes only flow and mask.
         const last = layer.last;
         steps.push(this.#step(last.pipeline, group(last, res0, raw, uniform([w4, h4, w2, h2])),
-          w2, h2, w2 * h2 * c * rawChannels * 4, group4(rawChannels)));
+          w2, h2, group4(rawChannels)));
         const shuffle = this.#pipeline("shuffle-" + carryFeatures, () => shuffleShader(carryFeatures));
         steps.push(this.#step(shuffle, this.#group(shuffle, [uniform([w2, h2, w, h]), raw, shuffled]), w, h));
         const merge = this.#pipeline("merge-" + carryFeatures, () => mergeShader(carryFeatures));
@@ -480,17 +480,15 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       const groups = (this.encodeBindGroups ??= new Map());
       let bound = groups.get(rgb);
       if (!bound) {
-        const step = (layer, src, dim, dst, outW, outH, taps) => {
-          const cost = outW * outH * taps * group4(layer.inChannels) * group4(layer.outChannels) * 16;
-          return this.#step(layer.pipeline, this.#convGroup(layer, src, dim, dst), outW, outH, cost,
+        const step = (layer, src, dim, dst, outW, outH) =>
+          this.#step(layer.pipeline, this.#convGroup(layer, src, dim, dst), outW, outH,
             layer.dispatchGroups ?? group4(layer.outChannels));
-        };
         const {dim0, dimHalf, dim1} = this.encodeGroups;
         bound = [
-          step(head[0], rgb, dim0, this.encodeHalf, halfW, halfH, 9),
-          step(head[1], this.encodeHalf, dimHalf, this.encodeScratch, halfW, halfH, 9),
-          step(head[2], this.encodeScratch, dimHalf, this.encodeHalf, halfW, halfH, 9),
-          step(head[3], this.encodeHalf, dim1, this.encodeFeat, w, h, 4),
+          step(head[0], rgb, dim0, this.encodeHalf, halfW, halfH),
+          step(head[1], this.encodeHalf, dimHalf, this.encodeScratch, halfW, halfH),
+          step(head[2], this.encodeScratch, dimHalf, this.encodeHalf, halfW, halfH),
+          step(head[3], this.encodeHalf, dim1, this.encodeFeat, w, h),
         ];
         groups.set(rgb, bound);
       }
@@ -537,9 +535,8 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       for (const buffer of this.weightBuffers ?? []) buffer.destroy();
     }
 
-    // Cost is in multiply-adds, for slicing. Passes without a network layer are small by comparison.
-    #step(pipeline, group, w, h, cost = w * h * 16, z = 1) {
-      return { pipeline, group, x: Math.ceil(w / WORKGROUP), y: Math.ceil(h / WORKGROUP), z, cost };
+    #step(pipeline, group, w, h, z = 1) {
+      return { pipeline, group, x: Math.ceil(w / WORKGROUP), y: Math.ceil(h / WORKGROUP), z };
     }
 
     #convGroup(layer, src, dim, dst) {

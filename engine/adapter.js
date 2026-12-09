@@ -286,9 +286,6 @@
       precision: device.features.has("shader-f16") ? "FP16 / FP32" : "FP32",
       get reusable() { return !closed && !gpuError && !pending; },
       interpolate,
-      midpoint(previous, current, timestamp) {
-        return interpolate(previous, current, timestamp, 0.5);
-      },
       resetInputs() {
         for (const slot of slots) slot.input = null;
       },
