@@ -29,8 +29,14 @@ async function apply() {
     chrome.scripting.getRegisteredContentScripts({ids: [id]})
   ]);
   const wanted = interpolationEnabled === true && granted;
-  // Auto-apply cannot stay on without access, as after the user withdrew it.
-  if (interpolationEnabled === true && !granted) await chrome.storage.local.set({interpolationEnabled: false});
+  // Auto-apply cannot stay on without access: the user withdrew it, or an update from a
+  // version that had access to all sites from installation did not carry it over. The popup
+  // says so until the browser restarts.
+  if (interpolationEnabled === true && !granted) {
+    await chrome.storage.session.set({accessLost: true});
+    await chrome.storage.local.set({interpolationEnabled: false});
+  }
+  if (wanted) await chrome.storage.session.remove('accessLost');
   if (wanted && !registered.length) {
     await chrome.scripting.registerContentScripts([{id, matches: sites.origins, js: scripts, allFrames: true,
       matchOriginAsFallback: true, runAt: 'document_idle'}]);

@@ -5,7 +5,7 @@ const t = SmootherText;
 const toggle = byId('enabled');
 const siteSetting = byId('site-setting'), siteToggle = byId('site-enabled');
 let tabId, token, best = -1, refreshTimer;
-let site, disabledSites = [], changedSites = false;
+let site, disabledSites = [], changedSites = false, accessLost = false;
 let receivedChange = false;
 
 function showEnabled(enabled) {
@@ -16,7 +16,7 @@ function showEnabled(enabled) {
     refresh();
     refreshTimer = setInterval(refresh, 650);
   } else {
-    render({kind: 'off', detail: t('turnOnToStart')});
+    render({kind: 'off', detail: t(accessLost ? 'siteAccessLost' : 'turnOnToStart')});
   }
 }
 // The page tells which site it belongs to, once automatic playback is on.
@@ -52,8 +52,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
   receivedChange = true;
   showEnabled(changes.interpolationEnabled.newValue === true);
 });
-chrome.storage.local.get({interpolationEnabled: false, disabledSites: []}).then(prefs => {
+Promise.all([chrome.storage.local.get({interpolationEnabled: false, disabledSites: []}),
+  chrome.storage.session.get('accessLost')]).then(([prefs, noted]) => {
   const {interpolationEnabled} = prefs;
+  accessLost = noted.accessLost === true;
   if (!changedSites) disabledSites = siteList(prefs.disabledSites);
   if (!receivedChange) showEnabled(interpolationEnabled === true);
   toggle.disabled = false;

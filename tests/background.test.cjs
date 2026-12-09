@@ -90,6 +90,11 @@ test('Auto-apply does not stay on without access to sites', async () => {
   await fresh.fire('installed');
   assert.equal(fresh.local.interpolationEnabled, false);
   assert.deepEqual(fresh.browser.scripts, []);
+  // The popup can say why, until access is back.
+  assert.equal(fresh.session.accessLost, true);
+  fresh.browser.granted = true;
+  await fresh.store({interpolationEnabled: true});
+  assert(!('accessLost' in fresh.session));
 
   const withdrawn = await background({enabled: true, granted: true, registered: true});
   await withdrawn.fire('startup');

@@ -11,8 +11,8 @@ const code = readFileSync(join(__dirname, '..', 'popup.js'), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // The popup with stored settings, in front of a tab whose page reports the given state.
-async function popup(stored, state, locale = 'en', grant = true) {
-  const elements = new Map(), changed = [], session = {}, requests = [];
+async function popup(stored, state, locale = 'en', grant = true, session = {}) {
+  const elements = new Map(), changed = [], requests = [];
   let onMessage;
   const element = id => {
     if (!elements.has(id)) elements.set(id, Object.assign(new EventTarget(), {textContent: '', hidden: false, checked: false, disabled: false}));
@@ -30,6 +30,7 @@ async function popup(stored, state, locale = 'en', grant = true) {
       },
       storage: {
         session: {
+          async get(key) { return key in session ? {[key]: session[key]} : {}; },
           async set(values) { Object.assign(session, values); },
           async remove(key) { delete session[key]; }
         },
@@ -123,4 +124,8 @@ test('turning Auto-apply on asks for access to all sites first', async () => {
   assert.equal(refused.element('enabled').checked, false);
   assert.match(refused.element('detail').textContent, /needs access to sites/);
   assert(!('enableRequested' in refused.session));
+
+  // After access was lost, as in an update, the popup says why Auto-apply is off.
+  const lost = await popup({interpolationEnabled: false}, null, 'en', true, {accessLost: true});
+  assert.match(lost.element('detail').textContent, /no longer has access to sites/);
 });

@@ -128,6 +128,9 @@
   "siteAccessNeeded": {
     "message": "Smoother needs access to sites to find and interpolate videos. Turn Auto-apply on again and allow it."
   },
+  "siteAccessLost": {
+    "message": "Auto-apply turned off because Smoother no longer has access to sites. Turn it on again and allow the access."
+  },
   "saveSiteFailed": {
     "message": "Could not save the site setting. Try again."
   },
