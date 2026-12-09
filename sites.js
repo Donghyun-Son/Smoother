@@ -58,7 +58,7 @@ function showSites(value) {
   const bulkFocused = document.activeElement === enableAll;
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.site : null;
   const previousIndex = sites?.indexOf(focused) ?? -1;
-  sites = [...new Set((Array.isArray(value) ? value : []).filter(site => typeof site === 'string' && site))];
+  sites = savedSiteNames(value);
   sites.sort((a, b) => a.localeCompare(b));
   byId('loading').hidden = true;
   byId('load-error').hidden = true;

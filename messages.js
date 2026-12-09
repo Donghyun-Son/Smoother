@@ -3,3 +3,9 @@
 globalThis.SmootherText = (name, ...parts) => {
   try { return chrome.i18n.getMessage(name, parts.map(String)) || name; } catch { return name; }
 };
+
+// The popup and playback both display the bundled model's name.
+{
+  const id = '4.25';
+  globalThis.SmootherModel = Object.freeze({id, name: 'Practical-RIFE v' + id});
+}

@@ -3,8 +3,7 @@
 (() => {
   "use strict";
   const t = SmootherText;
-  const modelId = "4.25";
-  const modelName = "Practical-RIFE v" + modelId;
+  const {id: modelId, name: modelName} = SmootherModel;
 
   // Flow estimation runs at a reduced resolution; both warps sample the original frames.
   // A picture of any shape gets about the 640×384 samples of a 16:9 frame. A limit on each

@@ -5,11 +5,10 @@ const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {test} = require('node:test');
 const {runInNewContext} = require('node:vm');
-const {text} = require('./text.cjs');
-
-const context = {SmootherText: text()};
-context.globalThis = context;
-runInNewContext(readFileSync(join(__dirname, '..', 'engine', 'adapter.js'), 'utf8'), context);
+const context = {};
+for (const file of ['messages.js', 'engine/adapter.js']) {
+  runInNewContext(readFileSync(join(__dirname, '..', file), 'utf8'), context);
+}
 const size = (width, height) => Array.from(context.YTRifeEngine.inferenceSize(width, height));
 
 test('a picture of any shape gets about the flow samples of a 16:9 frame', () => {

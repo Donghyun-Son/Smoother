@@ -71,7 +71,9 @@ async function background({enabled = false, granted = false, registered = false,
     tabs: {async query(filter) { browser.query = filter; return tabs; }}
   };
   const context = {chrome, URL, crypto: {randomUUID}, console: {warn() {}}, Date: {now: () => browser.now},
-    importScripts(file) { runInNewContext(readFileSync(join(__dirname, '..', file), 'utf8'), context); }};
+    importScripts(...files) {
+      for (const file of files) runInNewContext(readFileSync(join(__dirname, '..', file), 'utf8'), context);
+    }};
   runInNewContext(code, context);
   return {
     browser, toolbar, local, session, added, writes,

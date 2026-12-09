@@ -14,15 +14,15 @@ const payload = index => Uint8Array.from({length: 5 + index}, (_, i) => (index *
 
 // Compatibility output with an encoder that returns one known chunk for each frame, and a
 // source buffer that records what the muxer appends.
-async function sink({webm = false, stuck = false} = {}) {
-  const appended = [], errors = [];
-  let media, encodedFrames = 0;
+async function sink({webm = false, stuck = false, frameBytes = payload} = {}) {
+  const appended = [], copies = [], errors = [];
+  let media, buffer, encodedFrames = 0;
   class Source extends EventTarget {
     static isTypeSupported(mime) { return mime.includes('webm') === webm; }
     constructor() { super(); this.readyState = 'closed'; media = this; }
     addSourceBuffer(mime) {
       this.mime = mime;
-      return Object.assign(new EventTarget(), {
+      buffer = Object.assign(new EventTarget(), {
         updating: false, buffered: {length: 0},
         appendBuffer(bytes) {
           appended.push(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
@@ -31,6 +31,7 @@ async function sink({webm = false, stuck = false} = {}) {
         },
         abort() { this.updating = false; }
       });
+      return buffer;
     }
     endOfStream() { this.readyState = 'ended'; }
   }
@@ -39,9 +40,9 @@ async function sink({webm = false, stuck = false} = {}) {
     constructor(init) { this.init = init; this.encodeQueueSize = 0; this.state = 'unconfigured'; }
     configure(config) { this.config = config; this.state = 'configured'; }
     encode(frame, {keyFrame}) {
-      const bytes = payload(encodedFrames++);
+      const bytes = frameBytes(encodedFrames++);
       const chunk = {timestamp: frame.timestamp, type: keyFrame ? 'key' : 'delta', byteLength: bytes.length,
-        copyTo(target) { target.set(bytes); }};
+        copyTo(target) { copies.push(target); target.set(bytes); }};
       const metadata = keyFrame ? {decoderConfig: {description: description.buffer,
         colorSpace: {primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange: false}}} : {};
       queueMicrotask(() => this.init.output(chunk, metadata));
@@ -71,7 +72,7 @@ async function sink({webm = false, stuck = false} = {}) {
   const out = await context.YTRifeNativeOutput.create({video, width: 640, height: 360, fps: 60,
     onError: error => errors.push(error)});
   return {
-    out, appended, errors, mime: () => media.mime,
+    out, video, buffer, appended, copies, errors, mime: () => media.mime,
     // Write frames 1/60 s apart, starting at five seconds of media time.
     async write(count, from = 0) {
       for (let i = from; i < from + count; i++) {
@@ -204,4 +205,59 @@ test('a source buffer that stops accepting data holds back further frames', asyn
   assert.equal(s.out.canWrite(), false);
   assert.deepEqual(s.errors, []);
   s.out.close();
+});
+
+test('compatibility stats report the source timestamp and counts without reading MSE ranges', async () => {
+  const s = await sink();
+  let rangeReads = 0, clockReads = 0;
+  Object.defineProperty(s.buffer, 'buffered', {get() { rangeReads++; return {length: 0}; }});
+  Object.defineProperty(s.video, 'currentTime', {get() { clockReads++; return 0; }});
+  assert.equal(s.out.stats().firstTimestampUs, null);
+  assert.deepEqual([rangeReads, clockReads], [0, 0]);
+  await s.write(5);
+  // Before the first trim interval, only append completion checks the buffer for catch-up.
+  assert.equal(rangeReads, s.appended.length);
+  const playheadReads = clockReads;
+  const stats = s.out.stats();
+  assert.equal(stats.firstTimestampUs, 5000000);
+  assert.equal(stats.submitted, 5);
+  assert.equal(stats.dropped, 0);
+  assert.deepEqual([rangeReads, clockReads], [s.appended.length, playheadReads]);
+  s.out.close();
+});
+
+test('an append failure ends the pending stream for either codec', async () => {
+  for (const webm of [false, true]) {
+    const s = await sink({webm});
+    await s.write(1); // Initialization fragment appended, first sample pending.
+    s.buffer.appendBuffer = () => { throw Error('append failed'); };
+    await s.write(1, 1);
+    assert.equal(s.errors.length, 1);
+    assert.match(s.errors[0].message, /append failed/);
+    assert.equal(s.out.canWrite(), false);
+    assert.equal(s.appended.length, 1);
+    assert.equal(s.copies.length, 1);
+  }
+});
+
+test('each encoded payload is copied once into its final source-buffer fragment', async () => {
+  // Include block sizes on either side of WebM's variable-width length boundaries.
+  const sizes = [122, 123, 16378, 16379, 65536];
+  const frameBytes = index => new Uint8Array(sizes[index] ?? 1).fill(index + 1);
+  for (const webm of [false, true]) {
+    const s = await sink({webm, frameBytes});
+    await s.write(sizes.length + 1);
+    assert.deepEqual(s.errors, []);
+    assert.equal(s.copies.length, sizes.length);
+    for (const [i, target] of s.copies.entries()) {
+      const fragment = s.appended[i + 1];
+      const data = webm ? element(element(element(fragment, 0x1f43b675), 0xa0), 0xa1).subarray(4)
+        : child(fragment, 'mdat');
+      assert.equal(target.buffer, fragment.buffer);
+      assert.equal(target.byteOffset, data.byteOffset);
+      assert.equal(target.byteLength, sizes[i]);
+      assert.deepEqual(data, Buffer.from(frameBytes(i)));
+    }
+    s.out.close();
+  }
 });

@@ -14,6 +14,7 @@
   let site;
   let session = null;
   let warm = null;
+  let blockedView = null;
   let watched = null;
   let wakeEvents;
   let stalledSource = null;
@@ -74,10 +75,21 @@
     return record;
   }
   function stop(keepWarm = false) {
+    if (!keepWarm) {
+      blockedView?.close();
+      blockedView = null;
+    }
     const old = session;
     session = null;
     if (!keepWarm || old) discardWarm();
     if (old) {
+      // Keep listening for controls or captions to clear, even across a pause
+      // or seek. A new view would lose a stationary pointer's position.
+      if (keepWarm && old.view?.blockedSince != null) {
+        blockedView = old.view;
+        old.view = null;
+        blockedView.hide();
+      }
       const ready = old.close();
       if (keepWarm && (ready || old.cadence)) {
         const record = {ready, source: old.source, key: old.key, stream: old.stream, cadence: old.cadence};
@@ -91,6 +103,7 @@
   }
   function watch(source) {
     if (watched === source) return;
+    if (blockedView) stop();
     wakeEvents?.abort();
     watched = source;
     stalledSource = null;
@@ -113,9 +126,15 @@
     const intervals = samples.map(({delta, count}) => delta / count);
     const sorted = [...intervals].sort((a, b) => a - b);
     const median = sorted[sorted.length >> 1];
-    const typical = intervals.map(interval => Math.abs(interval - median) <= Math.max(1100, median * 0.08));
-    const outside = typical.filter(value => !value).length;
-    const boundaries = typical.filter((value, i) => i > 0 && value !== typical[i - 1]).length;
+    const tolerance = Math.max(1100, median * 0.08);
+    const typical = [];
+    let outside = 0, boundaries = 0;
+    for (const interval of intervals) {
+      const within = Math.abs(interval - median) <= tolerance;
+      if (!within) outside++;
+      if (typical.length && within !== typical[typical.length - 1]) boundaries++;
+      typical.push(within);
+    }
     const variable = outside >= 2 && boundaries >= 3;
     let ceiling = Math.max(125000, 4 * median);
     if (variable) {
@@ -233,7 +252,6 @@
       this.intervals = [];
       this.sampleCount = 0;
       this.disposed = false;
-      this.processing = false;
       this.abort = new AbortController();
       this.generated = 0;
       this.interpolationCount = 0;
@@ -243,7 +261,7 @@
       this.skipped = 0;
       this.behind = 0;
       this.shown = false;
-      this.created = this.lastPresentation = performance.now();
+      this.created = performance.now();
       this.callback = (_, meta) => this.onFrame(meta);
     }
 
@@ -316,7 +334,7 @@
       const intervalUs = span.elapsed / span.frames;
       const errorUs = (span.millis ? 1000 : Math.max(1, span.max - span.min)) / span.frames;
       if (Math.abs(intervalUs - this.cadence.intervalUs) <= 0.05 && this.cadence.errorUs <= errorUs) return;
-      this.setCadence({intervalUs, errorUs, variable: false, settled: true, maxGapUs: 1.65 * intervalUs}, true);
+      this.setCadence({intervalUs, errorUs, variable: false, maxGapUs: 1.65 * intervalUs}, true);
     }
 
     setCadence(cadence, refinement = false) {
@@ -364,8 +382,7 @@
       this.lastTimestamp = timestamp;
       if (delta < 0) return idle(t('timeChanged'), 'waiting', true);
       this.measure(delta, count);
-      if (this.disposed || !this.out || !this.engine || this.source.readyState < 2) return;
-      if (this.source.seeking || this.source.paused || this.disposed) return;
+      if (this.disposed || !this.out || this.source.readyState < 2 || this.source.seeking || this.source.paused) return;
       if (timestamp <= this.lastCapture) return;
       this.lastCapture = timestamp;
       try {
@@ -378,10 +395,9 @@
         fail(this, error);
         return;
       }
-      if (this.processing) return;
-      this.processing = true;
+      if (this.work) return;
       this.work = this.drain().catch(error => fail(this, error)).finally(() => {
-        this.processing = false;
+        this.work = null;
       });
     }
 
@@ -410,7 +426,7 @@
       const engine = await this.engineReady;
       if (this.disposed) return;
       this.engine = engine;
-      this.view = NativeRifePresentation.create(this.source);
+      this.view = NativeRifePresentation.create(this.source, resumeIfUncovered);
       this.video = this.view.video;
       const out = await YTRifeNativeOutput.create({
         video: this.video, sourceVideo: this.source, outputMode, width, height,
@@ -424,9 +440,9 @@
       this.outputMode = outputInfo.outputMode || 'compatibility';
       this.outputFallback = outputInfo.outputFallback;
       if (this.outputMode === 'compatibility') this.video.playbackRate = this.source.playbackRate;
-      this.lastPresentation = performance.now();
-      this.outputStarted = this.lastPresentation;
-      this.sampleAt = performance.now();
+      this.outputStarted = performance.now();
+      this.lastPresentation = this.outputStarted;
+      this.sampleAt = this.outputStarted;
       this.lastTotal = 0;
       this.sampledSequence = this.lastSequence;
       this.sampledSkipped = this.skipped;
@@ -548,6 +564,14 @@
       if (!this.out) return;
       this.view.position();
       const now = performance.now();
+      // A single interaction can reveal the controls for 3.2 seconds. Only stop
+      // producing output when the original stays in front beyond that interval.
+      const view = this.view;
+      if (view.blockedSince != null && now - view.blockedSince >= 3500) {
+        stop(true);
+        report('original', t('presentationBlocked'));
+        return;
+      }
       const total = this.out.stats().presented;
       this.observePresentation(now, total);
       if (now - this.sampleAt >= 1000) {
@@ -559,7 +583,7 @@
         // Fewer frames on screen than the source presents, or source frames that the pipeline
         // never got to, look worse than the original does.
         const presented = this.lastSequence - this.sampledSequence;
-        const behind = this.shown && presented > 0 &&
+        const behind = this.shown && view.blockedSince == null && presented > 0 &&
           (total - this.lastTotal < 0.9 * presented || this.skipped - this.sampledSkipped > 0.1 * presented);
         this.behind = behind ? this.behind + 1 : 0;
         this.sampledSequence = this.lastSequence;
@@ -622,6 +646,10 @@
     stop(keepWarm);
     report(kind, detail);
   }
+  function resumeIfUncovered() {
+    // position() can notice the change inside reconcile(). Defer re-entry.
+    if (blockedView) queueMicrotask(() => { if (blockedView?.blockedSince === null) check(); });
+  }
   // The site in the address bar: a player in a frame belongs to the page that embeds it.
   function currentSite() {
     try {
@@ -631,12 +659,16 @@
     return location.hostname;
   }
   function reconcile() {
-    if (document.hidden) { watch(null); return idle(t('tabHidden')); }
+    if (document.hidden) {
+      watch(null);
+      NativeRifeSites.disconnect();
+      return idle(t('tabHidden'));
+    }
     const source = NativeRifeSites.findVideo();
     watch(source);
     if (!source || source === stalledSource || source.paused || source.ended || source.seeking ||
         source.readyState < 2 || !source.videoWidth) {
-      const reusable = source && !source.ended && (session || warm)?.source === source;
+      const reusable = source && !source.ended && (blockedView || (session || warm)?.source === source);
       return idle(t('playToStart'), 'waiting', reusable);
     }
     if (NativeRifeSites.isAdVideo(source)) return idle(t('adPlaying'));
@@ -648,6 +680,14 @@
     if (source.playbackRate <= 0) return idle(t('forwardOnly'));
     const scope = source.getRootNode();
     if (document.pictureInPictureElement || scope.pictureInPictureElement) return idle(t('pictureInPicture'), 'original');
+    if (blockedView) {
+      blockedView.position();
+      if (blockedView.blockedSince !== null) return report('original', t('presentationBlocked'));
+      // Restart the output clock at a fresh original. The parked engine, if
+      // still warm, becomes reusable once its last inference has drained.
+      blockedView.close();
+      blockedView = null;
+    }
     const key = sourceKey(source);
     if (lastFailure && !lastFailure.retrying && sameSource(lastFailure, {source, key, stream: source.srcObject})) {
       if (lastFailure.retryAt === null || performance.now() < lastFailure.retryAt) {

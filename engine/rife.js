@@ -18,7 +18,7 @@
   // finest blocks three times slower on an Apple M4. The groups are summed one after another
   // with the same loop as a single group: interleaving them, or even hoisting the input load
   // into a variable, lets the shader compiler round the sums differently.
-  function convShader({ inChannels, outChannels, stride, residual, half, floatInput, groups = 1 }) {
+  function convShader({ inChannels, outChannels, stride, residual, half, floatInput, groups }) {
     const ic = group4(inChannels);
     const oc = group4(outChannels);
     const vector = half ? "vec4h" : "vec4f";
@@ -62,9 +62,8 @@ ${each((k) => `  ${residual ? `${acc(k)} = ${acc(k)} * extra[OC + ${out(k)}] + v
 }`;
   }
 
-  function transposeShader({ inChannels, outChannels, half }) {
+  function transposeShader({ inChannels, half }) {
     const ic = group4(inChannels);
-    const oc = group4(outChannels);
     return /* wgsl */ `
 ${half ? "enable f16;" : ""}
 struct Dim { inW: i32, inH: i32, outW: i32, outH: i32 }
@@ -74,7 +73,6 @@ struct Dim { inW: i32, inH: i32, outW: i32, outH: i32 }
 @group(0) @binding(3) var<storage, read> extra: array<vec4f>;
 @group(0) @binding(4) var<storage, read_write> dst: array<vec4f>;
 const IC = ${ic};
-const OC = ${oc};
 @compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
 fn main(@builtin(global_invocation_id) g: vec3u) {
   let ox = i32(g.x);
@@ -212,11 +210,12 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
 
   // Each group of four decoder channels supplies the four spatial phases of one
   // PixelShuffle output channel. Only the first four blocks pass features on.
-  const shuffleShader = (carryFeatures) => /* wgsl */ `
+  const shuffleShader = (carryFeatures, finishFlow) => /* wgsl */ `
 struct Dim { inW: i32, inH: i32, outW: i32, outH: i32 }
 @group(0) @binding(0) var<uniform> d: Dim;
 @group(0) @binding(1) var<storage, read> src: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> dst: array<vec4f>;
+${finishFlow ? "@group(0) @binding(3) var<storage, read_write> mask: array<f32>;" : ""}
 @compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
 fn main(@builtin(global_invocation_id) g: vec3u) {
   let ox = i32(g.x);
@@ -227,8 +226,11 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   let sub = (oy & 1) * 2 + (ox & 1);
   // Input channel c * 4 + sub sits in plane number c, at component sub.
   let i = oy * d.outW + ox;
-  dst[i] = vec4f(src[at][sub], src[at + plane][sub], src[at + plane * 2][sub], src[at + plane * 3][sub]);
-  dst[i + d.outW * d.outH] = vec4f(src[at + plane * 4][sub], 0.0, 0.0, 0.0);
+  let f = vec4f(src[at][sub], src[at + plane][sub], src[at + plane * 2][sub], src[at + plane * 3][sub]);
+  let m = src[at + plane * 4][sub];
+  ${finishFlow ? `dst[i] += f;
+  mask[i] = m;` : `dst[i] = f;
+  dst[i + d.outW * d.outH] = vec4f(m, 0.0, 0.0, 0.0);`}
   ${carryFeatures ? `
   dst[i + 2 * d.outW * d.outH] = vec4f(src[at + plane * 5][sub], src[at + plane * 6][sub],
                                         src[at + plane * 7][sub], src[at + plane * 8][sub]);
@@ -362,11 +364,10 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
         const entry = index[`${name}.weight`];
         const [inChannels, outChannels] = entry.shape;
         return {
-          inChannels,
           outChannels,
           weight: buffer(packWeights(weights, entry, true, WeightArray)),
           extra: buffer(packExtra(weights, index, `${name}.bias`, null, outChannels)),
-          pipeline: this.#pipeline(`deconv${inChannels}-${outChannels}`, () => transposeShader({ inChannels, outChannels, half })),
+          pipeline: this.#pipeline(`deconv${inChannels}`, () => transposeShader({ inChannels, half })),
         };
       };
       this.layers.head = [
@@ -395,10 +396,8 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       this.release();
       this.width = width;
       this.height = height;
-      this.scale = scale;
       const bytes = (w, h, channels, elementBytes = 4) => w * h * group4(channels) * 4 * elementBytes;
       const tensor = (w, h, channels) => this.#tensor(bytes(w, h, channels));
-      const activation = (w, h, channels) => this.#tensor(bytes(w, h, channels, this.activationBytes));
       const uniform = (values) => this.#uniform(values);
 
       this.flow = tensor(width, height, 4);
@@ -406,14 +405,6 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       this.features = tensor(width, height, 8);
       const halfW = Math.ceil(width / 2);
       const halfH = Math.ceil(height / 2);
-      this.encodeHalf = activation(halfW, halfH, 16);
-      this.encodeScratch = activation(halfW, halfH, 16);
-      this.encodeFeat = tensor(width, height, 4);
-      this.encodeGroups = {
-        dim0: uniform([width, height, halfW, halfH]),
-        dimHalf: uniform([halfW, halfH, halfW, halfH]),
-        dim1: uniform([halfW, halfH, width, height]),
-      };
       this.packDim = uniform([width, height]);
 
       const layouts = this.layers.blocks.map((layer, b) => {
@@ -440,11 +431,17 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
         return {w, h, w2, h2, w4, h4, blockScale, carryFeatures, rawChannels, aBytes, bBytes};
       });
 
-      // The convolutions alternate buffers. The decoder consumes the last residual in A,
-      // writes its channels into B, then shuffles into A for the merge.
-      // Only flow, mask and features survive into the next block.
-      const scratchA = this.#tensor(Math.max(...layouts.map(layout => layout.aBytes)));
-      const scratchB = this.#tensor(Math.max(...layouts.map(layout => layout.bBytes)));
+      // Encoding and inference run in sequence. Only packed frames, flow, mask and
+      // refinement features have to survive a change of stage.
+      const encodeHalfBytes = bytes(halfW, halfH, 16, this.activationBytes);
+      const scratchA = this.#tensor(Math.max(encodeHalfBytes, ...layouts.map(layout => layout.aBytes)));
+      const scratchB = this.#tensor(Math.max(encodeHalfBytes, bytes(width, height, 4), ...layouts.map(layout => layout.bBytes)));
+      this.encodeGroups = {
+        scratchA, scratchB,
+        dim0: uniform([width, height, halfW, halfH]),
+        dimHalf: uniform([halfW, halfH, halfW, halfH]),
+        dim1: uniform([halfW, halfH, width, height]),
+      };
       this.blocks = layouts.map((layout, b) => {
         const {w, h, w2, h2, w4, h4, blockScale, carryFeatures, rawChannels} = layout;
         const layer = this.layers.blocks[b];
@@ -464,21 +461,21 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
         const last = layer.last;
         steps.push(this.#step(last.pipeline, group(last, scratchA, scratchB, uniform([w4, h4, w2, h2])),
           w2, h2, group4(rawChannels)));
-        const shuffle = this.#pipeline("shuffle-" + carryFeatures, () => shuffleShader(carryFeatures));
-        steps.push(this.#step(shuffle, this.#group(shuffle, [uniform([w2, h2, w, h]), scratchB, scratchA]), w, h));
-        const merge = this.#pipeline("merge-" + carryFeatures, () => mergeShader(carryFeatures));
-        const mergeInputs = [this.#mixedUniform([width, height, w, h], [blockScale, b === 0 ? 0 : 1]), scratchA, this.flow, this.mask];
-        if (carryFeatures) mergeInputs.push(this.features);
-        steps.push(
-          this.#step(
-            merge,
-            this.#group(merge, mergeInputs),
-            width,
-            height,
-          ),
-        );
+        // At full scale the final shuffle can accumulate flow and replace the mask directly.
+        const finishFlow = !carryFeatures && blockScale === 1;
+        const shuffle = this.#pipeline(`shuffle-${carryFeatures}-${finishFlow}`, () => shuffleShader(carryFeatures, finishFlow));
+        const shuffleDim = uniform([w2, h2, w, h]);
+        const shuffleBuffers = finishFlow ? [shuffleDim, scratchB, this.flow, this.mask] : [shuffleDim, scratchB, scratchA];
+        steps.push(this.#step(shuffle, this.#group(shuffle, shuffleBuffers), w, h));
+        if (!finishFlow) {
+          const merge = this.#pipeline("merge-" + carryFeatures, () => mergeShader(carryFeatures));
+          const mergeDim = this.#mixedUniform([width, height, w, h], [blockScale, b === 0 ? 0 : 1]);
+          const mergeInputs = [mergeDim, scratchA, this.flow, this.mask];
+          if (carryFeatures) mergeInputs.push(this.features);
+          steps.push(this.#step(merge, this.#group(merge, mergeInputs), width, height));
+        }
         const prepDim = this.#mixedUniform([width, height, w, h], [blockScale, 0.5]);
-        return { steps, input: scratchA, prepDim, w, h, first: b === 0, prepGroups: new Map() };
+        return { steps, input: scratchA, prepDim, w, h, first: b === 0 };
       });
     }
 
@@ -500,22 +497,22 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       const h = this.height;
       const halfW = Math.ceil(w / 2);
       const halfH = Math.ceil(h / 2);
+      const {scratchA, scratchB, dim0, dimHalf, dim1} = this.encodeGroups;
       const groups = (this.encodeBindGroups ??= new Map());
       let bound = groups.get(rgb);
       if (!bound) {
         const step = (layer, src, dim, dst, outW, outH) =>
           this.#step(layer.pipeline, this.#convGroup(layer, src, dim, dst), outW, outH,
             layer.dispatchGroups ?? group4(layer.outChannels));
-        const {dim0, dimHalf, dim1} = this.encodeGroups;
         bound = [
-          step(head[0], rgb, dim0, this.encodeHalf, halfW, halfH),
-          step(head[1], this.encodeHalf, dimHalf, this.encodeScratch, halfW, halfH),
-          step(head[2], this.encodeScratch, dimHalf, this.encodeHalf, halfW, halfH),
-          step(head[3], this.encodeHalf, dim1, this.encodeFeat, w, h),
+          step(head[0], rgb, dim0, scratchA, halfW, halfH),
+          step(head[1], scratchA, dimHalf, scratchB, halfW, halfH),
+          step(head[2], scratchB, dimHalf, scratchA, halfW, halfH),
+          step(head[3], scratchA, dim1, scratchB, w, h),
         ];
         groups.set(rgb, bound);
       }
-      const pack = this.#group(this.packPipeline, [this.packDim, rgb, this.encodeFeat, frame]);
+      const pack = this.#group(this.packPipeline, [this.packDim, rgb, scratchB, frame]);
       return [...bound, this.#step(this.packPipeline, pack, w, h)];
     }
 
@@ -524,16 +521,9 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       const plan = [];
       for (const block of this.blocks) {
         const pipeline = block.first ? this.prepFirst : this.prepNext;
-        let byB = block.prepGroups.get(frameA);
-        if (!byB) block.prepGroups.set(frameA, (byB = new Map()));
-        let prep = byB.get(frameB);
-        if (!prep) {
-          const inputs = [block.prepDim, frameA, frameB, block.input];
-          if (!block.first) inputs.push(this.flow, this.mask, this.features);
-          prep = this.#group(pipeline, inputs);
-          byB.set(frameB, prep);
-        }
-        plan.push(this.#step(pipeline, prep, block.w, block.h), ...block.steps);
+        const inputs = [block.prepDim, frameA, frameB, block.input];
+        if (!block.first) inputs.push(this.flow, this.mask, this.features);
+        plan.push(this.#step(pipeline, this.#group(pipeline, inputs), block.w, block.h), ...block.steps);
       }
       return plan;
     }

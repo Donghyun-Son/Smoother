@@ -2,7 +2,7 @@
 // the user granted. Chrome asks for that access when the popup requests it, and showing its
 // dialog may close the popup: this script then finishes enabling the effect.
 'use strict';
-importScripts('messages.js');
+importScripts('messages.js', 'saved-sites.js');
 const t = SmootherText;
 
 const sites = {origins: ['https://*/*', 'http://*/*']};
@@ -15,10 +15,6 @@ const siteEditors = [chrome.runtime.getURL('popup.html'), managerPage];
 function isHostname(site) {
   try { return new URL('https://' + site).hostname === site; }
   catch { return false; }
-}
-
-function savedSiteNames(value) {
-  return [...new Set((Array.isArray(value) ? value : []).filter(site => typeof site === 'string' && site))];
 }
 
 async function updateSites({type, id: undoId, site, enabled}) {

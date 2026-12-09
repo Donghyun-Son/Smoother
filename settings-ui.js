@@ -20,11 +20,15 @@
   const selected = {};
   let saved;
 
-  document.getElementById('model').textContent = YTRifeEngine.modelName;
-  // RTX Video exists only on NVIDIA GPUs.
-  navigator.gpu?.requestAdapter({powerPreference: 'high-performance'})?.then(adapter => {
-    document.getElementById('rtx-hint').hidden = !/nvidia/i.test(adapter?.info?.vendor ?? '');
-  }, () => {});
+  document.getElementById('model').textContent = SmootherModel.name;
+  const diagnostics = document.getElementById('diagnostics-panel');
+  diagnostics.addEventListener('toggle', function showRtxHint() {
+    if (!diagnostics.open) return;
+    diagnostics.removeEventListener('toggle', showRtxHint);
+    navigator.gpu?.requestAdapter({powerPreference: 'high-performance'})?.then(adapter => {
+      document.getElementById('rtx-hint').hidden = !/nvidia/i.test(adapter?.info?.vendor ?? '');
+    }, () => {});
+  });
 
   function showSetting(key, value) {
     const el = controls[key];
@@ -101,12 +105,4 @@
     error.textContent = t('loadSettingsFailed');
     error.hidden = false;
   });
-
-  function showBackend(backendName, precision, kind) {
-    const inactive = kind === 'warming' ? t('backendPreparing') : kind === 'waiting' ? t('backendWaiting') : t('backendUnused');
-    document.getElementById('backend').textContent = backendName
-      ? [backendName, precision].filter(Boolean).join(' · ') : inactive;
-  }
-  globalThis.RifeSettingsUI = Object.freeze({showBackend});
-  showBackend(null, null, 'waiting');
 })();

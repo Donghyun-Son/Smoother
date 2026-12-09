@@ -11,11 +11,13 @@
   const u64 = n => join(u32(Math.floor(n / 4294967296)), u32(n));
 
   function join(...parts) {
-    const bytes = new Uint8Array(parts.reduce((sum, p) => sum + p.length, 0));
+    const bytes = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0));
     let at = 0;
     for (const part of parts) {
-      bytes.set(part, at);
-      at += part.length;
+      // The encoder's chunk copies its payload directly into the final fragment.
+      if (ArrayBuffer.isView(part)) bytes.set(part, at);
+      else part.copyTo(bytes.subarray(at, at + part.byteLength));
+      at += part.byteLength;
     }
     return bytes;
   }
@@ -65,16 +67,17 @@
     return join(ftyp, box("moov", mvhd, trak, mvex));
   }
 
-  function avcFragment(sample, duration, sequence) {
+  function avcFragment(chunk, duration, sequence) {
     const mfhd = fullBox("mfhd", 0, 0, u32(sequence));
     const tfhd = fullBox("tfhd", 0, 0x020000, u32(1)); // default-base-is-moof
-    const tfdt = fullBox("tfdt", 1, 0, u64(sample.time));
-    const sampleFlags = sample.key ? 0x02000000 : 0x01010000;
+    const tfdt = fullBox("tfdt", 1, 0, u64(chunk.timestamp));
+    const sampleFlags = chunk.type === "key" ? 0x02000000 : 0x01010000;
     // trun has a data offset, duration, size, flags; length is always 32 bytes.
     const moofSize = 8 + mfhd.length + 8 + tfhd.length + tfdt.length + 32;
     const trun = fullBox("trun", 0, 0x000701, u32(1), u32(moofSize + 8),
-      u32(duration), u32(sample.bytes.length), u32(sampleFlags));
-    return join(box("moof", mfhd, box("traf", tfhd, tfdt, trun)), box("mdat", sample.bytes));
+      u32(duration), u32(chunk.byteLength), u32(sampleFlags));
+    const moof = box("moof", mfhd, box("traf", tfhd, tfdt, trun));
+    return join(moof, u32(8 + chunk.byteLength), ascii("mdat"), chunk);
   }
 
   // WebM/VP8 fallback for systems without an AVC encoder. Each cluster starts
@@ -122,11 +125,15 @@
       info, ebml(0x1654ae6b, track));
   }
 
-  function vp8Cluster(sample, duration, previousTime) {
-    const block = ebml(0xa1, Uint8Array.of(0x81, 0, 0, 0), sample.bytes);
-    const children = [block, ebml(0x9b, uint(duration))];
-    if (!sample.key) children.push(ebml(0xfb, u32(previousTime - sample.time)));
-    return ebml(0x1f43b675, ebml(0xe7, uint(sample.time)), ebml(0xa0, ...children));
+  function vp8Cluster(chunk, duration, previousTime) {
+    const time = ebml(0xe7, uint(chunk.timestamp));
+    const block = join(uint(0xa1), vint(4 + chunk.byteLength), Uint8Array.of(0x81, 0, 0, 0));
+    const blockDuration = ebml(0x9b, uint(duration));
+    const reference = chunk.type === "key" ? empty(0) : ebml(0xfb, u32(previousTime - chunk.timestamp));
+    const groupSize = block.length + chunk.byteLength + blockDuration.length + reference.length;
+    const groupHeader = join(uint(0xa0), vint(groupSize));
+    const clusterSize = time.length + groupHeader.length + groupSize;
+    return join(uint(0x1f43b675), vint(clusterSize), time, groupHeader, block, chunk, blockDuration, reference);
   }
 
   async function chooseCodec(width, height, fps) {
@@ -203,7 +210,7 @@
     const listeners = new AbortController();
     const listen = (el, name, fn) => el.addEventListener(name, fn, { signal: listeners.signal });
     let encoder, buffer, closed = false;
-    let queuedBytes = 0, submitted = 0, encoded = 0, dropped = 0, sequence = 0;
+    let queuedBytes = 0, submitted = 0, dropped = 0, sequence = 0;
     let firstTime = null, lastInput = -1, lastKey = -Infinity, previousTime = 0;
     let pending = null, init = null, lastTrim = 0, lastCatchup = 0;
     const queue = [];
@@ -221,7 +228,6 @@
       pending = null;
       if (conversion) conversion.canvas.width = conversion.canvas.height = 1;
       queue.length = 0;
-      queuedBytes = 0;
       if (source.readyState === "open") {
         try {
           if (buffer?.updating) buffer.abort();
@@ -246,12 +252,14 @@
       if (closed || !buffer || buffer.updating || source.readyState !== "open") return;
       try {
         // Only prune well behind the playhead. One keyframe is requested per second.
-        const ranges = buffer.buffered;
-        if (video.currentTime - lastTrim > 4 && ranges.length &&
-            ranges.start(0) < video.currentTime - 3.5) {
-          lastTrim = video.currentTime;
-          buffer.remove(0, video.currentTime - 3);
-          return;
+        const time = video.currentTime;
+        if (time - lastTrim > 4) {
+          const ranges = buffer.buffered;
+          if (ranges.length && ranges.start(0) < time - 3.5) {
+            lastTrim = time;
+            buffer.remove(0, time - 3);
+            return;
+          }
         }
         if (queue.length) {
           const bytes = queue.shift();
@@ -271,22 +279,21 @@
       pump();
     }
 
-    function emitPending(nextTime) {
-      if (!pending) return;
-      const duration = Math.max(1, Math.round(nextTime - pending.time));
-      const data = isAvc ? avcFragment(pending, duration, ++sequence) : vp8Cluster(pending, duration, previousTime);
-      previousTime = pending.time;
-      pending = null;
-      enqueue(data);
-    }
-
     function receive(chunk, metadata) {
       if (closed) return;
       try {
-        if (pending && chunk.timestamp <= pending.time) {
-          throw new Error(t("encoderReordered"));
+        const previous = pending;
+        pending = chunk;
+        if (previous) {
+          const duration = chunk.timestamp - previous.timestamp;
+          if (duration <= 0) throw new Error(t("encoderReordered"));
+          if (isAvc) enqueue(avcFragment(previous, duration, ++sequence));
+          else {
+            enqueue(vp8Cluster(previous, duration, previousTime));
+            previousTime = previous.timestamp;
+          }
+          if (closed) return;
         }
-        emitPending(chunk.timestamp);
         const description = metadata.decoderConfig?.description;
         if (!init || (isAvc && description)) {
           const spec = description && new Uint8Array(description);
@@ -297,10 +304,6 @@
             enqueue(isAvc ? avcInit(width, height, init, colors) : vp8Init(width, height, fps, colors));
           }
         }
-        const bytes = new Uint8Array(chunk.byteLength);
-        chunk.copyTo(bytes);
-        pending = { bytes, time: chunk.timestamp, key: chunk.type === "key" };
-        encoded++;
       } catch (error) { fail(error); }
     }
 
@@ -362,8 +365,8 @@
       listen(video, "error", () => fail(new Error(video.error?.message || t("playbackError"))));
       listen(buffer, "updateend", () => {
         if (closed) return;
-        const ranges = buffer.buffered;
-        if (ranges.length && !video.seeking) {
+        const ranges = video.seeking ? null : buffer.buffered;
+        if (ranges?.length) {
           const end = ranges.end(ranges.length - 1);
           const lead = end - video.currentTime;
           if (lead > Math.max(0.8, targetLead + 0.4) && performance.now() - lastCatchup > 1500) {
@@ -381,24 +384,18 @@
       });
       encoder = new VideoEncoder({ output: receive, error: fail });
       encoder.configure(config);
-      video.play().catch(error => { if (!closed) fail(error); });
+      video.play().catch(fail);
       signal?.addEventListener("abort", close, { once: true });
     } catch (error) {
       close();
       throw error;
     }
     function stats() {
-      const range = !closed && buffer?.buffered;
-      const lead = range?.length ? Math.max(0, range.end(range.length - 1) - video.currentTime) : 0;
-      // Difference from the latest accepted input frame, before inference delay.
-      // Callers with the source media clock can measure end-to-end delay via firstTimestampUs.
-      const lagMs = firstTime === null ? null : Math.round((lastInput - firstTime) / 1000 - video.currentTime * 1000);
       const quality = video.getVideoPlaybackQuality();
       return {
-        outputMode: "compatibility", outputFallback,
-        codec: config.codec, submitted, encoded, dropped, queue: encoder?.encodeQueueSize ?? 0,
+        outputMode: "compatibility", outputFallback, codec: config.codec, submitted, dropped,
         presented: Math.max(0, quality.totalVideoFrames - quality.droppedVideoFrames),
-        width, height, lagMs, bufferLeadMs: Math.round(lead * 1000), firstTimestampUs: firstTime
+        firstTimestampUs: firstTime
       };
     }
     return { canWrite, write, stats, close };

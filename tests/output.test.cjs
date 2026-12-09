@@ -11,7 +11,7 @@ const direct = readFileSync(join(__dirname, '..', 'direct-output.js'), 'utf8');
 const output = readFileSync(join(__dirname, '..', 'native-output.js'), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-function fixture({fps = 60, inputFps = 30, playbackRate = 1, immediateWrites = false, sourceStart = 10,
+function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playbackRate = 1, immediateWrites = false, sourceStart = 10,
   animationFrames = false, sourceJitter = () => 0} = {}) {
   let now = 0, timerId = 0, frameCallback, streamSource, resolveWrite;
   const animations = new Map();
@@ -67,7 +67,7 @@ function fixture({fps = 60, inputFps = 30, playbackRate = 1, immediateWrites = f
   runInNewContext(direct, context);
   runInNewContext(output, context);
   const sourceVideo = {get currentTime() { return sourceStart + playbackRate * (now + sourceJitter(now)) / 1000; }};
-  const options = {video, sourceVideo, width: 1920, height: 1080, fps, inputFps, playbackRate, signal: events.signal};
+  const options = {video, sourceVideo, width, height, fps, inputFps, playbackRate, signal: events.signal};
   return {
     context, video, frames, writes, events,
     create: outputMode => context.YTRifeNativeOutput.create({...options, outputMode}),
@@ -121,6 +121,36 @@ test('direct output bounds retained frames and skips superseded deadlines on a s
   assert.equal(sink.stats().dropped, i);
   sink.close(); await settle();
   assert(f.frames.every(frame => frame.closed));
+});
+
+test('large direct surfaces share a 96 MiB budget, including the frame being written', async () => {
+  for (const [width, height, capacity] of [[4096, 2160, 2], [5120, 2880, 1], [6144, 4096, 1]]) {
+    const f = fixture({width, height}), sink = await f.create('lowLatency');
+    assert.equal(sink.stats().outputMode, 'lowLatency');
+    let time = 10000000;
+    for (let i = 0; i < capacity; i++, time += 16667) assert(sink.write({}, time));
+    const available = sink.waitForSlot(time);
+    f.tick(65); // The writer still owns the first surface.
+    assert.equal(sink.canWrite(time), false);
+    assert.equal(f.frames.filter(frame => !frame.closed).length, capacity);
+    f.release();
+    assert.equal(await available, true);
+    assert(sink.write({}, time));
+    assert.equal(f.frames.filter(frame => !frame.closed).length, capacity);
+    sink.close();
+    assert(f.frames.every(frame => frame.closed));
+  }
+});
+
+test('a frame larger than 96 MiB switches to compatibility before creating a track', async () => {
+  const f = fixture({width: 7680, height: 4320});
+  let tracks = 0;
+  f.context.MediaStreamTrackGenerator = class { constructor() { tracks++; } };
+  const sink = await f.create('lowLatency');
+  assert.equal(sink.stats().outputMode, 'compatibility');
+  assert.match(sink.stats().outputFallback, /96 MiB/);
+  assert.equal(tracks, 0);
+  sink.close();
 });
 
 test('rebased or ambiguous initial compositor clocks never produce a lag from aliased old PTS', async () => {

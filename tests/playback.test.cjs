@@ -14,13 +14,14 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 // The GPU and encoder doubles record which media timestamps reach each stage.
 // With a display, animation frames and the clock advance only through refresh() and advance().
 async function player(targetFps, preferences = {}, optedIn = true, display = null, ancestors = null) {
-  const writes = [], inferences = [], frames = [], engines = [], outputs = [];
+  const writes = [], inferences = [], frames = [], engines = [], outputs = [], views = [];
   const timers = new Map(), animations = new Map();
   let clock = 0, animationId = 0;
   let callback, storageListener, messageListener, frameNumber = 0;
   let pressure = false, gpuWait, presented = null;
   const faults = {};
-  let searches = 0, urlReads = 0;
+  let searches = 0, urlReads = 0, disconnects = 0;
+  const document = Object.assign(new EventTarget(), {hidden: false});
   const pageUrl = new URL('https://example.test/player');
   if (ancestors) pageUrl.ancestorOrigins = ancestors;
   class MediaStream {}
@@ -41,7 +42,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
       requestAnimationFrame(fn) { animations.set(++animationId, fn); return animationId; },
       cancelAnimationFrame(id) { animations.delete(id); }
     }),
-    document: {addEventListener() {}}, window: {addEventListener() {}},
+    document, window: {addEventListener() {}}, queueMicrotask,
     setTimeout(fn, ms) { const id = {}; timers.set(id, {fn, ms}); return id; },
     clearTimeout(id) { timers.delete(id); },
     VideoFrame: Frame, VideoEncoder: class {}, MediaSource: class {}, MediaStream, URL,
@@ -54,25 +55,35 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
       }},
         onChanged: {addListener(fn) { storageListener = fn; }}}
     },
-    NativeRifeSites: {findVideo() { searches++; return source; }, isAdVideo: () => false, disconnect() {}},
-    NativeRifePresentation: {create: () => ({
-      video: {
-        readyState: 2, probe: null,
-        requestVideoFrameCallback(fn) { this.probe = fn; return 1; },
-        cancelVideoFrameCallback() { this.probe = null; }
-      },
-      show() {}, hide() {}, position() {}, close() {}
-    })},
+    NativeRifeSites: {findVideo() { searches++; return source; }, isAdVideo: () => false, disconnect() { disconnects++; }},
+    NativeRifePresentation: {create(_, onAvailable) {
+      const view = {
+        video: {
+          readyState: 2, probe: null,
+          requestVideoFrameCallback(fn) { this.probe = fn; return 1; },
+          cancelVideoFrameCallback() { this.probe = null; }
+        },
+        blockedSince: null,
+        block() { this.blockedSince = clock; },
+        uncover() { this.blockedSince = null; onAvailable(); },
+        show() {}, hide() {}, position() {}, close() { this.closed = true; }
+      };
+      views.push(view);
+      return view;
+    }},
     YTRifeNativeOutput: {supportsDirect: () => true, create: async options => {
       outputs.push(options);
+      let firstTimestampUs = null;
       return {
         canWrite: () => !pressure,
         setInputFps(fps) { options.measuredFps = fps; },
-        stats: () => ({outputMode: options.outputMode, presented: presented ?? writes.length, lagMs: 20}),
+        stats: () => ({outputMode: options.outputMode, presented: presented ?? writes.length,
+          ...(options.outputMode === 'lowLatency' ? {lagMs: 20} : {firstTimestampUs})}),
         close() {},
         write(frame, time, duration) {
           assert(!frame.closed);
           if (pressure) return false;
+          firstTimestampUs ??= time;
           writes.push({time, duration});
           return true;
         }
@@ -102,7 +113,9 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
   runInNewContext(playback, context);
   await settle();
   return {
-    writes, inferences, frames, engines, outputs, source, display, MediaStream,
+    writes, inferences, frames, engines, outputs, views, source, display, MediaStream,
+    setHidden(hidden) { document.hidden = hidden; document.dispatchEvent(new Event('visibilitychange')); },
+    get disconnects() { return disconnects; },
     // Set draw, inference or transfer to make frame capture or the engine fail, or the source HDR.
     faults,
     // The number of frames the output has shown, where it is not every frame written.
@@ -391,6 +404,17 @@ test('the VFR gap envelope follows recurring slow frames even when the mean rate
   assert.equal(p.inferences.length, n);
 });
 
+test('compatibility lag uses the original media clock and the output playhead', async () => {
+  const p = await player(60);
+  for (let n = 0; n < 24; n++) { p.frame(5e6 + Math.round(n * 1e6 / 30)); await settle(); }
+  const firstTime = p.writes[0].time / 1e6;
+  p.source.currentTime = firstTime + 0.25;
+  p.views[0].video.currentTime = 0.125;
+  assert(Math.abs(p.status().lagMs - 125) < 1e-6);
+  p.views[0].video.currentTime = 0.3;
+  assert.equal(p.status().lagMs, 0);
+});
+
 test('warm pause, seek and output switch reuse weights; idle expiry releases them', async () => {
   const p = await player(60);
   const feed = async (from, count) => {
@@ -453,6 +477,91 @@ test('the first presented frames reveal output before the monitor timer and disa
   assert.equal(typeof resumed.probe, 'function');
   p.change('interpolationEnabled', false);
   assert.equal(resumed.probe, null);
+});
+
+test('a briefly covered output stays warm; sustained cover drains work and resumes on a fresh pair', async () => {
+  const p = await player(60, {}, true, {hz: 60});
+  let n = 0;
+  const feed = async count => {
+    for (let i = 0; i < count; i++) { p.frame(Math.round(n++ * 1e6 / 30)); await settle(); }
+  };
+  await feed(24);
+  p.poll();
+  const view = p.views[0];
+  view.block();
+  p.advance(3200);
+  await feed(2); p.poll();
+  view.uncover(); await settle();
+  assert.equal(p.outputs.length, 1);
+  assert(!p.outputs[0].signal.aborted);
+
+  view.block();
+  const finish = p.holdInference();
+  await feed(2);
+  const before = p.writes.length;
+  p.advance(3600); p.poll();
+  assert.equal(p.status().kind, 'original');
+  assert(p.outputs[0].signal.aborted && !view.closed);
+  const captures = p.frames.length;
+  await feed(12); p.poll();
+  assert.equal(p.frames.length, captures);
+  assert.equal(p.writes.length, before);
+  view.uncover(); await settle();
+  assert(view.closed);
+  assert.equal(p.outputs.length, 1, 'new output waits for the previous inference');
+  finish(); await settle();
+  assert.equal(p.outputs.length, 2);
+  assert.equal(p.engines.length, 1);
+  assert.equal(p.writes.length, before);
+  const first = Math.round(n * 1e6 / 30), next = Math.round((n + 1) * 1e6 / 30);
+  await feed(2);
+  assert.deepEqual(p.writes.slice(before).map(frame => frame.time), [first, first + Math.round((next - first) / 2), next]);
+  p.change('interpolationEnabled', false); await settle();
+  assert(p.frames.every(frame => frame.closed));
+});
+
+test('a stationary pointer keeps output parked through pause, seek and warm engine expiry', async () => {
+  const p = await player(60, {}, true, {hz: 60});
+  for (let n = 0; n < 20; n++) { p.frame(Math.round(n * 1e6 / 30)); await settle(); }
+  const view = p.views[0];
+  view.block();
+  for (const [key, event, resume] of [['paused', 'pause', 'playing'], ['seeking', 'seeking', 'seeked']]) {
+    p.source[key] = true; p.event(event);
+    p.advance(1000); p.poll();
+    assert.equal(p.status().kind, 'waiting');
+    p.expireWarm(); await settle();
+    p.poll();
+    assert(p.engines[0].closed && !view.closed);
+    p.source[key] = false; p.event(resume);
+    assert.equal(p.status().kind, 'original');
+    assert.equal(p.outputs.length, 1);
+  }
+  view.uncover(); await settle();
+  for (let n = 40; n < 60; n++) { p.frame(Math.round(n * 1e6 / 30)); await settle(); }
+  p.poll();
+  assert(view.closed);
+  assert.equal(p.engines.length, 2);
+  assert.equal(p.status().kind, 'running');
+});
+
+test('hiding the tab disconnects discovery, releases a blocked view, and rediscovers on return', async () => {
+  const p = await player(60, {}, true, {hz: 60});
+  for (let n = 0; n < 20; n++) { p.frame(Math.round(n * 1e6 / 30)); await settle(); }
+  const view = p.views[0];
+  view.block(); p.advance(3600); p.poll();
+  p.setHidden(true);
+  assert.equal(p.disconnects, 1);
+  assert(view.closed);
+  const activity = p.activity();
+  p.poll(); view.uncover(); await settle();
+  assert.deepEqual(p.activity(), activity);
+  assert(p.engines[0].closed);
+  p.setHidden(false);
+  for (let n = 20; n < 40; n++) { p.frame(Math.round(n * 1e6 / 30)); await settle(); }
+  p.poll();
+  assert(p.activity().searches > activity.searches);
+  assert.equal(p.engines.length, 2);
+  assert.equal(p.status().kind, 'running');
 });
 
 test('the automatic target plays the original where the display has no room for more frames', async () => {

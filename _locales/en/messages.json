@@ -180,6 +180,9 @@
   "originalControlsShown": {
     "message": "Showing the original player's controls or captions."
   },
+  "presentationBlocked": {
+    "message": "Interpolation will resume when its output can be shown."
+  },
   "measuring": {
     "message": "Measuring",
     "description": "Shown in place of a value that is not known yet."
@@ -398,6 +401,9 @@
   },
   "directUnavailable": {
     "message": "The low-latency video track cannot be opened in this environment."
+  },
+  "directFrameTooLarge": {
+    "message": "A frame at this resolution exceeds the low-latency queue's 96 MiB limit."
   },
   "directPlaybackError": {
     "message": "Low-latency video track playback error"

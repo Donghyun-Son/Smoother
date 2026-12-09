@@ -16,10 +16,11 @@
       throw Error(t('directUnavailable'));
     }
 
+    // Limit retained GPU surfaces by both frame count and approximate RGBA size.
+    const capacity = Math.min(24, Math.floor(96 * 1024 * 1024 / (width * height * 4)));
+    if (capacity < 1) throw Error(t('directFrameTooLarge'));
     const track = new MediaStreamTrackGenerator({kind: 'video'});
     const frames = [];
-    // Limit retained GPU surfaces by both frame count and approximate RGBA size.
-    const capacity = Math.max(3, Math.min(24, Math.floor(96 * 1024 * 1024 / (width * height * 4))));
     // The next original has to arrive before the intermediate frames can be
     // produced. Re-evaluate this delay on sustained changes of source cadence,
     // and lengthen it while frames are ready later than it allows.
@@ -35,7 +36,7 @@
     let stalled = false;
     let wakeProducer = null;
     let closed = false, writing = false, lastAccepted = -Infinity;
-    let submitted = 0, delivered = 0, dropped = 0, presented = 0, lagMs = null;
+    let submitted = 0, dropped = 0, presented = 0, lagMs = null;
     let firstIssued = null, sourceClockVerified;
 
     function close() {
@@ -66,6 +67,8 @@
     function onPresented(_, meta) {
       if (closed) return;
       presented = meta.presentedFrames;
+      callback = video.requestVideoFrameCallback(onPresented);
+      if (sourceClockVerified === false) return;
       // Establish the clock origin once. A rebased timestamp can later equal
       // an older submitted source PTS, so a per-frame membership test alone
       // would turn an unrelated clock into a plausible but incorrect delay.
@@ -80,7 +83,6 @@
       }
       lagMs = sourceClockVerified && known ? Math.max(0, (sourceVideo.currentTime - meta.mediaTime) * 1000 +
         (meta.expectedDisplayTime - performance.now()) * playbackRate) : null;
-      callback = video.requestVideoFrameCallback(onPresented);
     }
     function dueInMs(timestampUs, sourceMs = sourceVideo.currentTime * 1000) {
       return leadMs + (timestampUs / 1000 - sourceMs) / playbackRate;
@@ -139,14 +141,8 @@
       if (writing || !frames.length) return pump();
       // Show each frame from the refresh that falls closest to its due time.
       const sourceMs = refreshClock(time);
-      let pick = -1;
-      while (pick + 1 < frames.length && dueInMs(frames[pick + 1].timestamp, sourceMs) <= refreshMs / 2) pick++;
-      if (pick < 0) return pump();
-      for (let i = 0; i < pick; i++) {
-        frames.shift().close();
-        dropped++;
-      }
-      writeDue(sourceMs);
+      if (dueInMs(frames[0].timestamp, sourceMs) <= refreshMs / 2) writeDue(sourceMs, refreshMs / 2);
+      else pump();
     }
     // Animation frame timestamps are refresh times give or take a millisecond
     // or two, which near a frame boundary would again alternate between
@@ -198,9 +194,8 @@
     // the clock itself jumps, the readings of the last quarter second leave
     // that average together: start over from them.
     function refreshClock(refreshTime) {
-      // The callback itself may run late after the refresh.
-      const reading = sourceVideo.currentTime * 1000 - (performance.now() - refreshTime) * playbackRate;
-      const offset = reading - refreshTime * playbackRate;
+      // Read both clocks at callback time. Apply their offset at the refresh below.
+      const offset = sourceVideo.currentTime * 1000 - performance.now() * playbackRate;
       const elapsed = refreshTime - clockTime;
       clockTime = refreshTime;
       // Also start over after a pause in the refreshes, as in a page that was hidden.
@@ -221,10 +216,9 @@
       const now = performance.now();
       return now - clockTime < 1000 ? clockOffset + now * playbackRate : sourceVideo.currentTime * 1000;
     }
-    function writeDue(sourceMs) {
-      // On a delayed timer tick present the newest due frame once. Emitting
-      // every expired frame here would just fill the compositor with a burst.
-      while (frames.length > 1 && dueInMs(frames[1].timestamp, sourceMs) <= 0) {
+    function writeDue(sourceMs, toleranceMs = 0) {
+      // Only the newest frame due on this timer tick or refresh can be shown.
+      while (frames.length > 1 && dueInMs(frames[1].timestamp, sourceMs) <= toleranceMs) {
         frames.shift().close();
         dropped++;
       }
@@ -237,13 +231,14 @@
         return;
       }
       writing = true;
-      if (firstIssued === null) firstIssued = frame.timestamp;
-      issued.push(frame.timestamp);
-      if (issued.length > 64) issued.shift();
+      if (sourceClockVerified !== false) {
+        firstIssued ??= frame.timestamp;
+        issued.push(frame.timestamp);
+        if (issued.length > 64) issued.shift();
+      }
       (async () => {
         try {
           await writer.write(frame);
-          delivered++;
         } catch (error) {
           fail(error);
         } finally {
@@ -377,8 +372,7 @@
     } catch (error) { close(); throw error; }
     function stats() {
       return {outputMode: 'lowLatency', outputFallback: null, codec: 'MediaStreamTrackGenerator',
-        submitted, delivered, dropped, queue: frames.length, presented, width, height, lagMs,
-        firstTimestampUs: null};
+        submitted, dropped, queue: frames.length, presented, lagMs};
     }
     return {canWrite, write, close, stats, setInputFps, waitForSlot};
   }

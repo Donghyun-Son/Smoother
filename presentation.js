@@ -22,7 +22,7 @@
     return size;
   }
 
-  function create(source) {
+  function create(source, onAvailable) {
     const doc = source.ownerDocument;
     const win = doc.defaultView;
     const host = doc.createElement('span');
@@ -42,7 +42,8 @@
     shadow.append(video);
 
     let requested = false, visible = false, closed = false, layoutOK = false;
-    let savedOpacity, savedPriority, pictureOpacity = '1';
+    let blockedSince = null;
+    let savedOpacity, savedPriority;
     const originalMarker = source.getAttribute(marker);
     let interactionUntil = 0, overControls = false, interactionTimer, raf;
     let attemptedFullscreenLayer = false;
@@ -56,7 +57,7 @@
     // A showing native cue is part of the original <video>'s rendering. Mirror
     // the current text onto the new native element, or leave the original visible
     // for an unsupported track. Page-drawn caption elements stay in place.
-    const cueEvents = new Map();
+    let watchedTracks = new Set();
     let outputTrack, previousCues = [], captionsReadable = true;
     function updateCaptions() {
       const active = [];
@@ -73,7 +74,8 @@
         if (active.length !== previousCues.length || active.some((cue, i) => previousCues[i] !== cue)) {
           if (!outputTrack) outputTrack = video.addTextTrack('captions', 'Original captions');
           outputTrack.mode = 'showing';
-          for (const cue of Array.from(outputTrack.cues ?? [])) outputTrack.removeCue(cue);
+          const cues = outputTrack.cues;
+          for (let i = (cues?.length ?? 0) - 1; i >= 0; i--) outputTrack.removeCue(cues[i]);
           for (const sourceCue of active) {
             const cue = new VTTCue(0, 1e9, sourceCue.text);
             for (const key of ['vertical', 'snapToLines', 'line', 'lineAlign', 'position',
@@ -88,24 +90,18 @@
       refresh();
     }
     function watchTracks() {
-      const tracks = new Set(Array.from(source.textTracks));
-      for (const [track, fn] of cueEvents) {
-        if (!tracks.has(track)) {
-          track.removeEventListener('cuechange', fn);
-          cueEvents.delete(track);
-        }
+      const tracks = new Set(source.textTracks);
+      for (const track of watchedTracks) {
+        if (!tracks.has(track)) track.removeEventListener('cuechange', updateCaptions);
       }
       for (const track of tracks) {
-        if (!cueEvents.has(track)) {
-          track.addEventListener('cuechange', updateCaptions);
-          cueEvents.set(track, updateCaptions);
-        }
+        if (!watchedTracks.has(track)) track.addEventListener('cuechange', updateCaptions);
       }
+      watchedTracks = tracks;
       updateCaptions();
     }
 
-    function isNativeFullscreen() {
-      const root = source.getRootNode();
+    function isNativeFullscreen(root = source.getRootNode()) {
       return doc.fullscreenElement === source || root.fullscreenElement === source;
     }
 
@@ -131,22 +127,28 @@
 
     function canCover() {
       const root = source.getRootNode();
-      const nativeFullscreen = isNativeFullscreen();
+      const nativeFullscreen = isNativeFullscreen(root);
       const pip = doc.pictureInPictureElement === source || root.pictureInPictureElement === source;
       const layerReady = !nativeFullscreen || (host.popover === 'manual' && host.matches(':popover-open'));
       const nativeControls = source.controls || nativeFullscreen;
-      return requested && !closed && layoutOK && captionsReadable && layerReady && !pip &&
+      return !closed && layoutOK && captionsReadable && layerReady && !pip &&
         (!nativeControls || (!overControls && performance.now() >= interactionUntil));
     }
 
     function refresh() {
-      const cover = canCover();
+      const available = canCover();
+      if (!available) blockedSince ??= performance.now();
+      else if (blockedSince !== null) {
+        blockedSince = null;
+        onAvailable?.();
+      }
+      const cover = requested && available;
       if (cover === visible) return;
       visible = cover;
       if (cover) {
         savedOpacity = source.style.getPropertyValue('opacity');
         savedPriority = source.style.getPropertyPriority('opacity');
-        pictureOpacity = win.getComputedStyle(source).opacity;
+        const pictureOpacity = win.getComputedStyle(source).opacity;
         source.setAttribute(marker, '');
         set(source.style, 'opacity', '0');
         set(host.style, 'opacity', pictureOpacity);
@@ -191,7 +193,7 @@
         // Save that new value so turning the extension off restores it.
         savedOpacity = source.style.getPropertyValue('opacity');
         savedPriority = source.style.getPropertyPriority('opacity');
-        pictureOpacity = css.opacity;
+        const pictureOpacity = css.opacity;
         set(source.style, 'opacity', '0');
         set(host.style, 'opacity', pictureOpacity);
       }
@@ -261,8 +263,8 @@
       refresh();
       ro.disconnect();
       events.abort();
-      for (const [track, fn] of cueEvents) track.removeEventListener('cuechange', fn);
-      cueEvents.clear();
+      for (const track of watchedTracks) track.removeEventListener('cuechange', updateCaptions);
+      watchedTracks.clear();
       clearTimeout(interactionTimer);
       if (raf) win.cancelAnimationFrame(raf);
       placeFullscreenLayer(false);
@@ -285,10 +287,11 @@
     position();
     watchTracks();
     return {
-      host, video, position, close,
+      video, position, close,
       show() { requested = true; refresh(); },
       hide() { requested = false; refresh(); },
-      get visible() { return visible; }
+      get visible() { return visible; },
+      get blockedSince() { return blockedSince; }
     };
   }
 

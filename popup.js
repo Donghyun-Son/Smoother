@@ -69,9 +69,8 @@ function showSite(name) {
   showText('site-label', site);
   if (!siteToggle.disabled) siteToggle.checked = !disabledSites.includes(site);
 }
-const siteList = value => Array.isArray(value) ? value : [];
 function showDisabledSites(value) {
-  disabledSites = [...new Set(siteList(value).filter(site => typeof site === 'string' && site))];
+  disabledSites = savedSiteNames(value);
   showText('excluded-count', t('sitesOffCount', disabledSites.length));
 }
 
@@ -221,7 +220,10 @@ function render(state) {
     showText('output-rate', formatRate(state.outputFps, 1));
   }
   const diagnostics = mode === 'off' ? undefined : state;
-  RifeSettingsUI.showBackend(diagnostics?.backendName, diagnostics?.precision, diagnostics?.kind);
+  const backend = diagnostics?.backendName ? [diagnostics.backendName, diagnostics.precision].filter(Boolean).join(' · ')
+    : diagnostics?.kind === 'warming' ? t('backendPreparing')
+    : diagnostics?.kind === 'waiting' ? t('backendWaiting') : t('backendUnused');
+  showText('backend', backend);
   byId('stats').hidden = !diagnostics?.codec;
   if (byId('stats').hidden) return;
   byId('rate').textContent = formatRate(state.inputFps) + ' → ' + formatRate(state.targetFps) + ' fps';

@@ -8,7 +8,7 @@
   const nativeShadowHosts = new Set('article aside blockquote body div footer h1 h2 h3 h4 h5 h6 header main nav p section span'.split(' '));
   const roots = new Map();
   const videos = new Set();
-  const intersections = new WeakMap();
+  let intersections;
   let geometry;
   let preferred;
   let needsPruning = false;
@@ -19,9 +19,9 @@
     return element.assignedSlot || element.parentElement || element.getRootNode().host || null;
   }
 
-  function isOurVideo(video) {
-    for (let element = video; element; element = parentAcrossRoots(element)) {
-      if (element.matches(ownOutput)) return true;
+  function isInsideOutput(element) {
+    for (let node = element; node; node = parentAcrossRoots(node)) {
+      if (node.matches(ownOutput)) return true;
     }
     return false;
   }
@@ -36,37 +36,38 @@
 
   function track(element) {
     if (element.localName === 'video' && element instanceof HTMLVideoElement) {
-      if (!videos.has(element) && !isOurVideo(element)) {
+      if (!videos.has(element) && !isInsideOutput(element)) {
         videos.add(element);
         geometry.observe(element);
       }
       // The UA's native media controls are never a source of frames.
       return;
     }
-    if (!(element instanceof HTMLElement) || element.matches(ownOutput)) return;
+    if (!(element instanceof HTMLElement)) return;
     if (!element.localName.includes('-') && !nativeShadowHosts.has(element.localName)) return;
     const root = element.shadowRoot || globalThis.chrome?.dom?.openOrClosedShadowRoot?.(element);
     if (root && !roots.has(root)) observeRoot(root);
   }
 
-  function walkerFor(root) {
+  function walkerFor(root, addedRoots) {
     return document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
-      acceptNode: element => element.matches(ownOutput) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+      acceptNode: element => addedRoots?.has(element) || element.matches(ownOutput)
+        ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
     });
   }
 
-  function scanAdded(node) {
+  function scanAdded(node, addedRoots) {
     if (node.nodeType === Node.ELEMENT_NODE) {
       if (node.matches(ownOutput)) return;
       track(node);
     }
-    const walker = walkerFor(node);
+    const walker = walkerFor(node, addedRoots);
     for (let element = walker.nextNode(); element; element = walker.nextNode()) track(element);
   }
 
   function forgetDetached() {
     for (const video of videos) {
-      if (video.isConnected && video.ownerDocument === document && !isOurVideo(video)) continue;
+      if (video.isConnected && video.ownerDocument === document && !isInsideOutput(video)) continue;
       videos.delete(video);
       geometry.unobserve(video);
       intersections.delete(video);
@@ -81,8 +82,10 @@
   }
 
   function observeRoot(root) {
+    if (root.host && isInsideOutput(root.host)) return;
     const events = new AbortController();
     const observer = new MutationObserver(mutations => {
+      const addedRoots = new Set();
       for (const change of mutations) {
         if (!needsPruning) {
           for (const old of change.removedNodes) {
@@ -90,9 +93,15 @@
           }
         }
         for (const added of change.addedNodes) {
-          if (added.nodeType === Node.ELEMENT_NODE && added.isConnected) scanAdded(added);
+          if (added.nodeType !== Node.ELEMENT_NODE || !added.isConnected || added.ownerDocument !== document) continue;
+          const destination = added.getRootNode();
+          if (destination === root) addedRoots.add(added);
+          // A newly attached shadow root may receive the node before the idle sweep discovers it.
+          else if (!roots.has(destination)) observeRoot(destination);
         }
       }
+      // An insertion may contain other insertions from the same batch. Each has its own walk.
+      for (const added of addedRoots) scanAdded(added, addedRoots);
     });
     roots.set(root, {observer, events});
     observer.observe(root, {childList: true, subtree: true});
@@ -166,7 +175,9 @@
 
   function findVideo() {
     if (!geometry) {
-      geometry = new IntersectionObserver(entries => {
+      intersections = new WeakMap();
+      geometry = new IntersectionObserver((entries, observer) => {
+        if (observer !== geometry) return;
         for (const entry of entries) if (videos.has(entry.target)) intersections.set(entry.target, entry);
       }, {threshold: [0, 0.01, 0.25, 0.5, 0.75, 1]});
       observeRoot(document);
@@ -204,7 +215,9 @@
     roots.clear();
     videos.clear();
     geometry = null;
+    intersections = null;
     preferred = null;
+    needsPruning = false;
   }
 
   globalThis.NativeRifeSites = Object.freeze({findVideo, isAdVideo, disconnect});

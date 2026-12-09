@@ -88,7 +88,9 @@ async function main() {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto('chrome-extension://' + id + '/popup.html');
+    assert.equal(await page.locator('#model').textContent(), 'Practical-RIFE v4.25');
     await page.addScriptTag({url: 'engine/rife.js'});
+    await page.addScriptTag({url: 'engine/adapter.js'});
     for (const forceFp32 of [false, true]) {
       const result = await page.evaluate(checkModel, forceFp32);
       assert.equal(result.modelId, '4.25');

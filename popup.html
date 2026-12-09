@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="ui.css">
   <link rel="stylesheet" href="popup.css">
   <script defer src="messages.js"></script>
-  <script defer src="engine/adapter.js"></script>
+  <script defer src="saved-sites.js"></script>
   <script defer src="settings-ui.js"></script>
   <script defer src="popup.js"></script>
 </head>
@@ -88,7 +88,7 @@
       <div class="panel-content">
         <dl>
           <dt data-i18n="labelModel">Interpolation model</dt><dd id="model"></dd>
-          <dt data-i18n="labelBackend">Inference backend</dt><dd id="backend"></dd>
+          <dt data-i18n="labelBackend">Inference backend</dt><dd id="backend" data-i18n="backendWaiting">Waiting</dd>
         </dl>
         <dl id="stats" hidden>
           <dt data-i18n="labelRate">Input → target</dt><dd id="rate"></dd>

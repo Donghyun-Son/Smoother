@@ -1,0 +1,125 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
+const {test} = require('node:test');
+const {runInNewContext} = require('node:vm');
+
+function discoveryPage() {
+  // TreeWalker prunes an entire branch when its filter returns FILTER_REJECT.
+  function* descendants(node, filter) {
+    for (const child of node.children) {
+      if (filter.acceptNode(child) === 2) continue;
+      yield child;
+      yield* descendants(child, filter);
+    }
+  }
+  const document = Object.assign(new EventTarget(), {
+    children: [], getRootNode() { return this; },
+    createTreeWalker(root, whatToShow, filter) {
+      const elements = descendants(root, filter);
+      return {nextNode: () => elements.next().value};
+    }
+  });
+  let hostChecks = 0;
+  const mutations = new Map(), geometry = [];
+  class HTMLElement {
+    constructor(name, parent) {
+      this.localName = name;
+      this.nodeType = 1;
+      this.children = [];
+      this.parentElement = parent instanceof HTMLElement ? parent : null;
+      this.root = this.parentElement?.getRootNode() || parent;
+      this.ownerDocument = document;
+      this.isConnected = true;
+      parent.children.push(this);
+    }
+    getRootNode() { return this.root; }
+    get shadowRoot() { hostChecks++; return null; }
+    matches() { return false; }
+  }
+  class HTMLVideoElement extends HTMLElement {
+    hasAttribute() { return false; }
+    checkVisibility() { return true; }
+    getBoundingClientRect() { return {left: 0, top: 0, right: 100, bottom: 100}; }
+  }
+  const context = {
+    document, HTMLElement, HTMLVideoElement, HTMLMediaElement: {HAVE_CURRENT_DATA: 2},
+    innerWidth: 500, innerHeight: 500, Node: {ELEMENT_NODE: 1},
+    NodeFilter: {SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_REJECT: 2},
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe(root) { mutations.set(root, this.callback); }
+      disconnect() {}
+    },
+    IntersectionObserver: class {
+      constructor(callback) { geometry.push(entries => callback(entries, this)); }
+      observe() {} unobserve() {} disconnect() {}
+    },
+    AbortController, setTimeout() {}, clearTimeout() {}
+  };
+  runInNewContext(readFileSync(join(__dirname, '..', 'media-sites.js'), 'utf8'), context);
+  return {document, HTMLElement, HTMLVideoElement, mutations, geometry,
+    discovery: context.NativeRifeSites, hostChecks: () => hostChecks};
+}
+
+test('nested insertions check each shadow host once and still discover the source video', () => {
+  const {document, HTMLElement, HTMLVideoElement, mutations, discovery, hostChecks} = discoveryPage();
+  assert.equal(discovery.findVideo(), null);
+  const records = [];
+  let parent = document;
+  for (let i = 0; i < 300; i++) {
+    parent = new HTMLElement('div', parent);
+    records.push({addedNodes: [parent], removedNodes: []});
+  }
+  // This video was already in the innermost div when it was inserted.
+  const source = new HTMLVideoElement('video', parent);
+  // A move in the same batch can mention the same node twice.
+  records.push({addedNodes: [parent], removedNodes: [parent]});
+  mutations.get(document)(records);
+  assert.equal(discovery.findVideo(), source);
+  assert.equal(hostChecks(), 300);
+});
+
+test('a video moved into a newly attached shadow root is discovered in the same batch', () => {
+  const {document, HTMLElement, HTMLVideoElement, mutations, discovery} = discoveryPage();
+  const host = new HTMLElement('div', document);
+  assert.equal(discovery.findVideo(), null);
+  const shadow = Object.assign(new EventTarget(), {host, children: []});
+  const moved = new HTMLVideoElement('video', shadow);
+  // The document saw the video added and removed before the shadow root had an observer.
+  mutations.get(document)([{addedNodes: [moved], removedNodes: []}, {addedNodes: [], removedNodes: [moved]}]);
+  assert.equal(discovery.findVideo(), moved);
+});
+
+test('moving nodes into an output shadow tree installs no observer or input listeners', () => {
+  const {document, HTMLElement, HTMLVideoElement, mutations, discovery} = discoveryPage();
+  const output = new HTMLElement('div', document);
+  output.matches = () => true;
+  const nestedHost = new HTMLElement('div', output);
+  discovery.findVideo();
+  for (const host of [output, nestedHost]) {
+    const listeners = [];
+    const shadow = {host, children: [], addEventListener(type) { listeners.push(type); }};
+    const moved = new HTMLVideoElement('video', shadow);
+    mutations.get(document)([{addedNodes: [moved], removedNodes: []}, {addedNodes: [], removedNodes: [moved]}]);
+    assert.equal(mutations.has(shadow), false);
+    assert.deepEqual(listeners, []);
+  }
+});
+
+test('discovery after disconnect uses current layout until its new intersection report arrives', () => {
+  const {document, HTMLVideoElement, geometry, discovery} = discoveryPage();
+  const source = new HTMLVideoElement('video', document);
+  assert.equal(discovery.findVideo(), source);
+  const offscreen = [{target: source, isIntersecting: false}];
+  geometry[0](offscreen);
+  assert.equal(discovery.findVideo(), null);
+  discovery.disconnect();
+  assert.equal(discovery.findVideo(), source);
+  geometry[0](offscreen);
+  assert.equal(discovery.findVideo(), source);
+  geometry[1](offscreen);
+  assert.equal(discovery.findVideo(), null);
+});

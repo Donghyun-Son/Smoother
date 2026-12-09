@@ -180,6 +180,9 @@
   "originalControlsShown": {
     "message": "원래 플레이어 조작부 또는 자막을 표시 중입니다."
   },
+  "presentationBlocked": {
+    "message": "보간 영상을 표시할 수 있게 되면 보간을 재개합니다."
+  },
   "measuring": {
     "message": "측정 중",
     "description": "Shown in place of a value that is not known yet."
@@ -398,6 +401,9 @@
   },
   "directUnavailable": {
     "message": "이 환경에서는 저지연 동영상 트랙을 열 수 없습니다."
+  },
+  "directFrameTooLarge": {
+    "message": "이 해상도에서는 한 프레임이 저지연 출력 큐의 96 MiB 한도를 초과합니다."
   },
   "directPlaybackError": {
     "message": "저지연 동영상 트랙 재생 오류"

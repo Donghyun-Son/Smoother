@@ -23,7 +23,7 @@ async function popup(stored, state, locale = 'en', grant = true, session = {}, s
     return elements.get(id);
   };
   const context = {
-    document: {getElementById: element}, SmootherText: text(locale), RifeSettingsUI: {showBackend() {}},
+    document: {getElementById: element}, SmootherText: text(locale),
     crypto: {randomUUID: () => String(++serial)}, setInterval: fn => { refreshTick = fn; return 1; }, clearInterval() {},
     chrome: {
       permissions: {
@@ -75,6 +75,7 @@ async function popup(stored, state, locale = 'en', grant = true, session = {}, s
       }
     }
   };
+  runInNewContext(readFileSync(join(__dirname, '..', 'saved-sites.js'), 'utf8'), context);
   runInNewContext(code, context);
   await settle();
   return {
@@ -143,11 +144,13 @@ test('a site edit that failed to save restores the switch and shows the error', 
 
 test('the popup shows playback figures in the language of the browser', async () => {
   const state = {kind: 'running', detail: 'Playing.', site: 'example.test', visible: true, codec: 'avc1.42e02a', outputMode: 'compatibility',
-    inputFps: 29.97, targetFps: 59.94, outputFps: 59.87, interpolationMs: 12.34, generated: 1234, lagMs: 95.4};
+    inputFps: 29.97, targetFps: 59.94, outputFps: 59.87, interpolationMs: 12.34, generated: 1234, lagMs: 95.4,
+    backendName: 'WebGPU', precision: 'FP16'};
   const en = await popup({interpolationEnabled: true}, state);
   const shown = p => Object.fromEntries(['rate', 'actual', 'interpolation', 'generated', 'codec', 'delay'].map(id => [id, p.element(id).textContent]));
   assert.equal(en.element('stats').hidden, false);
   assert.equal(en.element('live-rates').hidden, false);
+  assert.equal(en.element('backend').textContent, 'WebGPU · FP16');
   assert.equal(en.element('status-title').textContent, 'Interpolation active');
   assert.equal(en.element('detail').hidden, true);
   assert.equal(en.element('source-rate').textContent, '29.97');

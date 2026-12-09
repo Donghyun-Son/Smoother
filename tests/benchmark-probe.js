@@ -5,12 +5,13 @@
   const original = globalThis.YTRifeNativeOutput;
   // The benchmark page times how long the interpolated picture takes to come back.
   const presentation = globalThis.NativeRifePresentation;
-  globalThis.NativeRifePresentation = {...presentation, create(source) {
-    const view = presentation.create(source);
+  globalThis.NativeRifePresentation = {...presentation, create(...args) {
+    const view = presentation.create(...args);
     const mark = running => { document.documentElement.dataset.ytRifeState = running ? 'running' : 'original'; };
     return {
-      host: view.host, video: view.video, position: view.position,
+      video: view.video, position: view.position,
       get visible() { return view.visible; },
+      get blockedSince() { return view.blockedSince; },
       show() { view.show(); mark(true); },
       hide() { view.hide(); mark(false); },
       close() { view.close(); mark(false); }
@@ -30,7 +31,7 @@
     counters = () => {
       const stats = output.stats();
       const sourceQuality = source.getVideoPlaybackQuality(), outputQuality = video.getVideoPlaybackQuality();
-      return {time: performance.now(), sourceTotal: sourceQuality.totalVideoFrames, sourceDropped: sourceQuality.droppedVideoFrames,
+      return {time: performance.now(), sourceDropped: sourceQuality.droppedVideoFrames,
         submitted: stats.submitted, sinkDropped: stats.dropped, outputTotal: outputQuality.totalVideoFrames, outputDropped: outputQuality.droppedVideoFrames};
     };
     const accepted = [];
