@@ -6,9 +6,11 @@
   const modelName = "Practical-RIFE v" + modelId;
 
   // Flow estimation runs at a reduced resolution; both warps sample the original frames.
+  // A picture of any shape gets about the 640×384 samples of a 16:9 frame. A limit on each
+  // side instead would leave an upright video less than a third of them.
   // The coarsest block runs at 1/16 scale and downsamples twice.
   function inferenceSize(width, height) {
-    const scale = Math.min(1, 640 / width, 384 / height);
+    const scale = Math.min(1, Math.sqrt(640 * 384 / (width * height)));
     const aligned = (value) => Math.max(64, Math.round(value * scale / 64) * 64);
     return [aligned(width), aligned(height)];
   }
@@ -300,5 +302,5 @@
     };
   }
 
-  globalThis.YTRifeEngine = Object.freeze({create, modelName});
+  globalThis.YTRifeEngine = Object.freeze({create, modelName, inferenceSize});
 })();
