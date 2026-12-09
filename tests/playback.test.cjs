@@ -11,9 +11,11 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // Drive the actual content script through frame callbacks and storage changes.
 // The GPU and encoder doubles record which media timestamps reach each stage.
-async function player(targetFps, preferences = {}, optedIn = true) {
+// With a display, animation frames and the clock advance only through refresh() and advance().
+async function player(targetFps, preferences = {}, optedIn = true, display = null) {
   const writes = [], inferences = [], frames = [], engines = [], outputs = [];
-  const timers = new Map();
+  const timers = new Map(), animations = new Map();
+  let clock = 0, animationId = 0;
   let callback, storageListener, messageListener, frameNumber = 0;
   let pressure = false, gpuWait;
   let searches = 0, urlReads = 0;
@@ -29,7 +31,12 @@ async function player(targetFps, preferences = {}, optedIn = true) {
     close() { assert(!this.closed, 'frame closed twice'); this.closed = true; }
   }
   const context = {
-    get location() { urlReads++; return pageUrl; }, URLSearchParams, performance, AbortController,
+    get location() { urlReads++; return pageUrl; }, URLSearchParams, AbortController,
+    performance: display ? {now: () => clock} : performance,
+    ...(display && {
+      requestAnimationFrame(fn) { animations.set(++animationId, fn); return animationId; },
+      cancelAnimationFrame(id) { animations.delete(id); }
+    }),
     document: {documentElement: {dataset: {}}, addEventListener() {}}, window: {addEventListener() {}},
     setTimeout(fn, ms) { const id = {}; timers.set(id, {fn, ms}); return id; },
     clearTimeout(id) { timers.delete(id); },
@@ -89,8 +96,20 @@ async function player(targetFps, preferences = {}, optedIn = true) {
   runInNewContext(playback, context);
   await settle();
   return {
-    writes, inferences, frames, engines, outputs, source,
+    writes, inferences, frames, engines, outputs, source, display,
     activity() { return {searches, urlReads}; },
+    // Run animation frames at the display's refresh rate until none is requested.
+    refresh({jitter = () => 0, skip = () => false} = {}) {
+      for (let n = 0; animations.size && n < 500; n++) {
+        clock += 1000 / display.hz;
+        if (skip(n)) continue;
+        const callbacks = [...animations.values()];
+        animations.clear();
+        for (const fn of callbacks) fn(clock + jitter());
+      }
+      assert.equal(animations.size, 0, 'the refresh measurement should finish');
+    },
+    advance(ms) { clock += ms; },
     frame(us, count = 1) {
       source.currentTime = us / 1e6;
       frameNumber += count;
@@ -424,4 +443,111 @@ test('the first presented frames reveal output before the monitor timer and disa
   assert.equal(typeof resumed.probe, 'function');
   p.change('interpolationEnabled', false);
   assert.equal(resumed.probe, null);
+});
+
+test('the automatic target plays the original where the display has no room for more frames', async () => {
+  const play = async ({hz, fps, target = 'auto', playbackRate = 1}) => {
+    const p = await player(target, {}, true, {hz});
+    p.source.playbackRate = playbackRate;
+    p.refresh();
+    for (let i = 0; i < 60; i++) { p.frame(Math.round(i * 1e6 / fps)); await settle(); }
+    return p;
+  };
+  const ntsc = 60000 / 1001;
+  // No room for more frames: the original plays and no engine starts.
+  for (const [setup, reason] of [
+    [{hz: 60, fps: 60}, /화면 주사율 60 Hz로는 원본 60\.00 fps/],
+    [{hz: 60, fps: ntsc}, /화면 주사율 60 Hz/],
+    [{hz: ntsc, fps: 60}, /화면 주사율 60 Hz/],
+    [{hz: 60, fps: 30, playbackRate: 2}, /60 Hz로는 2배속 원본 30\.00 fps/],
+    [{hz: 120, fps: 60, playbackRate: 2}, /120 Hz로는 2배속/]
+  ]) {
+    const p = await play(setup);
+    assert.equal(p.status().kind, 'original');
+    assert.match(p.status().detail, reason);
+    assert.equal(p.engines.length, 0);
+  }
+  // Room for double the rate, or for some more frames: double, as without a measurement.
+  for (const setup of [{hz: 60, fps: 30}, {hz: ntsc, fps: 30}, {hz: 60, fps: 24}, {hz: 120, fps: 60},
+    {hz: 120, fps: 30, playbackRate: 2}, {hz: 60, fps: 24, playbackRate: 1.25},
+    {hz: 60, fps: 30, playbackRate: 1.25}, {hz: 75, fps: 60}, {hz: 60, fps: 50}]) {
+    const p = await play(setup);
+    assert(Math.abs(p.status().targetFps - 2 * setup.fps) < .01);
+    assert(p.inferences.length > 0 && p.inferences.every(t => Math.abs(t - .5) < .0001));
+  }
+  // A target the user set is not adjusted.
+  const fixed = await play({hz: 60, fps: 60, target: 120});
+  assert(Math.abs(fixed.status().targetFps - 120) < .01);
+  assert(fixed.inferences.length > 0);
+});
+
+test('the first rate waits for the refresh measurement, but not for long', async () => {
+  const feed = async (p, from, count) => {
+    for (let i = from; i < from + count; i++) { p.frame(Math.round(i * 1e6 / 60)); await settle(); }
+  };
+  const p = await player('auto', {}, true, {hz: 60});
+  await feed(p, 0, 20);
+  assert.equal(p.status().kind, 'warming');
+  p.refresh();
+  await feed(p, 20, 2);
+  assert.equal(p.status().kind, 'original');
+  assert.equal(p.engines.length, 0);
+
+  // Animation frames that do not arrive must not hold up playback.
+  const late = await player('auto', {}, true, {hz: 60});
+  await feed(late, 0, 20);
+  assert.equal(late.engines.length, 0);
+  late.advance(1000);
+  await feed(late, 20, 20);
+  assert(Math.abs(late.status().targetFps - 120) < .01);
+  assert(late.inferences.length > 0);
+  late.refresh();
+  await settle();
+  assert.equal(late.status().kind, 'original');
+  assert(late.engines.length === 1 && late.engines[0].closed);
+  assert(late.frames.every(frame => frame.closed));
+});
+
+test('another display retargets playback, a slower one only when the measurement repeats', async () => {
+  const p = await player('auto', {}, true, {hz: 60});
+  let n = 0;
+  const feed = async count => {
+    for (let i = 0; i < count; i++) { p.frame(Math.round(n++ * 1e6 / 60)); await settle(); }
+  };
+  const measure = () => { p.advance(5000); p.poll(); p.refresh(); };
+  p.refresh();
+  await feed(20);
+  assert.equal(p.status().kind, 'original');
+  p.display.hz = 120;
+  measure();
+  await feed(30);
+  assert(Math.abs(p.status().targetFps - 120) < .01);
+  assert(p.inferences.length > 0);
+  p.display.hz = 60;
+  for (let i = 0; i < 2; i++) { measure(); await feed(4); }
+  assert(Math.abs(p.status().targetFps - 120) < .01);
+  assert.equal(p.outputs.length, 1);
+  measure();
+  await settle();
+  assert.equal(p.status().kind, 'original');
+  assert(p.engines.length === 1 && p.engines[0].closed);
+});
+
+test('the refresh measurement tolerates timestamp jitter and skipped animation frames', async () => {
+  let seed = 11;
+  const random = () => (seed = seed * 48271 % 2147483647) / 2147483647;
+  for (const [hz, jitterMs] of [[60, 2], [120, 1], [144, 1]]) {
+    for (const fps of [hz, hz / 2]) {
+      const p = await player('auto', {}, true, {hz});
+      p.refresh({jitter: () => (2 * random() - 1) * jitterMs, skip: n => n % 4 === 2});
+      for (let i = 0; i < 40; i++) { p.frame(Math.round(i * 1e6 / fps)); await settle(); }
+      if (fps === hz) {
+        assert.equal(p.status().kind, 'original');
+        assert.match(p.status().detail, new RegExp(`화면 주사율 ${hz} Hz`));
+      } else {
+        assert(Math.abs(p.status().targetFps - hz) < .01);
+        assert(p.inferences.length > 0);
+      }
+    }
+  }
 });

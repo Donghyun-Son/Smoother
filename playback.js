@@ -121,10 +121,81 @@
       maxGapUs: Math.max(intervalUs * 1.65, longest * 1.25)};
   }
 
-  function rateFor({intervalUs, errorUs, variable}) {
+  // The display's refresh rate, measured from the timestamps of animation frames. They lie
+  // on a grid of refreshes, give or take a millisecond or two, and a busy page skips some.
+  // Find how many refreshes the timestamps span: one for each animation frame, or more where
+  // that puts the timestamps much closer to a grid. Then fit a line through all of them.
+  let refreshHz = null, refreshProbe = null, probedAt = -Infinity, slower = [];
+  function refreshPeriod(times) {
+    const last = times.length - 1, start = times[0];
+    let period, least = Infinity;
+    for (let refreshes = last; refreshes <= 4 * last; refreshes++) {
+      const candidate = (times[last] - start) / refreshes;
+      let error = 0;
+      for (const time of times) {
+        const n = (time - start) / candidate;
+        error += (n - Math.round(n)) ** 2;
+      }
+      // A finer grid always lies closer to noisy timestamps, so it has to halve the error.
+      if (error < least / 2) { least = error; period = candidate; }
+    }
+    let sn = 0, st = 0, snn = 0, snt = 0;
+    for (const time of times) {
+      const t = time - start, n = Math.round(t / period);
+      sn += n; st += t; snn += n * n; snt += n * t;
+    }
+    return (times.length * snt - sn * st) / (times.length * snn - sn * sn);
+  }
+  function probeRefresh(now) {
+    if (targetPreference !== 'auto' || refreshProbe !== null || now - probedAt < 5000 ||
+        typeof requestAnimationFrame !== 'function') return;
+    probedAt = now;
+    let times = [];
+    const step = time => {
+      // Start over after a pause in rendering, as in a hidden tab.
+      if (times.length && time - times[times.length - 1] > 250) times = [];
+      times.push(time);
+      if (times.length < 14 || time - times[0] < 300) { refreshProbe = requestAnimationFrame(step); return; }
+      refreshProbe = null;
+      let hz = 1000 / refreshPeriod(times);
+      if (!(hz >= 20 && hz <= 500)) return;
+      // Keep the first measurement of a display, so that playback does not follow measurement
+      // noise. A page that for a while renders only every other refresh looks like a slower
+      // display: follow a faster reading at once, and a slower one after three in a row.
+      if (refreshHz && hz < refreshHz * 0.96) {
+        slower.push(hz);
+        if (slower.length < 3) return;
+        hz = Math.max(...slower);
+      } else if (refreshHz && hz <= refreshHz * 1.04) {
+        slower = [];
+        return;
+      }
+      slower = [];
+      refreshHz = hz;
+      if (session?.cadence) session.setCadence(session.cadence);
+    };
+    refreshProbe = requestAnimationFrame(step);
+  }
+  // The first rate of a session waits for a measurement in progress, though not for long:
+  // animation frames may be throttled where video frames are not.
+  function awaitingRefresh(job) {
+    return targetPreference === 'auto' && refreshProbe !== null && !refreshHz &&
+      performance.now() - job.created < 1000;
+  }
+
+  function rateFor({intervalUs, errorUs, variable}, playbackRate) {
     const inputFps = 1e6 / intervalUs;
     const automatic = targetPreference === 'auto';
     let targetFps = automatic ? Math.min(240, inputFps * 2) : targetPreference;
+    // A second of media passes in 1 / playbackRate seconds, in which the display shows this
+    // many frames. Where that leaves no room for more frames than the original has, doubling
+    // only makes frames that are dropped again, so play the original. The margin keeps
+    // 60 fps on a 59.94 Hz display, or an imprecise measurement, from counting as room.
+    // With room for some more frames the target stays double: following the display instead
+    // would interpolate nearly every frame shown, which costs more than doubling does.
+    const shown = automatic && refreshHz ? refreshHz / playbackRate : Infinity;
+    const limited = shown <= inputFps * 1.08;
+    if (limited) targetFps = inputFps;
     let steps = 0;
     const multiple = Math.max(1, Math.round(targetFps / inputFps));
     const aligned = multiple * inputFps;
@@ -136,7 +207,7 @@
     const period = 1e6 / targetFps;
     const bypass = period >= intervalUs - errorUs - 1;
     const snapUs = Math.min(500, 0.025 * period, Math.max(2, (intervalUs - period) / 2));
-    return {inputFps, targetFps, steps, bypass, snapUs};
+    return {inputFps, targetFps, steps, bypass, snapUs, limited};
   }
 
   class Playback {
@@ -155,7 +226,7 @@
       this.sampledCount = 0;
       this.sampledTotalMs = 0;
       this.shown = false;
-      this.lastPresentation = performance.now();
+      this.created = this.lastPresentation = performance.now();
       this.callback = (_, meta) => this.onFrame(meta);
     }
 
@@ -171,9 +242,10 @@
         }, {signal: this.abort.signal});
       }
       this.frameRequest = this.source.requestVideoFrameCallback(this.callback);
+      probeRefresh(this.created);
       const cached = takeWarm(this);
       this.engineReady = cached?.ready;
-      if (cached?.cadence) this.setCadence(cached.cadence);
+      if (cached?.cadence && !awaitingRefresh(this)) this.setCadence(cached.cadence);
       else report('warming', '원본 영상의 프레임률을 측정하는 중입니다.');
     }
 
@@ -191,6 +263,7 @@
       if (this.intervals.length > 12) this.intervals.shift();
       this.sampleCount++;
       if (this.intervals.length < 7 || (this.cadence && (this.intervals.length < 12 || this.sampleCount % 4))) return;
+      if (!this.cadence && awaitingRefresh(this)) return;
       const cadence = estimateInterval(this.intervals);
       if (this.cadence) {
         if (!cadence.settled) return;
@@ -230,7 +303,8 @@
     }
 
     setCadence(cadence, refinement = false) {
-      const next = rateFor(cadence);
+      const playbackRate = this.source.playbackRate;
+      const next = rateFor(cadence, playbackRate);
       const first = !this.cadence;
       const gridChanged = next.steps !== this.steps;
       this.cadence = cadence;
@@ -249,8 +323,11 @@
       if (next.bypass) {
         this.engineReady?.then(engine => engine.close(), () => {});
         this.engineReady = null;
-        report('original', '원본 ' + next.inputFps.toFixed(2) + ' fps가 목표 ' +
-          next.targetFps.toFixed(2) + ' fps에 도달해 원본을 재생합니다.');
+        report('original', next.limited
+          ? '화면 주사율 ' + Math.round(refreshHz) + ' Hz로는 ' + (playbackRate === 1 ? '' : playbackRate + '배속 ') +
+            '원본 ' + next.inputFps.toFixed(2) + ' fps보다 많은 프레임을 표시할 수 없어 원본을 재생합니다.'
+          : '원본 ' + next.inputFps.toFixed(2) + ' fps가 목표 ' +
+            next.targetFps.toFixed(2) + ' fps에 도달해 원본을 재생합니다.');
       } else if (first) {
         this.initialize().catch(error => fail(this, error));
       } else if (gridChanged) {
@@ -452,6 +529,8 @@
     }
 
     monitor() {
+      // The window may move to another display, also while the original plays.
+      probeRefresh(performance.now());
       if (!this.out) return;
       this.view.position();
       const now = performance.now();
