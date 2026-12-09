@@ -21,11 +21,15 @@
     // Limit retained GPU surfaces by both frame count and approximate RGBA size.
     const capacity = Math.max(3, Math.min(24, Math.floor(96 * 1024 * 1024 / (width * height * 4))));
     // The next original has to arrive before the intermediate frames can be
-    // produced. Re-evaluate this delay on sustained changes of source cadence.
-    let leadMs = 45;
+    // produced. Re-evaluate this delay on sustained changes of source cadence,
+    // and lengthen it while frames are ready later than it allows.
+    let leadMs = 45, baseLeadMs = 45, maxLeadMs = 45, inputPeriodMs = 1000 / 30;
+    let slowest = [], slowestNow = -Infinity, intervalEnd = -Infinity, secondEnd = null;
+    let levelNow = -Infinity, levelBefore = -Infinity, levelSince = -Infinity;
+    let started = null, leadSettled = 0;
     const issued = [];
     let writer, stream, timer = null, animation = null, callback;
-    let refreshMs = 1000 / 60, lastRefresh = -Infinity, grid = null;
+    let refreshMs = 1000 / 60, lastRefresh = -Infinity, grid = null, consecutive = false;
     const intervals = [];
     let clockOffset = null, clockAverage = 0, clockRecent = 0, clockReadings = 0, clockTime = -Infinity;
     let stalled = false;
@@ -104,6 +108,7 @@
         // hidden. If none arrives within two refreshes, write from timers
         // until one does.
         if (animation !== null) return;
+        consecutive = performance.now() - lastRefresh < refreshMs;
         animation = requestAnimationFrame(onRefresh);
         timer = setTimeout(() => {
           timer = null;
@@ -119,7 +124,10 @@
         return;
       }
       // Notice when animation frames resume.
-      if (stalled && animation === null && refreshSynced()) animation = requestAnimationFrame(onRefresh);
+      if (stalled && animation === null && refreshSynced()) {
+        consecutive = false;
+        animation = requestAnimationFrame(onRefresh);
+      }
       writeDue(sourceMs);
     }
     function onRefresh(refreshTime) {
@@ -147,11 +155,14 @@
     function refreshGrid(time) {
       const interval = time - lastRefresh;
       lastRefresh = time;
-      if (interval > 3 && interval < 100) {
+      // Callbacks asked for within a refresh of the last one are mostly one
+      // refresh apart. When the queue runs empty, as while frames come late,
+      // the next callback is asked for later and comes several refreshes on:
+      // that distance would pass for a refresh several times as long.
+      if (consecutive && interval > 3 && interval < 100) {
         intervals.push(interval);
         if (intervals.length > 15) intervals.shift();
       }
-      // Callbacks are mostly one refresh apart.
       const typical = [...intervals].sort((a, b) => a - b)[intervals.length >> 1];
       if (grid && intervals.length >= 8 && Math.abs(typical - refreshMs) > refreshMs / 4) grid = null;
       if (grid) {
@@ -267,19 +278,79 @@
     }
     function setInputFps(rate) {
       if (closed || !Number.isFinite(rate) || rate <= 0) return;
-      const inputPeriodMs = 1000 / (rate * playbackRate);
+      inputPeriodMs = 1000 / (rate * playbackRate);
       // Allow up to two output intervals of scheduling jitter. At 30→60 this
       // gives a 65 ms budget; fast sources still use the 45 ms floor. Slow
       // sources always need at least one full input interval for the next pair.
-      leadMs = Math.max(45, inputPeriodMs + 8, Math.min(65, inputPeriodMs + 2 * framePeriodMs));
+      const base = Math.max(45, inputPeriodMs + 8, Math.min(65, inputPeriodMs + 2 * framePeriodMs));
+      // Frames of another cadence are ready at other times: measure again.
+      if (Math.abs(base - baseLeadMs) > 2) {
+        slowest = [];
+        slowestNow = levelNow = levelBefore = -Infinity;
+        leadMs = base;
+      }
+      baseLeadMs = base;
+      maxLeadMs = base + inputPeriodMs;
+      leadMs = Math.min(maxLeadMs, Math.max(baseLeadMs, leadMs));
       wakeProducer?.();
       unschedule();
       pump();
     }
+    // The wait also has to cover how long after its place in the source a
+    // frame is ready here: the next original has to be presented, captured and
+    // interpolated first. Chromium presents a source frame some time before or
+    // after its place on the media clock, a time that drifts through a whole
+    // frame interval in about half a minute, and a slower GPU takes tens of
+    // milliseconds over the rest. A frame also has to be here half a refresh
+    // before it is due, to go out at the refresh nearest that time. With the
+    // fixed wait alone, intermediate frames then come a few milliseconds too
+    // late for seconds on end and show a refresh late or not at all, unevenly
+    // between the originals. Wait for as long as frames kept taking at some
+    // time in the last half minute to minute, never less than the fixed wait,
+    // and at most one input interval more: frames later than that are lost
+    // either way.
+    function settleLead(timestampUs) {
+      const now = performance.now();
+      started ??= now;
+      // Starting up delays the first frames by more than playback does later.
+      if (now - started < 2000) return;
+      const late = (clockNow() - timestampUs / 1000) / playbackRate;
+      const margin = (refreshSynced() && !stalled ? refreshMs / 2 : 0) + 4;
+      if (!(late + margin <= maxLeadMs + framePeriodMs)) return;
+      // The slowest frame of each input interval is the first intermediate
+      // frame after an original. A hitch delays those of a few intervals, a
+      // few times a minute, and waiting for them all would add 10 ms for good.
+      // Take what a fifth of the intervals of a second exceed.
+      if (now >= intervalEnd) {
+        if (slowestNow > -Infinity) slowest.push(slowestNow);
+        slowestNow = -Infinity;
+        intervalEnd = now + 0.75 * inputPeriodMs;
+      }
+      slowestNow = Math.max(slowestNow, late);
+      secondEnd ??= now + 1000;
+      if (now >= secondEnd && slowest.length >= 8) {
+        if (now - levelSince > 30000) {
+          levelBefore = levelNow;
+          levelNow = -Infinity;
+          levelSince = now;
+        }
+        slowest.sort((a, b) => a - b);
+        levelNow = Math.max(levelNow, slowest[Math.floor(slowest.length * 0.8)]);
+        slowest = [];
+        secondEnd = now + 1000;
+      }
+      const wanted = Math.max(levelNow, levelBefore) + margin;
+      // Lengthen at once. Shorten by a millisecond a second, so that the
+      // frames give way one refresh at a time, seconds apart.
+      leadMs = Math.max(baseLeadMs, Math.min(maxLeadMs, wanted), leadMs - Math.max(0, now - leadSettled) / 1000);
+      leadSettled = now;
+    }
     function write(image, timestampUs, durationUs = 1e6 / fps) {
       const ts = Math.round(timestampUs), duration = Math.round(durationUs);
-      if (!Number.isSafeInteger(ts) || !Number.isSafeInteger(duration) || duration <= 0 ||
-          !canWrite(ts)) { dropped++; return false; }
+      const valid = Number.isSafeInteger(ts) && Number.isSafeInteger(duration) && duration > 0;
+      // A frame that comes too late to be accepted says so as well.
+      if (valid && !closed && ts > lastAccepted) settleLead(ts);
+      if (!valid || !canWrite(ts)) { dropped++; return false; }
       try {
         frames.push(new VideoFrame(image, {timestamp: ts, duration, alpha: 'discard'}));
         lastAccepted = ts;

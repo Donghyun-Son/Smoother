@@ -335,6 +335,102 @@ test('a media clock that falls behind at once, as when audio stalls, is followed
   assert(spread(after) < 1000 / 240 + 2, `frames shown over ${spread(after)} ms`);
 });
 
+// Hand over each frame, in order, once it is ready: behind(frame, now) milliseconds after the
+// source passed it. An intermediate frame needs the next original, so it is ready later than
+// the original that follows it. Returns for each frame shown the time on the system clock,
+// less its own time.
+async function paceReadyFrames({hz, seconds, behind}) {
+  const f = fixture({immediateWrites: true, animationFrames: true});
+  const sink = await f.create('lowLatency');
+  const period = 1e6 / 60, shownAt = [];
+  let next = 0, seen = 0;
+  const clock = () => f.context.performance.now();
+  for (let n = 0; n < seconds * hz; n++) {
+    const refresh = (n + 1) * 1000 / hz;
+    for (;;) {
+      const ready = Math.max(clock(), next * period / 1000 + behind(next, clock()));
+      if (ready > refresh) break;
+      f.tick(ready - clock());
+      sink.write({}, 10000000 + Math.round(next * period), Math.round(period));
+      next++;
+    }
+    f.tick(refresh - clock());
+    f.refresh();
+    await settle();
+    for (; seen < f.writes.length; seen++) {
+      const frame = Math.round((f.writes[seen] - 10000000) / period);
+      shownAt.push({now: clock(), frame, original: frame % 2 === 0, late: clock() - (f.writes[seen] - 10000000) / 1000});
+    }
+  }
+  sink.close();
+  return shownAt;
+}
+const intermediatesBehind = ms => frame => frame % 2 ? ms : 20;
+const latest = frames => Math.max(...frames.map(frame => frame.late));
+const earliest = frames => Math.min(...frames.map(frame => frame.late));
+
+test('frames that are ready later than the wait allows lengthen it, to half a refresh more than they take', async () => {
+  for (const hz of [240, 60]) {
+    const refresh = 1000 / hz;
+    // 70 ms is past the 65 ms wait: the intermediate frames would show late, between originals on time.
+    const shown = (await paceReadyFrames({hz, seconds: 8, behind: intermediatesBehind(70)})).filter(frame => frame.now > 4000);
+    assert.equal(shown.length, 240, `${hz} Hz: every frame shows`);
+    assert(spread(shown) < refresh + 0.5, `${hz} Hz: frames ${spread(shown).toFixed(2)} ms apart in lateness`);
+    assert(earliest(shown) > 70 + 4 - 0.5 && latest(shown) < 70 + 4 + refresh + 0.5,
+      `${hz} Hz: shown ${earliest(shown).toFixed(1)} to ${latest(shown).toFixed(1)} ms after their time`);
+  }
+  // Frames that are ready in time leave the wait as it is.
+  const early = (await paceReadyFrames({hz: 240, seconds: 8, behind: intermediatesBehind(50)})).filter(frame => frame.now > 4000);
+  assert(earliest(early) > 65 - 2.6 && latest(early) < 65 + 2.6, `${earliest(early).toFixed(1)} to ${latest(early).toFixed(1)} ms`);
+});
+
+test('a hitch that delays a few frames, or holds up all of them for a second, does not lengthen the wait', async () => {
+  // One frame takes 90 ms, and holds up the two after it.
+  const stray = (await paceReadyFrames({hz: 240, seconds: 8, behind: frame => frame === 301 ? 90 : frame % 2 ? 50 : 20}))
+    .filter(frame => frame.now > 4000);
+  assert(!stray.some(frame => frame.frame === 301));
+  const others = stray.filter(frame => frame.frame < 301 || frame.frame > 303);
+  assert.equal(others.length, 240 - 3);
+  assert(latest(others) < 65 + 2.6, `${latest(others).toFixed(1)} ms`);
+  // The frames of one second are ready 200 ms late: too late for any wait that is allowed.
+  const stalled = (await paceReadyFrames({hz: 240, seconds: 10,
+    behind: frame => frame >= 300 && frame <= 360 ? 200 : frame % 2 ? 50 : 20})).filter(frame => frame.now > 7500);
+  assert.equal(stalled.length, 150);
+  assert(earliest(stalled) > 65 - 2.6 && latest(stalled) < 65 + 2.6,
+    `${earliest(stalled).toFixed(1)} to ${latest(stalled).toFixed(1)} ms`);
+});
+
+test('the wait grows by at most one input interval', async () => {
+  const shown = (await paceReadyFrames({hz: 240, seconds: 8, behind: intermediatesBehind(100)})).filter(frame => frame.now > 4000);
+  const limit = 65 + 1000 / 30;
+  // The intermediate frames are then still late, by less than a frame, and show as they come.
+  assert(shown.some(frame => !frame.original));
+  assert(latest(shown.filter(frame => !frame.original)) < 100 + 2 * 1000 / 240 + 0.5);
+  assert(earliest(shown) > limit - 2.6, `${earliest(shown).toFixed(1)} ms`);
+});
+
+test('the wait shortens again, slowly, after frames have been ready sooner for a minute', async () => {
+  // The intermediate frames take 70 ms from the third to the eighth second, and 40 ms otherwise.
+  const shown = await paceReadyFrames({hz: 120, seconds: 82,
+    behind: (frame, now) => frame % 2 ? (now > 2500 && now < 8000 ? 70 : 40) : 20});
+  const between = (from, to) => shown.filter(frame => frame.now > from && frame.now <= to);
+  const refresh = 1000 / 120, long = 70 + refresh / 2 + 4;
+  // Chromium's own half-minute swing has to come round before the wait can be taken back.
+  const held = between(9000, 60000);
+  assert(earliest(held) > long - refresh / 2 - 0.5 && latest(held) < long + refresh / 2 + 0.5,
+    `held at ${earliest(held).toFixed(1)} to ${latest(held).toFixed(1)} ms`);
+  const back = between(78000, 82000);
+  assert(earliest(back) > 65 - refresh / 2 - 0.5 && latest(back) < 65 + refresh / 2 + 0.5,
+    `back at ${earliest(back).toFixed(1)} to ${latest(back).toFixed(1)} ms`);
+  // On the way, no frame is left out and none shows more than a refresh off its neighbours.
+  const falling = between(60000, 78000);
+  assert(falling.length >= 18 * 60);
+  for (let i = 1; i < falling.length; i++) {
+    assert.equal(falling[i].frame, falling[i - 1].frame + 1);
+    assert(Math.abs(falling[i].late - falling[i - 1].late) < refresh + 0.5, `step at ${falling[i].now.toFixed(0)} ms`);
+  }
+});
+
 test('hidden pages and stalled animation frames still write frames from timers', async () => {
   const hidden = fixture({animationFrames: true});
   hidden.context.document.visibilityState = 'hidden';
