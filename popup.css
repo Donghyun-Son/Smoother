@@ -143,6 +143,8 @@ dt { color: var(--muted); }
 dd { text-align: right; overflow-wrap: anywhere; }
 #stats { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
 .hint { margin-top: 9px; }
+.warning { margin-top: 6px; color: var(--notice); font-size: 12px; font-weight: 600; line-height: 1.55; }
+.warning::before { content: "⚠ " / ""; }
 @media (prefers-reduced-motion: reduce) {
   .switch-track::before, .power-key { transition: none; }
   .power-control:enabled:active .power-key { transform: none; }

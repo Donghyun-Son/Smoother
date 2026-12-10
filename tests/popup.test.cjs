@@ -151,7 +151,7 @@ test('the popup shows the dimensions of each resolution limit and saves or clear
   const p = await popup({}, null);
   const select = p.element('skip-resolution');
   assert.equal(select.disabled, false);
-  assert.equal(select.value, '0');
+  assert.equal(select.value, '2160'); // The default without a saved choice.
   assert.deepEqual(p.options.map(option => option.text), ['480p (854 × 480)', '720p (1280 × 720)',
     '1080p (1920 × 1080)', '1440p (2560 × 1440)', '2160p (3840 × 2160)', '4320p (7680 × 4320)']);
   select.value = '1080';
@@ -164,6 +164,27 @@ test('the popup shows the dimensions of each resolution limit and saves or clear
   select.dispatchEvent(new Event('change'));
   await settle();
   assert.equal(p.stored.skipResolution, 0);
+});
+
+test('a resolution limit above 4K, or no limit, shows a warning', async () => {
+  const p = await popup({}, null);
+  const select = p.element('skip-resolution'), warning = p.element('resolution-warning');
+  const describedBy = warned => warned ? 'resolution-hint resolution-warning' : 'resolution-hint';
+  assert.equal(select.value, '2160');
+  assert.equal(warning.hidden, true);
+  assert.equal(select['aria-describedby'], describedBy(false));
+  for (const [value, warned] of [['4320', true], ['480', false], ['0', true], ['2160', false]]) {
+    select.value = value;
+    select.dispatchEvent(new Event('change'));
+    assert.equal(warning.hidden, !warned, value + ' before saving');
+    await settle();
+    assert.equal(warning.hidden, !warned, value);
+    assert.equal(select['aria-describedby'], describedBy(warned), value);
+  }
+  const noLimit = await popup({skipResolution: 0}, null);
+  assert.equal(noLimit.element('skip-resolution').value, '0');
+  assert.equal(noLimit.element('resolution-warning').hidden, false);
+  assert.equal(text('ko')('resolutionWarning'), '4K를 초과하면 오류가 발생할 수 있습니다.');
 });
 
 test('playback details show source dimensions even when the resolution cutoff skips interpolation', async () => {

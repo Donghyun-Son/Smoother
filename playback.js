@@ -762,7 +762,7 @@
     }
   });
   const defaults = {interpolationEnabled: false, targetFps: 'auto', alignFps: true, outputMode: 'compatibility',
-    skipResolution: 0, disabledSites: []};
+    skipResolution: SmootherResolution.defaultLimit, disabledSites: []};
   function applySettings(prefs) {
     if ('disabledSites' in prefs) {
       const sites = new Set(Array.isArray(prefs.disabledSites) ? prefs.disabledSites : []);

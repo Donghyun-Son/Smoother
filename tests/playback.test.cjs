@@ -247,6 +247,19 @@ test('only source pixel counts above the selected resolution skip interpolation'
   }
 });
 
+test('without a saved limit, interpolation stops above 3840 × 2160, and a saved 0 means no limit', async () => {
+  for (const [preferences, width, height, skip] of [
+    [{}, 3840, 2160, false], [{}, 2160, 3840, false], [{}, 4096, 2160, true], [{skipResolution: 0}, 4096, 2160, false]
+  ]) {
+    const p = await player(60, preferences, false);
+    Object.assign(p.source, {videoWidth: width, videoHeight: height});
+    p.change('interpolationEnabled', true);
+    for (let i = 0; i < 20; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
+    if (skip) assert.equal(p.status().detail, text()('originalResolutionLimit', width, height, 3840, 2160));
+    else assert(p.inferences.length > 0, `${width} × ${height}`);
+  }
+});
+
 test('source resizes and cutoff changes switch between interpolation and the original during playback', async () => {
   const p = await player(60, {skipResolution: 1440}, false);
   let n = 0;

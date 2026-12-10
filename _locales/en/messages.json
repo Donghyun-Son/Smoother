@@ -152,6 +152,9 @@
   "skipResolutionHint": {
     "message": "Videos with more pixels per frame (width × height) than the selected resolution play as the original."
   },
+  "resolutionWarning": {
+    "message": "Above 4K, errors may occur."
+  },
   "checkingTab": {
     "message": "Checking the tab…"
   },
