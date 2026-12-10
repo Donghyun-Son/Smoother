@@ -12,13 +12,36 @@
 
   const group4 = (channels) => Math.ceil(channels / 4);
 
+  // How the invocations of a block's convolution cover its output. A workgroup is an 8 by 8
+  // square of pixels ("tile"), unless a side of the output is not a multiple of 8. There the
+  // squares that hang over the edge leave most of their threads idle: of the 128 threads on a
+  // 10 by 6 layer only 60 have a pixel. Such a layer takes 64 consecutive pixels per workgroup
+  // ("linear"). In a large residual layer an invocation computes two by two pixels ("quad", see
+  // quadShader). Every shape gives the same values as the tiles: on an Apple M4 all outputs of
+  // the network stayed bit-identical at six input sizes, with and without shader-f16, and the
+  // GPU time of a call at 640 by 384, 60 times per second, fell by 0.7 ms, about 5%.
+  const workgroup = (linear) => (linear ? `${WORKGROUP * WORKGROUP}` : `${WORKGROUP}, ${WORKGROUP}`);
+  // Declares ox and oy, the output pixel of the invocation.
+  const pixelOf = (linear) => (linear ? `
+  let pixel = i32(g.x);
+  if (pixel >= d.outW * d.outH) { return; }
+  let ox = pixel % d.outW;
+  let oy = pixel / d.outW;` : `
+  let ox = i32(g.x);
+  let oy = i32(g.y);
+  if (ox >= d.outW || oy >= d.outH) { return; }`);
+  // The smallest residual layer computed in quads. On the M4 the layers of the two finest blocks
+  // at 640 by 384, 3840 and 15360 pixels, ran faster in quads, and those of the other blocks,
+  // 960 pixels and fewer, ran slower.
+  const QUAD_PIXELS = 2048;
+
   // Each invocation computes `groups` consecutive output groups of one pixel, so the input stays
   // in cache for all of them. Large FP32 network inputs otherwise get read again from memory for
   // every output group, which on GPUs with a small cache made the first convolution of the two
   // finest blocks three times slower on an Apple M4. The groups are summed one after another
   // with the same loop as a single group: interleaving them, or even hoisting the input load
   // into a variable, lets the shader compiler round the sums differently.
-  function convShader({ inChannels, outChannels, stride, residual, half, floatInput, groups }) {
+  function convShader({ inChannels, outChannels, stride, residual, half, floatInput, groups, linear }) {
     const ic = group4(inChannels);
     const oc = group4(outChannels);
     const vector = half ? "vec4h" : "vec4f";
@@ -35,11 +58,8 @@ struct Dim { inW: i32, inH: i32, outW: i32, outH: i32 }
 @group(0) @binding(4) var<storage, read_write> dst: array<${vector}>;
 const IC = ${ic};
 const OC = ${oc};
-@compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
-fn main(@builtin(global_invocation_id) g: vec3u) {
-  let ox = i32(g.x);
-  let oy = i32(g.y);
-  if (ox >= d.outW || oy >= d.outH) { return; }
+@compute @workgroup_size(${workgroup(linear)})
+fn main(@builtin(global_invocation_id) g: vec3u) {${pixelOf(linear)}
   let o = i32(g.z)${groups > 1 ? ` * ${groups}` : ""};
   let plane = d.inW * d.inH;
 ${each((k) => `  var ${acc(k)} = extra[${out(k)}];`)}
@@ -62,7 +82,61 @@ ${each((k) => `  ${residual ? `${acc(k)} = ${acc(k)} * extra[OC + ${out(k)}] + v
 }`;
   }
 
-  function transposeShader({ inChannels, half }) {
+  // A residual convolution, two by two output pixels per invocation. The four pixels share each
+  // weight, which is then loaded once instead of four times. Every pixel is still summed tap by
+  // tap and input group by input group, as in convShader. A tap outside the input adds zero
+  // where convShader adds nothing. The layer keeps its size, so a pixel has the same index in
+  // the input and in the output.
+  function quadShader({ inChannels, outChannels, half }) {
+    const ic = group4(inChannels);
+    const oc = group4(outChannels);
+    const vector = half ? "vec4h" : "vec4f";
+    const pixels = [[0, 0], [1, 0], [0, 1], [1, 1]];
+    const four = (line) => pixels.map(([x, y], n) => line(n, x, y)).join("\n");
+    const taps = [0, 1, 2].flatMap((ky) => [0, 1, 2].map((kx) => /* wgsl */ `  {
+    let w = (o * 9 + ${ky * 3 + kx}) * IC;
+${four((n, x, y) => `    let at${n} = row${ky + y} + column${kx + x}; let in${n} = inRow${ky + y} && inColumn${kx + x};`)}
+    for (var i = 0; i < IC; i++) {
+      let m = wt[w + i];
+      let base = i * plane;
+${four((n) => `      acc${n} += vec4f(m * select(${vector}(0.0), src[base + at${n}], in${n}));`)}
+    }
+  }`)).join("\n");
+    return /* wgsl */ `
+${half ? "enable f16;" : ""}
+struct Dim { inW: i32, inH: i32, outW: i32, outH: i32 }
+@group(0) @binding(0) var<uniform> d: Dim;
+@group(0) @binding(1) var<storage, read> src: array<${vector}>;
+@group(0) @binding(2) var<storage, read> wt: array<${half ? "mat4x4h" : "mat4x4f"}>;
+@group(0) @binding(3) var<storage, read> extra: array<vec4f>;
+@group(0) @binding(4) var<storage, read_write> dst: array<${vector}>;
+const IC = ${ic};
+const OC = ${oc};
+@compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
+fn main(@builtin(global_invocation_id) g: vec3u) {
+  let x0 = i32(g.x) * 2;
+  let y0 = i32(g.y) * 2;
+  if (x0 >= d.outW || y0 >= d.outH) { return; }
+  let o = i32(g.z);
+  let plane = d.inW * d.inH;
+  // The four columns and rows of input the pixels read, clamped for the load, and whether each lies inside.
+${[0, 1, 2, 3].map((c) => `  let inColumn${c} = x0 + ${c - 1} >= 0 && x0 + ${c - 1} < d.inW; let column${c} = clamp(x0 + ${c - 1}, 0, d.inW - 1);
+  let inRow${c} = y0 + ${c - 1} >= 0 && y0 + ${c - 1} < d.inH; let row${c} = clamp(y0 + ${c - 1}, 0, d.inH - 1) * d.inW;`).join("\n")}
+  var acc0 = extra[o];
+  var acc1 = acc0;
+  var acc2 = acc0;
+  var acc3 = acc0;
+${taps}
+${four((n, x, y) => `  if (x0 + ${x} < d.outW && y0 + ${y} < d.outH) {
+    let at = (y0 + ${y}) * d.inW + x0 + ${x};
+    var acc = acc${n} * extra[OC + o] + vec4f(src[o * plane + at]);
+    acc = max(acc, acc * 0.2);
+    dst[o * plane + at] = ${vector}(acc);
+  }`)}
+}`;
+  }
+
+  function transposeShader({ inChannels, half, linear }) {
     const ic = group4(inChannels);
     return /* wgsl */ `
 ${half ? "enable f16;" : ""}
@@ -73,11 +147,8 @@ struct Dim { inW: i32, inH: i32, outW: i32, outH: i32 }
 @group(0) @binding(3) var<storage, read> extra: array<vec4f>;
 @group(0) @binding(4) var<storage, read_write> dst: array<vec4f>;
 const IC = ${ic};
-@compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
-fn main(@builtin(global_invocation_id) g: vec3u) {
-  let ox = i32(g.x);
-  let oy = i32(g.y);
-  if (ox >= d.outW || oy >= d.outH) { return; }
+@compute @workgroup_size(${workgroup(linear)})
+fn main(@builtin(global_invocation_id) g: vec3u) {${pixelOf(linear)}
   // Kernel 4, stride 2, padding 1: output = 2 * input + k - 1, so two taps per axis contribute.
   let kx0 = (ox + 1) & 1;
   let ky0 = (oy + 1) & 1;
@@ -333,8 +404,10 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   }
 
   class RifeNetwork {
-    constructor(device, weights, index) {
+    /** With tiles, every layer keeps the tile shape: the reference the other shapes are tested against. */
+    constructor(device, weights, index, tiles = false) {
       this.device = device;
+      this.tiles = tiles;
       // Each block refines the preceding estimate at twice the resolution.
       this.blockScales = [16, 8, 4, 2, 1];
       const half = device.features.has("shader-f16") && typeof Float16Array !== "undefined";
@@ -349,15 +422,17 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
         const floatInput = input === "rgb";
         // Group the block outputs for input reuse. The RGB head keeps its original summation order.
         const groups = input === "block" && group4(outChannels) % 4 === 0 ? 4 : 1;
+        const key = `conv${inChannels}-${outChannels}-${stride}-${residual}-${floatInput}-${groups}`;
         return {
           inChannels,
           outChannels,
           dispatchGroups: group4(outChannels) / groups,
           weight: buffer(packWeights(weights, entry, false, WeightArray)),
           extra: buffer(packExtra(weights, index, `${name}.bias`, residual ? name.replace(/\.conv$/, ".beta") : null, outChannels)),
-          pipeline: this.#pipeline(`conv${inChannels}-${outChannels}-${stride}-${residual}-${floatInput}-${groups}`, () =>
-            convShader({ inChannels, outChannels, stride, residual, half, floatInput, groups }),
-          ),
+          quad: residual && stride === 1 && groups === 1,
+          pipeline: (shape) => this.#pipeline(`${key}-${shape}`, () => (shape === "quad"
+            ? quadShader({ inChannels, outChannels, half })
+            : convShader({ inChannels, outChannels, stride, residual, half, floatInput, groups, linear: shape === "linear" }))),
         };
       };
       const deconv = (name) => {
@@ -367,7 +442,8 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
           outChannels,
           weight: buffer(packWeights(weights, entry, true, WeightArray)),
           extra: buffer(packExtra(weights, index, `${name}.bias`, null, outChannels)),
-          pipeline: this.#pipeline(`deconv${inChannels}`, () => transposeShader({ inChannels, half })),
+          pipeline: (shape) => this.#pipeline(`deconv${inChannels}-${shape}`, () =>
+            transposeShader({ inChannels, half, linear: shape === "linear" })),
         };
       };
       this.layers.head = [
@@ -385,6 +461,8 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
           last: deconv(`${prefix}.lastconv.0`),
         });
       });
+      // The encoder's layers are always tiles. The blocks' shapes follow the size given to configure.
+      for (const layer of this.layers.head) layer.pipeline("tile");
       this.prepFirst = this.#pipeline("prep-first", () => prepShader(true, half));
       this.prepNext = this.#pipeline("prep-next", () => prepShader(false, half));
       this.packPipeline = this.#pipeline("pack", () => PACK_SHADER);
@@ -445,10 +523,12 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       this.blocks = layouts.map((layout, b) => {
         const {w, h, w2, h2, w4, h4, blockScale, carryFeatures, rawChannels} = layout;
         const layer = this.layers.blocks[b];
-        const group = (l, src, dst, dim) => this.#convGroup(l, src, dim, dst);
         const steps = [];
-        const conv = (l, src, dst, dim, outW, outH) =>
-          steps.push(this.#step(l.pipeline, group(l, src, dst, dim), outW, outH, l.dispatchGroups));
+        const conv = (l, src, dst, dim, outW, outH, groups = l.dispatchGroups) => {
+          const shape = this.#shape(l, outW, outH);
+          const pipeline = l.pipeline(shape);
+          steps.push(this.#step(pipeline, this.#convGroup(l, pipeline, src, dim, dst), outW, outH, groups, shape));
+        };
         conv(layer.conv0, scratchA, scratchB, uniform([w, h, w2, h2]), w2, h2);
         conv(layer.conv1, scratchB, scratchA, uniform([w2, h2, w4, h4]), w4, h4);
         const resDim = uniform([w4, h4, w4, h4]);
@@ -458,9 +538,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
           conv(r, src, dst, resDim, w4, h4);
         });
         // The final block contributes only flow and mask.
-        const last = layer.last;
-        steps.push(this.#step(last.pipeline, group(last, scratchA, scratchB, uniform([w4, h4, w2, h2])),
-          w2, h2, group4(rawChannels)));
+        conv(layer.last, scratchA, scratchB, uniform([w4, h4, w2, h2]), w2, h2, group4(rawChannels));
         // At full scale the final shuffle can accumulate flow and replace the mask directly.
         const finishFlow = !carryFeatures && blockScale === 1;
         const shuffle = this.#pipeline(`shuffle-${carryFeatures}-${finishFlow}`, () => shuffleShader(carryFeatures, finishFlow));
@@ -501,9 +579,11 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       const groups = (this.encodeBindGroups ??= new Map());
       let bound = groups.get(rgb);
       if (!bound) {
-        const step = (layer, src, dim, dst, outW, outH) =>
-          this.#step(layer.pipeline, this.#convGroup(layer, src, dim, dst), outW, outH,
+        const step = (layer, src, dim, dst, outW, outH) => {
+          const pipeline = layer.pipeline("tile");
+          return this.#step(pipeline, this.#convGroup(layer, pipeline, src, dim, dst), outW, outH,
             layer.dispatchGroups ?? group4(layer.outChannels));
+        };
         bound = [
           step(head[0], rgb, dim0, scratchA, halfW, halfH),
           step(head[1], scratchA, dimHalf, scratchB, halfW, halfH),
@@ -548,12 +628,22 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       for (const buffer of this.weightBuffers ?? []) buffer.destroy();
     }
 
-    #step(pipeline, group, w, h, z = 1) {
+    #step(pipeline, group, w, h, z = 1, shape = "tile") {
+      if (shape === "linear") return { pipeline, group, x: Math.ceil((w * h) / WORKGROUP ** 2), y: 1, z };
+      // A quad covers two by two pixels.
+      if (shape === "quad") [w, h] = [Math.ceil(w / 2), Math.ceil(h / 2)];
       return { pipeline, group, x: Math.ceil(w / WORKGROUP), y: Math.ceil(h / WORKGROUP), z };
     }
 
-    #convGroup(layer, src, dim, dst) {
-      return this.#group(layer.pipeline, [dim, src, layer.weight, layer.extra, dst]);
+    /** The shape of a block convolution's invocations for an output of w by h. */
+    #shape(layer, w, h) {
+      if (this.tiles) return "tile";
+      if (layer.quad && w * h >= QUAD_PIXELS) return "quad";
+      return w % WORKGROUP || h % WORKGROUP ? "linear" : "tile";
+    }
+
+    #convGroup(layer, pipeline, src, dim, dst) {
+      return this.#group(pipeline, [dim, src, layer.weight, layer.extra, dst]);
     }
 
     #group(pipeline, buffers) {

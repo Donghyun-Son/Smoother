@@ -25,3 +25,9 @@ SHA-256
 engine/rife.js is adapted from the FrameBoost WebGPU implementation, with
 local architecture and mixed-precision changes. MIT, engine/LICENSE-FrameBoost.txt.
 https://github.com/whaleinblack/frameboost/tree/0ae1a56232de98bdba1134e45b7a20af1f89df01
+
+The shapes of the block convolutions in engine/rife.js, 64 consecutive pixels per
+workgroup and two by two pixels per invocation, follow the kernels of Framegen's
+WebGPU runtime (web/rt/rt.js, MIT). The shaders here are written for this
+network's layout and order of summation.
+https://github.com/MONZikWasTaken/Framegen/tree/f897d0a0f878d854f237a31f8368004ca03377db

@@ -72,6 +72,73 @@ async function checkModel(forceFp32) {
   }
 }
 
+// The linear and quad layers of engine/rife.js must give the values of plain tiles, bit for bit.
+async function checkShapes(half) {
+  const {RifeNetwork} = globalThis.FrameBoostRife;
+  const adapter = await navigator.gpu.requestAdapter({powerPreference: 'high-performance'});
+  if (half && !adapter.features.has('shader-f16')) return null;
+  const device = await adapter.requestDevice({requiredFeatures: half ? ['shader-f16'] : []});
+  const errors = [];
+  device.addEventListener('uncapturederror', event => errors.push(event.error.message));
+  const asset = (file, parse) => fetch(chrome.runtime.getURL('engine/models/' + file)).then(response => response[parse]());
+  const weights = new Float32Array(await asset('rife425.bin', 'arrayBuffer')), index = await asset('rife425.json', 'json');
+  const rows = [];
+  try {
+    // 640 by 384 is the size of a 16:9 video. The others put odd counts of tiles and quads on a side.
+    for (const [width, height] of [[640, 384], [576, 448], [256, 192]]) {
+      let seed = width;
+      const noise = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+      // A box that moves over a gradient, with noise on the right half of the picture.
+      const rgb = shift => {
+        const data = new Float32Array(width * height * 4);
+        for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+          const box = (x - shift * 3) % 97 < 40 && (y + shift) % 61 < 25;
+          const grain = x > width / 2 ? noise() * .3 : 0;
+          data.set(box ? [.95, .1, .2] : [x / width + grain, y / height, .3 + grain], (y * width + x) * 4);
+        }
+        const buffer = device.createBuffer({size: data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST});
+        device.queue.writeBuffer(buffer, 0, data);
+        return buffer;
+      };
+      const a = rgb(0), b = rgb(6);
+      const read = async buffer => {
+        const copy = device.createBuffer({size: buffer.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+        const encoder = device.createCommandEncoder();
+        encoder.copyBufferToBuffer(buffer, 0, copy, 0, buffer.size);
+        device.queue.submit([encoder.finish()]);
+        await copy.mapAsync(GPUMapMode.READ);
+        const data = new Uint32Array(copy.getMappedRange().slice(0));
+        copy.destroy();
+        return data;
+      };
+      const outputs = async (network, time) => {
+        network.configure(width, height);
+        network.setTime(time);
+        const frameA = network.createFrameTensor(), frameB = network.createFrameTensor();
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginComputePass();
+        network.run(pass, network.planEncode(a, frameA));
+        network.run(pass, network.planEncode(b, frameB));
+        network.run(pass, network.planInfer(frameA, frameB));
+        pass.end();
+        device.queue.submit([encoder.finish()]);
+        return [await read(network.flow), await read(network.mask), await read(network.features)];
+      };
+      const shaped = new RifeNetwork(device, weights, index), tiled = new RifeNetwork(device, weights, index, true);
+      for (const time of [.5, .3]) {
+        const got = await outputs(shaped, time), want = await outputs(tiled, time);
+        let values = 0, differing = 0;
+        want.forEach((tensor, i) => tensor.forEach((value, at) => { values++; if (got[i][at] !== value) differing++; }));
+        rows.push({size: width + '×' + height, time, values, differing});
+      }
+      const shapes = network => ['tile', 'linear', 'quad'].filter(shape => [...network.pipelines.keys()].some(key => key.endsWith('-' + shape)));
+      rows.push({size: width + '×' + height, shaped: shapes(shaped), tiled: shapes(tiled)});
+      shaped.dispose(); tiled.dispose(); a.destroy(); b.destroy();
+    }
+  } finally { device.destroy(); }
+  return {rows, errors};
+}
+
 async function main() {
   const executablePath = process.argv[2];
   const extension = realpathSync(process.argv[3] || resolve(__dirname, '..'));
@@ -101,6 +168,21 @@ async function main() {
       result.centers.forEach((x, i) => assert(Math.abs(x - (186.5 + i * 3)) <= 1,
         'Interpolated object should advance at the requested time.'));
       console.log(result.name, result.precision, result.centers);
+    }
+    for (const half of [true, false]) {
+      const result = await page.evaluate(checkShapes, half);
+      if (!result) { console.log('Layer shapes: FP16 is not available here.'); continue; }
+      assert.deepEqual(result.errors, [], 'The networks must run without GPU errors.');
+      for (const row of result.rows) {
+        if (row.shaped) {
+          assert.deepEqual(row.tiled, ['tile'], 'The reference network must use tiles only.');
+          assert(row.shaped.includes('linear') && row.shaped.includes('quad'), `${row.size} should use every shape.`);
+        } else {
+          assert(row.values > 0);
+          assert.equal(row.differing, 0, `${row.size} at ${row.time}: every shape must give the values of tiles.`);
+        }
+      }
+      console.log('Layer shapes', half ? 'FP16' : 'FP32', 'match tiles at', [...new Set(result.rows.map(row => row.size))].join(', '));
     }
     await assert.rejects(page.evaluate(() => YTRifeEngine.create(128, 128, 'unknown')),
       /Unsupported RIFE model|지원하지 않는 RIFE 모델/);
