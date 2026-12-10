@@ -23,7 +23,9 @@ function discoveryPage() {
     }
   });
   let hostChecks = 0;
-  const mutations = new Map(), geometry = [];
+  const mutations = new Map(), geometry = [], listeners = [];
+  const listen = document.addEventListener.bind(document);
+  document.addEventListener = (type, fn, options) => { listeners.push({type, fn}); listen(type, fn, options); };
   class HTMLElement {
     constructor(name, parent) {
       this.localName = name;
@@ -60,7 +62,7 @@ function discoveryPage() {
     AbortController, setTimeout() {}, clearTimeout() {}
   };
   runInNewContext(readFileSync(join(__dirname, '..', 'media-sites.js'), 'utf8'), context);
-  return {document, HTMLElement, HTMLVideoElement, mutations, geometry,
+  return {document, HTMLElement, HTMLVideoElement, mutations, geometry, listeners,
     discovery: context.NativeRifeSites, hostChecks: () => hostChecks};
 }
 
@@ -107,6 +109,32 @@ test('moving nodes into an output shadow tree installs no observer or input list
     assert.equal(mutations.has(shadow), false);
     assert.deepEqual(listeners, []);
   }
+});
+
+test('the video the user picked stays picked while the page is hidden, but not after a full disconnect', () => {
+  const {document, HTMLVideoElement, listeners, discovery} = discoveryPage();
+  const large = new HTMLVideoElement('video', document);
+  const small = new HTMLVideoElement('video', document);
+  small.getBoundingClientRect = () => ({left: 0, top: 0, right: 50, bottom: 50});
+  assert.equal(discovery.findVideo(), large);
+  const press = () => listeners.findLast(listener => listener.type === 'pointerdown')
+    .fn({isTrusted: true, type: 'pointerdown', composedPath: () => [small, document]});
+  press();
+  assert.equal(discovery.findVideo(), small);
+  discovery.disconnect({keepChoice: true});
+  assert.equal(discovery.findVideo(), small);
+
+  // A picked video that left the page while it was hidden is no longer preferred.
+  small.isConnected = false;
+  discovery.disconnect({keepChoice: true});
+  assert.equal(discovery.findVideo(), large);
+  small.isConnected = true;
+  assert.equal(discovery.findVideo(), large);
+
+  press();
+  assert.equal(discovery.findVideo(), small);
+  discovery.disconnect();
+  assert.equal(discovery.findVideo(), large);
 });
 
 test('discovery after disconnect uses current layout until its new intersection report arrives', () => {

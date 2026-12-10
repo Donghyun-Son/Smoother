@@ -79,6 +79,8 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
     }},
     YTRifeEngine: {modelName: 'Practical-RIFE v4.25', async create(...args) {
       assert.deepEqual(args, [source.videoWidth, source.videoHeight]);
+      faults.creates = (faults.creates ?? 0) + 1;
+      if (faults.create) throw faults.create;
       const engine = {
         backend: 'WebGPU', modelName: this.modelName, reusable: true, resets: 0,
         async interpolate(a, b, time, fraction) {
@@ -959,6 +961,20 @@ test('a failure that may pass is retried twice, each time after a longer wait', 
   await lose();
   q.advance(2000); q.poll(); await play(20);
   assert.equal(q.engines.length, 3);
+});
+
+test('a failure that trying again cannot change is shown at once and not retried', async () => {
+  const p = await player(60, {}, true, {hz: 60});
+  const feed = async () => {
+    for (let i = 0; i < 20; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  };
+  p.faults.create = Object.assign(Error('The video is larger than this GPU allows.'), {permanent: true});
+  await feed();
+  assert.equal(p.status().kind, 'error');
+  assert.equal(p.status().detail, 'The video is larger than this GPU allows.');
+  p.advance(60000); p.poll(); await feed();
+  assert.equal(p.status().kind, 'error');
+  assert.equal(p.faults.creates, 1);
 });
 
 test('frames that cannot be read and HDR video are not retried', async () => {

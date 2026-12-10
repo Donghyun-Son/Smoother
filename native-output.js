@@ -3,6 +3,8 @@
 (() => {
   "use strict";
   const t = SmootherText;
+  // A failure that trying again cannot change, so playback does not retry it.
+  const permanent = message => Object.assign(new Error(message), { permanent: true });
 
   const ascii = text => Uint8Array.from(text, ch => ch.charCodeAt(0));
   const empty = size => new Uint8Array(size);
@@ -154,7 +156,7 @@
         if ((await VideoEncoder.isConfigSupported(config)).supported) return { config, mime };
       } catch { /* An optional codec may be unavailable in this build. */ }
     }
-    throw new Error(t("encoderUnavailable"));
+    throw permanent(t("encoderUnavailable"));
   }
 
   function supportsDirect() {
@@ -166,7 +168,7 @@
     signal?.throwIfAborted();
     if (!video || !Number.isInteger(width) || !Number.isInteger(height) ||
         width < 2 || height < 2 || !Number.isFinite(fps) || fps < 1 || fps > 240) {
-      throw new Error(t("outputConfigInvalid"));
+      throw permanent(t("outputConfigInvalid"));
     }
     let outputFallback = null;
     if (outputMode === "lowLatency") {
@@ -185,7 +187,7 @@
 
   async function createMse({video, width, height, fps, playbackRate = 1, onError, signal}, outputFallback) {
     if (!globalThis.MediaSource || !globalThis.VideoEncoder || !globalThis.VideoFrame) {
-      throw new Error(t("webcodecsUnavailable"));
+      throw permanent(t("webcodecsUnavailable"));
     }
     const { config, mime } = await chooseCodec(width, height, fps);
     signal?.throwIfAborted();

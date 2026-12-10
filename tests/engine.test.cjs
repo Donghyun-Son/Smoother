@@ -36,3 +36,9 @@ test('a small picture is not enlarged beyond the network grid', () => {
   assert.deepEqual(size(100, 50), [128, 64]);
   assert.deepEqual(size(16, 16), [64, 64]);
 });
+
+test('an unsupported model or video size is marked as a failure that cannot pass', async () => {
+  for (const args of [[1920, 1080, '4.9'], [0, 1080], [1920.5, 1080]]) {
+    await assert.rejects(context.YTRifeEngine.create(...args), error => error.permanent === true);
+  }
+});

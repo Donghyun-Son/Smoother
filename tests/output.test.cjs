@@ -142,6 +142,39 @@ test('large direct surfaces share a 96 MiB budget, including the frame being wri
   }
 });
 
+test('an invalid output size or a system without an encoder is marked as a failure that cannot pass', async () => {
+  const f = fixture();
+  await assert.rejects(f.context.YTRifeNativeOutput.create({video: f.video, width: 1, height: 1080, fps: 60}),
+    error => error.permanent === true);
+  f.context.VideoEncoder.isConfigSupported = async () => ({supported: false});
+  await assert.rejects(f.create('compatibility'), error => error.permanent === true && /encoder/i.test(error.message));
+});
+
+test('a new input rate does not end a wait for a surface that is still in use', async () => {
+  const f = fixture({width: 5120, height: 2880}), sink = await f.create('lowLatency');
+  assert(sink.write({}, 10000000, 16667));
+  let result;
+  sink.waitForSlot(10016667).then(value => { result = value; });
+  sink.setInputFps(24);
+  await settle();
+  assert.equal(result, undefined);
+  f.tick(65); // The first frame goes to the writer and still holds the only surface.
+  await settle();
+  assert.equal(result, undefined);
+  f.release(); await settle();
+  assert.equal(result, true);
+  assert(sink.write({}, 10016667, 16667));
+
+  // Without a free surface the wait still ends at the deadline.
+  let late;
+  sink.waitForSlot(10033333).then(value => { late = value; });
+  sink.setInputFps(30);
+  f.tick(40); await settle();
+  assert.equal(late, false);
+  sink.close(); await settle();
+  assert(f.frames.every(frame => frame.closed));
+});
+
 test('a frame larger than 96 MiB switches to compatibility before creating a track', async () => {
   const f = fixture({width: 7680, height: 4320});
   let tracks = 0;

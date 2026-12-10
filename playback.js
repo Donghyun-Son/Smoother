@@ -56,9 +56,10 @@
     else report('waiting', t('retrySoon', lastFailure.detail));
   }
   function fail(job, error) {
-    // Frames that a page does not let us read stay unreadable.
+    // Frames that a page does not let us read stay unreadable, and a video or system the
+    // engine or encoder cannot handle stays so.
     conclude(job, error?.original ? 'original' : 'error', reason(error),
-      !error?.original && error?.name !== 'SecurityError');
+      !error?.original && !error?.permanent && error?.name !== 'SecurityError');
   }
   function discardWarm() {
     if (!warm) return;
@@ -678,7 +679,7 @@
   function reconcile() {
     if (document.hidden) {
       watch(null);
-      NativeRifeSites.disconnect();
+      NativeRifeSites.disconnect({keepChoice: true});
       return idle(t('tabHidden'));
     }
     const source = NativeRifeSites.findVideo();

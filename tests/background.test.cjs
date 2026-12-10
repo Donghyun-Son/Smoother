@@ -343,3 +343,9 @@ test('access that the popup asked for turns the effect on, other access does not
   assert.equal(partial.local.interpolationEnabled, false);
   assert.equal(partial.toolbar.text, 'OFF');
 });
+
+test('pages reach the model files only through a per-session address, not the extension ID', () => {
+  const manifest = JSON.parse(readFileSync(join(__dirname, '..', 'manifest.json'), 'utf8'));
+  assert.notEqual(manifest.web_accessible_resources.length, 0);
+  for (const entry of manifest.web_accessible_resources) assert.equal(entry.use_dynamic_url, true);
+});

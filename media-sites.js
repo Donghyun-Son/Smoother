@@ -175,6 +175,8 @@
 
   function findVideo() {
     if (!geometry) {
+      // A choice kept while the page was hidden may have left the page since.
+      if (preferred && (!preferred.isConnected || preferred.ownerDocument !== document)) preferred = null;
       intersections = new WeakMap();
       geometry = new IntersectionObserver((entries, observer) => {
         if (observer !== geometry) return;
@@ -204,7 +206,8 @@
     return best;
   }
 
-  function disconnect() {
+  // A hidden page keeps the video the user picked, so that the same one plays on return.
+  function disconnect({keepChoice = false} = {}) {
     clearTimeout(sweepTimer);
     if (sweepRequest != null) cancelIdleCallback(sweepRequest);
     for (const {observer, events} of roots.values()) {
@@ -216,7 +219,7 @@
     videos.clear();
     geometry = null;
     intersections = null;
-    preferred = null;
+    if (!keepChoice) preferred = null;
     needsPruning = false;
   }
 

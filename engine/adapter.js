@@ -114,18 +114,21 @@
     return response[parse]();
   }
 
+  // A failure that trying again cannot change, so playback does not retry it.
+  const permanent = (message) => Object.assign(new Error(message), { permanent: true });
+
   async function create(width, height, requestedModel = modelId) {
     if (requestedModel !== modelId) {
-      throw new Error(t("modelUnsupported"));
+      throw permanent(t("modelUnsupported"));
     }
     if (![width, height].every((n) => Number.isInteger(n) && n > 0)) {
-      throw new Error(t("videoSizeInvalid"));
+      throw permanent(t("videoSizeInvalid"));
     }
     const requestAdapter = () => navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
     const adapter = await requestAdapter();
     if (!adapter) throw new Error(t("webgpuUnavailable"));
     if (width > adapter.limits.maxTextureDimension2D || height > adapter.limits.maxTextureDimension2D) {
-      throw new Error(t("textureTooLarge"));
+      throw permanent(t("textureTooLarge"));
     }
     const [bytes, index] = await Promise.all([
       loadAsset("rife425.bin", "arrayBuffer"), loadAsset("rife425.json", "json"),
@@ -134,7 +137,7 @@
         index["encode.cnn3.weight"]?.shape[1] !== 4 ||
         index["block4.conv0.0.0.weight"]?.shape[1] !== 28 ||
         index["block4.lastconv.0.weight"]?.shape[1] !== 52) {
-      throw new Error(t("modelFileInvalid", modelName));
+      throw permanent(t("modelFileInvalid", modelName));
     }
     const weights = new Float32Array(bytes);
     if (adapter.features.has("shader-f16") && typeof Float16Array !== "undefined") {

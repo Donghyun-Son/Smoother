@@ -259,16 +259,24 @@
     // its presentation deadline. No VideoFrame is allocated for a waiting tick.
     function waitForSlot(timestampUs) {
       if (canWrite(timestampUs)) return Promise.resolve(true);
-      const remaining = dueInMs(timestampUs);
-      if (closed || wakeProducer || !(timestampUs > lastAccepted && remaining > 0)) return Promise.resolve(false);
+      if (closed || wakeProducer || !(timestampUs > lastAccepted && dueInMs(timestampUs) > 0)) return Promise.resolve(false);
       return new Promise(resolve => {
-        const timeout = setTimeout(() => finish(false), Math.ceil(remaining));
+        let timeout;
         function finish(available) {
           clearTimeout(timeout);
           wakeProducer = null;
           resolve(available);
         }
-        wakeProducer = () => finish(canWrite(timestampUs) && dueInMs(timestampUs) >= 0);
+        // Called when a surface may have come free or the deadline may have moved,
+        // as on a new input rate. A queue that is still full keeps the wait going.
+        wakeProducer = () => {
+          clearTimeout(timeout);
+          const remaining = dueInMs(timestampUs);
+          if (closed || !(remaining >= 0)) finish(false);
+          else if (canWrite(timestampUs)) finish(true);
+          else timeout = setTimeout(() => finish(false), Math.ceil(remaining));
+        };
+        wakeProducer();
       });
     }
     function setInputFps(rate) {
