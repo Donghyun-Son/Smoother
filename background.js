@@ -84,7 +84,7 @@ async function addToOpenTabs() {
   }
 }
 
-async function apply() {
+async function apply(renew = false) {
   const [{interpolationEnabled}, granted, registered] = await Promise.all([
     chrome.storage.local.get({interpolationEnabled: false}),
     chrome.permissions.contains(sites),
@@ -106,14 +106,22 @@ async function apply() {
     await chrome.storage.local.set({interpolationEnabled: false});
   }
   if (wanted) await chrome.storage.session.remove('accessLost');
-  if (wanted && !registered.length) {
+  // After an update, register anew rather than trust what the earlier version left. A
+  // registration that lists the same files but no longer reaches pages would otherwise stay,
+  // with the toolbar showing ON.
+  let present = registered.length > 0;
+  if (wanted && renew && present) {
+    await chrome.scripting.unregisterContentScripts({ids: [id]});
+    present = false;
+  }
+  if (wanted && !present) {
     await chrome.scripting.registerContentScripts([{id, matches: sites.origins, js: scripts, allFrames: true,
       matchOriginAsFallback: true, runAt: 'document_idle'}]);
     await addToOpenTabs();
   } else if (wanted && registered[0].js?.join() !== scripts.join()) {
     await chrome.scripting.updateContentScripts([{id, js: scripts}]);
     await addToOpenTabs();
-  } else if (!wanted && registered.length) {
+  } else if (!wanted && present) {
     await chrome.scripting.unregisterContentScripts({ids: [id]});
   }
   await toolbarUpdate;
@@ -121,15 +129,16 @@ async function apply() {
 
 // One change at a time: events can follow each other faster than a change completes.
 let pending = Promise.resolve();
-function sync() {
-  pending = pending.then(apply).catch(error => console.warn('Smoother could not update its page scripts.', error));
+function sync(renew = false) {
+  pending = pending.then(() => apply(renew)).catch(error => console.warn('Smoother could not update its page scripts.', error));
   return pending;
 }
 
-// An update can drop the registration, and a restart can find access withdrawn.
-chrome.runtime.onInstalled.addListener(sync);
-chrome.runtime.onStartup.addListener(sync);
-chrome.permissions.onRemoved.addListener(sync);
+// An update can drop the registration or leave the earlier version's, which is replaced.
+// A restart can find access withdrawn.
+chrome.runtime.onInstalled.addListener(() => sync(true));
+chrome.runtime.onStartup.addListener(() => sync());
+chrome.permissions.onRemoved.addListener(() => sync());
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.interpolationEnabled) sync();
 });

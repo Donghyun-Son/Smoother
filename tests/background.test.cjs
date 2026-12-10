@@ -312,6 +312,33 @@ test('an update refreshes a saved script list before adding it to missing frames
   assert.equal(b.browser.query, undefined);
 });
 
+test('an update replaces a registration that already lists the current scripts', async () => {
+  const tab = {id: 1, frames: [false, true]};
+  const b = await background({enabled: true, granted: true, tabs: [tab]});
+  await b.fire('startup');
+  const [earlier] = b.browser.scripts;
+  assert.deepEqual(b.added.map(({frames}) => frames), [[0]]);
+  // The updated extension's scripts run apart from the ones that the earlier version left in a page.
+  tab.frames = [false, false];
+  await b.fire('installed', {reason: 'update'});
+  const [renewed] = b.browser.scripts;
+  assert.equal(b.browser.scripts.length, 1);
+  assert.notEqual(renewed, earlier);
+  assert.deepEqual(Array.from(renewed.js), Array.from(earlier.js));
+  assert.deepEqual(b.added.map(({frames}) => frames), [[0], [0, 1]]);
+  assert.equal(b.toolbar.text, 'ON');
+  // A restart keeps the registration.
+  await b.fire('startup');
+  assert.equal(b.browser.scripts[0], renewed);
+  assert.equal(b.added.length, 2);
+
+  // While the effect is off, an update registers nothing.
+  const off = await background({granted: true, tabs: [{id: 1, frames: [false]}]});
+  await off.fire('installed', {reason: 'update'});
+  assert.deepEqual(off.browser.scripts, []);
+  assert.deepEqual(off.added, []);
+});
+
 test('access that the popup asked for turns the effect on, other access does not', async () => {
   const asked = await background({tabs: [{id: 1, frames: [false]}]});
   asked.session.enableRequested = asked.browser.now - 5000;
