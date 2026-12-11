@@ -212,13 +212,17 @@ function render(state) {
   const [mode, title, detail] = playbackStatus(state);
   byId('status-card').dataset.state = mode;
   showText('status-title', title);
-  showDetail([detail, mode !== 'off' && state?.outputFallback].filter(Boolean).join(' '));
+  const diagnostics = mode === 'off' ? undefined : state;
+  showDetail([detail, diagnostics?.engineFallback, diagnostics?.outputFallback].filter(Boolean).join(' '));
   byId('live-rates').hidden = mode !== 'active';
   if (mode === 'active') {
     showText('source-rate', formatRate(state.inputFps));
     showText('output-rate', formatRate(state.outputFps, 1));
   }
-  const diagnostics = mode === 'off' ? undefined : state;
+  const model = byId('model');
+  model.dataset.active = String(!!diagnostics?.modelName);
+  showText('model-label', t(diagnostics?.modelName ? 'activeModel' : 'labelModel'));
+  showText('model', diagnostics?.modelName || model.dataset.preferred || SmootherModel.name);
   showText('source-resolution', diagnostics?.width > 0 && diagnostics.height > 0
     ? diagnostics.width + ' × ' + diagnostics.height : '—');
   const backend = diagnostics?.backendName ? [diagnostics.backendName, diagnostics.precision].filter(Boolean).join(' · ')

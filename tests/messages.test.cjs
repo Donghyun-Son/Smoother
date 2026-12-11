@@ -12,7 +12,7 @@ const locale = name => JSON.parse(read(`_locales/${name}/messages.json`));
 const manifest = JSON.parse(read('manifest.json'));
 // The background script names the scripts that run in pages.
 const pageScripts = [...read('background.js').matchAll(/'([\w\/.-]+\.js)'/g)].map(match => match[1]);
-const uiPages = [manifest.action.default_popup, manifest.options_ui.page];
+const uiPages = [manifest.action.default_popup, manifest.options_ui.page, 'models.html'];
 const uiScripts = uiPages.flatMap(page => [...read(page).matchAll(/<script[^>]* src="([^"]+)"/g)].map(match => match[1]));
 const scripts = [...new Set([manifest.background.service_worker, 'background.js', ...uiScripts, ...pageScripts])];
 

@@ -87,6 +87,20 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
         }
       };
     }},
+    SmootherVfgEngine: {
+      nameFor: id => id === 'vfg-small' ? 'VFG Small' : 'VFG High',
+      async create(w, h, id) {
+        faults.vfgCreates = (faults.vfgCreates || 0) + 1;
+        if (faults.vfgWait) await faults.vfgWait;
+        if (faults.vfgStart) throw faults.vfgStart;
+        const engine = await context.YTRifeEngine.create(w, h);
+        const interpolate = engine.interpolate;
+        return Object.assign(engine, {isVfg: true, modelName: this.nameFor(id), async interpolate(...args) {
+          if (faults.vfgRun) throw faults.vfgRun;
+          return interpolate.apply(this, args);
+        }});
+      }
+    },
     YTRifeEngine: {modelName: 'Practical-RIFE v4.25', async create(...args) {
       assert.deepEqual(args, [source.videoWidth, source.videoHeight]);
       faults.creates = (faults.creates ?? 0) + 1;
@@ -453,6 +467,83 @@ test('legacy model preferences are ignored at startup and during playback', asyn
   assert.equal(p.engines.length, 1);
   assert(!p.engines[0].closed);
   assert.equal(p.outputs.length, 1);
+});
+
+test('switching VFG engines, replacing weights while paused and returning to RIFE discard old devices', async () => {
+  const p = await player(60, {interpolationEngine: 'vfg-small', alignFps: false});
+  let n = 0;
+  async function feed() {
+    for (let i = 0; i < 20; i++) { p.frame(Math.round(n++ * 1e6 / 24)); await settle(); }
+    p.poll();
+  }
+  await feed();
+  assert.equal(p.status().modelName, 'VFG Small');
+  assert(p.inferences.some(t => Math.abs(t - 0.4) < 0.001));
+  p.change('interpolationEngine', 'vfg-high');
+  await feed();
+  assert.equal(p.status().modelName, 'VFG High');
+  assert(p.engines[0].closed);
+  p.source.paused = true; p.event('pause'); await settle();
+  p.change('vfgRevision', 'new-weights'); await settle();
+  assert(p.engines[1].closed);
+  p.source.paused = false; p.event('playing'); p.poll();
+  await feed();
+  assert.equal(p.faults.vfgCreates, 3);
+  p.change('interpolationEngine', 'rife');
+  await feed();
+  assert(p.engines[2].closed);
+  assert.equal(p.status().modelName, 'Practical-RIFE v4.25');
+  assert.equal(p.status().engineFallback, null);
+  p.change('vfgRevision', 'irrelevant');
+  await feed();
+  assert.equal(p.engines.length, 4);
+});
+
+test('VFG load and inference failures switch to RIFE once, then retry on model replacement', async () => {
+  for (const [code, key] of [['missing', 'vfgMissing'], ['size', 'vfgSize'], ['unsupported', 'vfgUnsupported'],
+    ['other', 'vfgFailed'], ['runtime', 'vfgFailed']]) {
+    const p = await player(60, {interpolationEngine: 'vfg-high'});
+    const error = Object.assign(Error('simulated'), {code});
+    if (code === 'runtime') p.faults.vfgRun = error;
+    else p.faults.vfgStart = error;
+    let n = 0;
+    async function feed() {
+      for (let i = 0; i < 25; i++) { p.frame(Math.round(n++ * 1e6 / 30)); await settle(); }
+      p.poll();
+    }
+    await feed();
+    assert.equal(p.status().modelName, 'Practical-RIFE v4.25', code);
+    assert.equal(p.status().engineFallback, text()(key));
+    assert.equal(p.status().kind, 'running');
+    assert.equal(p.faults.vfgCreates, 1);
+    if (code === 'runtime') assert(p.engines[0].closed);
+    p.faults.vfgRun = p.faults.vfgStart = null;
+    p.change('vfgRevision', 'replacement');
+    await feed();
+    assert.equal(p.status().modelName, 'VFG High');
+    assert.equal(p.status().engineFallback, null);
+    assert.equal(p.faults.vfgCreates, 2);
+    p.change('interpolationEnabled', false);
+    await settle();
+    assert(p.frames.every(frame => frame.closed));
+  }
+});
+
+test('an interrupted VFG load can still fall back after a quick pause and resume', async () => {
+  const p = await player(60, {interpolationEngine: 'vfg-small'});
+  let release;
+  p.faults.vfgWait = new Promise(done => { release = done; });
+  p.faults.vfgStart = Object.assign(Error('no weights'), {code: 'missing'});
+  for (let n = 0; n < 18; n++) { p.frame(Math.round(n * 1e6 / 30)); await settle(); }
+  assert.equal(p.faults.vfgCreates, 1);
+  p.source.paused = true; p.event('pause');
+  p.source.paused = false; p.event('playing'); p.poll();
+  release(); await settle();
+  for (let n = 18; n < 40; n++) { p.frame(Math.round(n * 1e6 / 30)); await settle(); }
+  p.poll();
+  assert.equal(p.status().modelName, 'Practical-RIFE v4.25');
+  assert.equal(p.status().engineFallback, text()('vfgMissing'));
+  assert.equal(p.status().kind, 'running');
 });
 
 test('gaps, encoder pressure, pending frames and a live target change', async () => {
@@ -872,8 +963,8 @@ test('the refresh measurement tolerates timestamp jitter and skipped animation f
 });
 
 // Play seconds of a 60 fps source on a fixed 120 fps target, sampling the output once a second.
-async function monitored() {
-  const p = await player(120, {}, true, {hz: 60});
+async function monitored(prefs = {}) {
+  const p = await player(120, prefs, true, {hz: 60});
   let n = 0;
   const feed = async (count, step = 1) => {
     for (let i = 0; i < count; i++) { p.frame(Math.round((n += step) * 1e6 / 60), step); await settle(); }
@@ -885,6 +976,20 @@ async function monitored() {
   await second();
   return {p, feed, second};
 }
+
+test('sustained VFG overload tries RIFE before giving up on interpolation', async () => {
+  const {p, second, feed} = await monitored({interpolationEngine: 'vfg-small'});
+  let shown = p.writes.length;
+  for (let i = 0; i < 3; i++) { p.present(shown += 40); await second(); }
+  p.present(null);
+  await feed(24);
+  p.poll();
+  assert(p.engines[0].closed);
+  assert.equal(p.status().modelName, 'Practical-RIFE v4.25');
+  assert.equal(p.status().engineFallback, text()('vfgOverloaded'));
+  assert.equal(p.status().kind, 'running');
+  assert.equal(p.faults.vfgCreates, 1);
+});
 
 test('the toolbar publishes measured visible output, never the target or a covered player', async () => {
   const {p, second} = await monitored();

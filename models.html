@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Manage VFG models | Smoother</title>
+  <link rel="icon" href="icons/icon-32.png">
+  <link rel="stylesheet" href="ui.css">
+  <link rel="stylesheet" href="sites.css">
+  <link rel="stylesheet" href="models.css">
+  <script defer src="messages.js"></script>
+  <script defer src="engine/model-store.js"></script>
+  <script defer src="models.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand"><img src="icons/icon-48.png" alt="" width="36" height="36"><span>Smoother</span></div>
+    <a id="privacy-link" href="store/privacy.html" data-i18n="privacyPolicy">Privacy policy</a>
+  </header>
+  <main>
+    <h1 data-i18n="manageModels">Manage VFG models</h1>
+    <p class="intro" data-i18n="modelInstructions">Choose both files for a model at once. Select the model in the popup under Playback settings.</p>
+    <p class="notice" data-i18n="modelRights">Only import files you have permission to use. Smoother keeps a copy in this browser profile. Removing a model leaves the original files intact.</p>
+    <section data-model="vfg-small" aria-labelledby="small-title">
+      <div>
+        <h2 id="small-title">VFG Small</h2>
+        <p class="status"></p>
+      </div>
+      <div class="actions">
+        <input type="file" accept=".bin,.json" multiple hidden>
+        <button type="button" class="import" aria-labelledby="import-small small-title" aria-describedby="small-files" disabled><span id="import-small" data-i18n="importModel">Import</span></button>
+        <button type="button" class="remove" aria-labelledby="remove-small small-title" hidden><span id="remove-small" data-i18n="removeModel">Remove</span></button>
+      </div>
+      <div class="files" id="small-files"><code>vfg-small.bin</code><code>vfg-small.json</code></div>
+    </section>
+    <section data-model="vfg-high" aria-labelledby="high-title">
+      <div>
+        <h2 id="high-title">VFG High</h2>
+        <p class="status"></p>
+      </div>
+      <div class="actions">
+        <input type="file" accept=".onnx" multiple hidden>
+        <button type="button" class="import" aria-labelledby="import-high high-title" aria-describedby="high-files" disabled><span id="import-high" data-i18n="importModel">Import</span></button>
+        <button type="button" class="remove" aria-labelledby="remove-high high-title" hidden><span id="remove-high" data-i18n="removeModel">Remove</span></button>
+      </div>
+      <div class="files" id="high-files">
+        <span data-i18n="matchingHighFiles">Both FP16 files must use the same resolution.</span>
+        <code>vfg_ema32_backbone_&lt;WxH&gt;_fp16.onnx</code><code>vfg_ema32_flow_&lt;WxH&gt;_fp16.onnx</code>
+      </div>
+    </section>
+    <p id="save-error" role="alert"></p>
+    <p id="feedback" role="status"></p>
+    <button type="button" id="retry" data-i18n="retrySites" hidden>Try again</button>
+  </main>
+</body>
+</html>

@@ -16,7 +16,7 @@
   <main>
     <p><a href="privacy.ko.html" lang="ko" hreflang="ko">한국어</a></p>
     <h1>Smoother Privacy Policy</h1>
-    <p>Last updated <time datetime="2026-12-10">10 December 2026</time></p>
+    <p>Last updated <time datetime="2026-12-12">12 December 2026</time></p>
     <p>Smoother generates in-between frames on your device to make motion in web video smoother. It does not send video or playback information to the developer's servers or to third parties.</p>
 
     <h2>Information processed during playback</h2>
@@ -24,12 +24,17 @@
     <p>To choose the player to interpolate and to show the original controls, it checks the pointer position and the keys that control playback. When captions are on, it reads the text and placement of the caption being shown and shows the same caption over the interpolated video. These operations and captions are not recorded.</p>
     <p>It checks the source resolution against the limit you choose and interpolates video frames on the device's GPU. The popup shows the source resolution, frame rate, interpolation time and number of generated frames. It measures the display's refresh rate to know whether the display can show more frames. Smoother does not store copies of video or a viewing history.</p>
 
-    <h2>Stored settings and how to delete them</h2>
-    <p>In the extension storage of this Chrome profile, Smoother stores your playback settings and the list of domains of the sites for which you turned interpolation off. The playback settings are whether interpolation is on, the target frame rate (FPS), whether to snap the target to a multiple of the original FPS, the output method, and your selected maximum interpolation resolution. Turning off “Use on this site” in the popup adds that site's domain to the list, and turning it on again removes it. In “Manage sites”, choose “Turn back on” to remove a saved domain from the list. You can change the settings or turn interpolation off in the popup at any time. When you remove Smoother, Chrome deletes its local extension data.</p>
+    <h2>Stored settings and model files</h2>
+    <p>Smoother saves playback settings and the list of sites where you turned interpolation off in this browser profile’s local extension storage. Settings include whether interpolation is on, the selected model, target frame rate (FPS), whether to align the target to a multiple of the original FPS, output method and maximum interpolation resolution. You can change these settings in the popup.</p>
+    <p>The extension includes the RIFE model and the code for processing video. If you import a VFG model, Smoother saves copies of the files, installation status and any fixed model dimensions in the extension’s local database (IndexedDB) in this browser profile. When you import, replace or remove a model, Smoother updates a local revision identifier so open tabs can pick up the change. Smoother does not upload these files or sync them across devices.</p>
+
+    <h2>How to delete stored data</h2>
+    <p>Open “Playback settings” → “Manage VFG models” and choose “Remove” to delete a local copy. Switching back to RIFE keeps imported models until you remove or replace them. Your original files stay intact. Uninstalling Smoother deletes the extension’s local settings and imported copies.</p>
+    <p>Turning off “Use on this site” in the popup adds that site's domain to the list, and turning it on again removes it. In “Manage sites”, choose “Turn back on” to remove a saved domain from the list.</p>
     <p>When “Turn all back on” clears the list, Smoother saves the affected domains and an identifier for that action in the same profile. You can undo the last bulk change even after reopening “Manage sites”. Setting a site individually removes its domain from the undo record. Undoing the change or removing its last domain clears the record. The next bulk change replaces it. Both the bulk change and its undo run locally, without network requests.</p>
 
     <h2>Use and sharing</h2>
-    <p>Smoother uses this information only for frame interpolation, for showing the playback status and for keeping your settings. It does not use or share it for advertising, usage analysis or sale. The model and the code that runs are included in the extension. Smoother complies with the Limited Use requirements of the Chrome Web Store User Data Policy.</p>
+    <p>Smoother uses this information only for frame interpolation, for showing the playback status and for keeping your settings. It does not track your activity or use or share this information for advertising, usage analysis or sale. Smoother complies with the Limited Use requirements of the Chrome Web Store User Data Policy.</p>
 
     <h2>Contact</h2>
     <p>You can ask the developer, Donghyun Son, about the handling of personal information. Questions are public, so leave out video addresses and personal information. <a href="https://github.com/Donghyun-Son/Smoother/issues">Smoother issue tracker</a></p>

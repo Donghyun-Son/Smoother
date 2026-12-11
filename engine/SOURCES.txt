@@ -31,3 +31,33 @@ workgroup and two by two pixels per invocation, follow the kernels of Framegen's
 WebGPU runtime (web/rt/rt.js, MIT). The shaders here are written for this
 network's layout and order of summation.
 https://github.com/MONZikWasTaken/Framegen/tree/f897d0a0f878d854f237a31f8368004ca03377db
+
+Optional VFG Small
+https://github.com/wyanzhao/webgpu-vsr/tree/563dcb6593d49c1f13968091d3d5e85baece30ec
+MIT, engine/LICENSE-WebGPU-VSR.txt, copyright 2026 Yanzhao Wang
+engine/vfg-small.js is a bundled adaptation of the FGX_Small pipeline,
+its WGSL stages and the tensor packer. Smoother also checks for abrupt
+full-frame changes and holds the previous original until the cut.
+tools/build-vfg-small.cjs pins
+the source files and esbuild version and includes the Smoother adapter.
+The upstream weights and their manifest are excluded from that license
+and are not distributed with Smoother. Model import checks their hashes.
+
+Optional VFG High
+The application accepts self-contained, static-shape FP16 EMA32 backbone
+and flow graphs. The input/output names and tensor shapes correspond to
+the split graph convention documented at
+https://github.com/Likely7/AMD-RTX-VFG-Turbo/blob/792213e19ef9e107e1dd50df4bdd8339b5577739/tools/export_vfg_ema32_onnx.py
+No exporter, model, SDK or native library from that project is included.
+The WebGPU input, composition and scene-cut passes are Smoother code.
+
+ONNX Runtime Web 1.31.1, MIT, engine/ort/LICENSE and engine/ort/ThirdPartyNotices.txt
+https://github.com/microsoft/onnxruntime/tree/v1.31.1
+https://www.npmjs.com/package/onnxruntime-web/v/1.31.1
+engine/ort/ contains the local WebGPU JavaScript module and its WebAssembly
+binary. The module uses a static embind invoker for Chrome's MV3 CSP.
+To regenerate, run npm pack onnxruntime-web@1.31.1 --ignore-scripts in a
+temporary directory, extract the tarball, then from the Smoother checkout run
+    node tools/vendor-ort.cjs <temporary-directory>/package
+The script verifies the unmodified distribution hashes before adapting it.
+The two notice files come from the root of the linked Microsoft release.

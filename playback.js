@@ -3,7 +3,7 @@
   // The background script adds these scripts to pages that are already open, and tells from
   // this mark which frames have them. An older registration may run before the background
   // has updated its script list. Leave that frame unmarked so the full list can run.
-  if (globalThis.SmootherLoaded || !globalThis.SmootherResolution) return;
+  if (globalThis.SmootherLoaded || !globalThis.SmootherResolution || !globalThis.SmootherVfgEngine) return;
   globalThis.SmootherLoaded = true;
   const t = SmootherText;
 
@@ -11,6 +11,8 @@
   let targetPreference = 'auto';
   let alignFps = true;
   let outputMode = 'compatibility';
+  let interpolationEngine = 'rife';
+  let vfgFallback = null;
   let resolutionLimit;
   let disabledSites = new Set();
   let site;
@@ -147,7 +149,7 @@
     warm = null;
   }
   function sameSource(record, job) {
-    return record.source === job.source && record.key === job.key && record.stream === job.stream;
+    return record?.source === job.source && record.key === job.key && record.stream === job.stream;
   }
   function takeWarm(job) {
     if (!warm) return null;
@@ -186,6 +188,7 @@
   }
   function watch(source) {
     if (watched === source) return;
+    vfgFallback = null;
     if (blockedView) stop();
     controls?.close();
     controls = null;
@@ -513,11 +516,29 @@
       this.rgbSurface = new OffscreenCanvas(width, height);
       this.rgbContext = this.rgbSurface.getContext('2d', {alpha: false, colorSpace: 'srgb'});
       if (!this.rgbContext) throw Error(t('colorConversionFailed'));
-      report('warming', t('preparingModel', YTRifeEngine.modelName));
-      const createEngine = () => YTRifeEngine.create(width, height);
+      const selected = interpolationEngine;
+      const useVfg = selected !== 'rife' && !sameSource(vfgFallback, this);
+      report('warming', t('preparingModel', useVfg ? SmootherVfgEngine.nameFor(selected) : YTRifeEngine.modelName));
+      const createEngine = async () => {
+        if (useVfg) {
+          try { return await SmootherVfgEngine.create(width, height, selected); }
+          catch (error) {
+            if (this.disposed) throw error;
+            this.rememberFallback(error.code === 'missing' ? t('vfgMissing') :
+              error.code === 'unsupported' ? t('vfgUnsupported') : error.code === 'size' ? t('vfgSize') : t('vfgFailed'));
+            report('warming', t('preparingModel', YTRifeEngine.modelName));
+          }
+        }
+        return YTRifeEngine.create(width, height);
+      };
       this.engineReady = this.engineReady ? this.engineReady.then(engine => {
         if (engine.reusable !== false || this.disposed) return engine;
         engine.close();
+        return createEngine();
+      }, error => {
+        // The source may have paused while a VFG model was still loading.
+        // Re-evaluate the failure in the active session so it can choose RIFE.
+        if (this.disposed || !useVfg) throw error;
         return createEngine();
       }) : createEngine();
       const engine = await this.engineReady;
@@ -555,13 +576,30 @@
       }
     }
 
+    rememberFallback(detail) {
+      vfgFallback = {source: this.source, key: this.key, stream: this.stream, detail};
+    }
+
+    retryWithRife(detail) {
+      if (session !== this || !this.engine?.isVfg) return false;
+      this.rememberFallback(detail);
+      stop();
+      check();
+      return true;
+    }
+
     async writeIntermediate(previous, current, time, duration) {
       if (this.disposed) return;
       if (!this.out.canWrite(time) && (!this.out.waitForSlot || !await this.out.waitForSlot(time))) return;
       if (this.disposed) return;
       const fraction = (time - previous.timestamp) / (current.timestamp - previous.timestamp);
       const start = performance.now();
-      const frame = await this.engine.interpolate(previous, current, time, fraction);
+      let frame;
+      try { frame = await this.engine.interpolate(previous, current, time, fraction); }
+      catch (error) {
+        if (this.retryWithRife(t('vfgFailed'))) return;
+        throw error;
+      }
       this.interpolationTotalMs += performance.now() - start;
       this.interpolationCount++;
       try {
@@ -697,11 +735,14 @@
         this.watchForPresentation();
       }
       if (this.behind >= 3) {
+        if (this.retryWithRife(t('vfgOverloaded'))) return;
         conclude(this, 'original', t('originalFewerFrames'));
       } else if (!document.hidden && !this.source.paused && this.source.readyState >= 3 &&
           now - this.lastPresentation > 8000) {
+        if (this.retryWithRife(t('vfgOverloaded'))) return;
         fail(this, Error(t('outputStalled')));
       } else if (!this.generated && !this.source.paused && this.source.readyState >= 3 && now - this.outputStarted > 6000) {
+        if (this.retryWithRife(t('vfgOverloaded'))) return;
         conclude(this, 'original', t('originalTooSlow'));
       }
     }
@@ -709,6 +750,7 @@
     stats() {
       const playback = {inputFps: this.inputFps, targetFps: this.targetFps, requestedFps: targetPreference,
         requestedOutputMode: outputMode, outputMode: this.outputMode, outputFallback: this.outputFallback,
+        engineFallback: sameSource(vfgFallback, this) ? vfgFallback.detail : null,
         modelName: this.engine?.modelName, backendName: this.engine?.backend, precision: this.engine?.precision};
       if (!this.out) return playback;
       const stats = this.out.stats();
@@ -855,7 +897,7 @@
     }
   });
   const defaults = {interpolationEnabled: false, targetFps: 'auto', alignFps: true, outputMode: 'compatibility',
-    skipResolution: SmootherResolution.defaultLimit, disabledSites: []};
+    interpolationEngine: 'rife', vfgRevision: null, skipResolution: SmootherResolution.defaultLimit, disabledSites: []};
   function applySettings(prefs) {
     if ('disabledSites' in prefs) {
       const sites = new Set(Array.isArray(prefs.disabledSites) ? prefs.disabledSites : []);
@@ -868,6 +910,14 @@
     if ('targetFps' in prefs) targetPreference = validTarget(prefs.targetFps);
     if ('alignFps' in prefs) alignFps = prefs.alignFps !== false;
     if ('outputMode' in prefs) outputMode = prefs.outputMode === 'lowLatency' ? 'lowLatency' : 'compatibility';
+    const nextEngine = 'interpolationEngine' in prefs
+      ? (['vfg-small', 'vfg-high'].includes(prefs.interpolationEngine) ? prefs.interpolationEngine : 'rife')
+      : interpolationEngine;
+    if (nextEngine !== interpolationEngine || ('vfgRevision' in prefs && nextEngine !== 'rife')) {
+      interpolationEngine = nextEngine;
+      vfgFallback = null;
+      stop(); // Never reuse an engine, including a paused one, with different weights.
+    }
     if ('skipResolution' in prefs) resolutionLimit = SmootherResolution.presetFor(prefs.skipResolution);
     lastFailure = null;
     if (!enabled) {

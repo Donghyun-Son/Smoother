@@ -1,6 +1,6 @@
 'use strict';
 
-// node tests/benchmark.cjs <MP4> <Chrome for Testing> [before-extension-dir]
+// node tests/benchmark.cjs <MP4> <Chrome for Testing> [before-extension-dir | --vfg-small file.bin file.json | --vfg-high backbone.onnx flow.onnx]
 const {chromium} = require(process.env.RIFE_PLAYWRIGHT || 'playwright-core');
 const fs = require('node:fs');
 const {createReadStream, statSync} = fs;
@@ -9,8 +9,14 @@ const {createServer} = require('node:http');
 const {resolve, join, dirname, basename} = require('node:path');
 const {tmpdir} = require('node:os');
 
-const [file, executablePath, before] = process.argv.slice(2);
+const [file, executablePath, comparison, ...weights] = process.argv.slice(2);
 if (!file || !executablePath) throw new Error('Expected an MP4 file and Chrome for Testing executable.');
+const engine = {'--vfg-small': 'vfg-small', '--vfg-high': 'vfg-high'}[comparison] || 'rife';
+const model = {'vfg-small': 'VFG Small', 'vfg-high': 'VFG High', rife: 'Practical-RIFE v4.25'}[engine];
+const before = engine === 'rife' ? comparison : undefined;
+if ((before?.startsWith('--')) || weights.length !== (engine === 'rife' ? 0 : 2)) {
+  throw new Error('Expected an optional comparison directory or a VFG flag with two model files.');
+}
 const extension = resolve(__dirname, '..');
 const size = statSync(file).size;
 const warmup = 4, duration = 8;
@@ -37,7 +43,7 @@ const server = createServer((req, res) => {
 function prepare(source, parent, name) {
   const dir = join(parent, name);
   fs.cpSync(resolve(source), dir, {recursive: true, filter: path => {
-    const skip = ['.git', 'node_modules', '__pycache__', 'tests', 'benchmarks'];
+    const skip = ['.git', 'node_modules', '__pycache__', 'tests', 'benchmarks', 'release'];
     return !skip.includes(basename(path));
   }});
   const manifestPath = join(dir, 'manifest.json');
@@ -52,12 +58,25 @@ function prepare(source, parent, name) {
     delete manifest.optional_host_permissions;
     const background = join(dir, 'background.js'), code = fs.readFileSync(background, 'utf8');
     if (!code.includes("'playback.js'")) throw Error('Expected the background script to name playback.js.');
-    fs.writeFileSync(background, code.replace("'playback.js'", "'benchmark-probe.js', 'playback.js'"));
+    const instrumented = code.replace("'playback.js'", "'benchmark-probe.js', 'playback.js'");
+    // Registration is visible before the worker finishes its sweep of restored tabs.
+    // Finish that sweep before navigating so the probe cannot be injected twice.
+    fs.writeFileSync(background, instrumented + `
+      chrome.runtime.onMessage.addListener((message, sender, reply) => {
+        if (message?.type !== 'rife-benchmark-ready') return;
+        Promise.resolve(typeof pending === 'undefined' ? null : pending).then(() => reply(true));
+        return true;
+      });`);
   }
   fs.copyFileSync(join(__dirname, 'benchmark-probe.js'), join(dir, 'benchmark-probe.js'));
   fs.writeFileSync(join(dir, 'probe-controller.html'), '<!doctype html><title>RIFE benchmark</title>');
   fs.writeFileSync(manifestPath, JSON.stringify(manifest));
   return dir;
+}
+
+function manifestUsesStaticScripts(dir) {
+  return JSON.parse(fs.readFileSync(join(dir, 'manifest.json'), 'utf8'))
+    .content_scripts?.some(entry => entry.js?.includes('playback.js'));
 }
 
 function percentile(values, q) {
@@ -82,10 +101,24 @@ async function trial(label, dir, mode) {
       id = installed.find(e => e.path && resolve(e.path).toLowerCase() === dir.toLowerCase())?.id;
     }
     if (!id) throw Error('Test extension did not load.');
-    await ctl.goto('chrome-extension://' + id + '/probe-controller.html');
-    await ctl.evaluate(outputMode => chrome.storage.local.set({interpolationEnabled: true, targetFps: 60, alignFps: true, outputMode}), mode);
+    if (engine !== 'rife') {
+      // Import through the same local validation and IndexedDB path as the user.
+      await ctl.goto('chrome-extension://' + id + '/models.html');
+      const row = ctl.locator('[data-model="' + engine + '"]');
+      await row.locator('input[type=file]').setInputFiles(weights);
+      await ctl.waitForFunction(id => document.querySelector('[data-model="' + id + '"] .status').dataset.installed === 'true'
+        || document.getElementById('save-error').textContent, engine);
+      const failure = await ctl.locator('#save-error').textContent();
+      if (failure) throw Error(failure);
+    } else {
+      await ctl.goto('chrome-extension://' + id + '/probe-controller.html');
+    }
+    await ctl.evaluate(([outputMode, interpolationEngine]) => chrome.storage.local.set({
+      interpolationEnabled: true, targetFps: 60, alignFps: true, outputMode, interpolationEngine
+    }), [mode, engine]);
     // Before a page loads, the background script has to register the scripts for it.
     await ctl.waitForFunction(async () => !chrome.scripting || (await chrome.scripting.getRegisteredContentScripts()).length > 0);
+    if (!manifestUsesStaticScripts(dir)) await ctl.evaluate(() => chrome.runtime.sendMessage({type: 'rife-benchmark-ready'}));
     await page.goto('http://127.0.0.1:' + server.address().port);
     await page.bringToFront();
     const tabId = await ctl.evaluate(async () => (await chrome.tabs.query({active: true, currentWindow: true}))[0].id);
@@ -100,11 +133,14 @@ async function trial(label, dir, mode) {
     await position(warmup + duration);
     const b = await message('rife-status');
     const cb = await message('rife-benchmark-counters');
-    if ([a, b].some(s => s.kind !== 'running' || !s.visible || s.modelName !== 'Practical-RIFE v4.25') ||
+    if ([a, b].some(s => s.kind !== 'running' || !s.visible || s.modelName !== model || s.engineFallback) ||
         (label !== 'before' && b.outputMode !== mode)) throw Error('Unexpected playback state ' + JSON.stringify({a, b}));
     const trace = (await message('rife-benchmark-samples')).filter(row => row.time >= warmup && row.time < warmup + duration);
     const lag = trace.map(row => row.lag).filter(Number.isFinite);
-    if (lag.length < 0.9 * trace.length || trace.length < 120) throw Error('Too few presented frames with a matching source timestamp.');
+    if (!ca || !cb) throw Error('Benchmark probe did not attach to ' + mode);
+    if (lag.length < 0.9 * trace.length || trace.length < 120) {
+      throw Error('Too few matching ' + mode + ' samples: ' + lag.length + ' of ' + trace.length);
+    }
     const first = trace[0], last = trace.at(-1);
     const gaps = trace.slice(1).map((row, i) => row.expected - trace[i].expected);
     const count = b.interpolationCount - a.interpolationCount;
@@ -162,7 +198,7 @@ async function main() {
       console.error(row.label, row.presentedFps.toFixed(2) + ' fps,', row.medianLagMs.toFixed(1) + ' ms');
     }
     console.log(JSON.stringify({clipSHA256:hash.digest('hex'), sourceSegmentSeconds:[warmup,warmup+duration],
-      requestedFps:60, model:'Practical-RIFE v4.25', headless:true, runs},null,2));
+      requestedFps:60, model, headless:true, runs},null,2));
   } finally {
     if (server.listening) server.close();
     if (dirname(temp) === fs.realpathSync(tmpdir())) fs.rmSync(temp, {recursive:true, force:true});

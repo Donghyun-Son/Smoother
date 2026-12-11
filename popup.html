@@ -9,6 +9,7 @@
   <script defer src="messages.js"></script>
   <script defer src="resolution.js"></script>
   <script defer src="saved-sites.js"></script>
+  <script defer src="engine/model-store.js"></script>
   <script defer src="settings-ui.js"></script>
   <script defer src="popup.js"></script>
 </head>
@@ -65,6 +66,17 @@
         <span id="settings-target" class="summary-value"></span>
       </summary>
       <div class="panel-content">
+        <label class="select-setting"><span data-i18n="labelModel">Interpolation model</span>
+          <select id="interpolation-engine" aria-describedby="model-status" disabled>
+            <option value="rife" data-i18n="rifeOption">RIFE (default)</option>
+            <option value="vfg-small">VFG Small</option>
+            <option value="vfg-high">VFG High</option>
+          </select>
+        </label>
+        <div class="model-links">
+          <span id="model-status" role="status"></span>
+          <a id="manage-models" href="models.html" target="_blank" rel="noopener"><span data-i18n="manageModels">Manage VFG models</span> <span aria-hidden="true">↗</span></a>
+        </div>
         <form id="fps-setting">
           <label for="target-fps" data-i18n="targetFps">Target FPS</label>
           <div class="fps-controls">
@@ -96,7 +108,7 @@
       <div class="panel-content">
         <dl>
           <dt data-i18n="labelSourceResolution">Source resolution</dt><dd id="source-resolution">—</dd>
-          <dt data-i18n="labelModel">Interpolation model</dt><dd id="model"></dd>
+          <dt id="model-label" data-i18n="labelModel">Interpolation model</dt><dd id="model">—</dd>
           <dt data-i18n="labelBackend">Inference backend</dt><dd id="backend" data-i18n="backendWaiting">Waiting</dd>
         </dl>
         <dl id="stats" hidden>

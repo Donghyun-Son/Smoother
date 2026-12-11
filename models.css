@@ -1,0 +1,20 @@
+.intro { margin: 16px 0 8px; }
+.notice, .status, .files { font-size: 14px; color: var(--muted); }
+.notice { margin-bottom: 28px; }
+section {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center;
+  border-top: 1px solid var(--line); padding-block: 20px;
+}
+section:last-of-type { border-bottom: 1px solid var(--line); }
+h2 { font-size: 20px; line-height: 1.3; margin: 0 0 3px; }
+.status[data-installed="true"] { color: var(--accent); }
+.actions { display: flex; gap: 8px; }
+.import { background: var(--on-track); border-color: var(--on-track); color: var(--thumb); }
+.import:hover { filter: brightness(1.09); }
+button:disabled { cursor: progress; opacity: .65; }
+.files { grid-column: 1 / -1; display: grid; gap: 3px; overflow-wrap: anywhere; }
+code { color: var(--ink); font-size: 13px; }
+@media (max-width: 420px) {
+  section { grid-template-columns: minmax(0, 1fr); }
+  .actions { grid-row: 3; }
+}

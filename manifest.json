@@ -26,7 +26,10 @@
     "open_in_tab": true
   },
   "web_accessible_resources": [{
-    "resources": ["engine/models/rife425.bin", "engine/models/rife425.json"],
+    "resources": [
+      "engine/models/rife425.bin", "engine/models/rife425.json",
+      "engine/ort/ort.webgpu.bundle.min.mjs", "engine/ort/ort-wasm-simd-threaded.asyncify.wasm"
+    ],
     "matches": ["https://*/*", "http://*/*"],
     "use_dynamic_url": true
   }]

@@ -2,12 +2,15 @@
 // the user granted. Chrome asks for that access when the popup requests it, and showing its
 // dialog may close the popup: this script then finishes enabling the effect.
 'use strict';
-importScripts('messages.js', 'saved-sites.js', 'toolbar.js');
+importScripts('messages.js', 'saved-sites.js', 'engine/model-store.js');
+SmootherModelStore.register();
+importScripts('toolbar.js');
 const t = SmootherText;
 
 const sites = {origins: ['https://*/*', 'http://*/*']};
 SmootherToolbar.restore(sites.origins).catch(error => console.warn('Smoother could not restore its tab status.', error));
-const scripts = ['messages.js', 'resolution.js', 'engine/rife.js', 'engine/adapter.js', 'direct-output.js', 'native-output.js',
+const scripts = ['messages.js', 'resolution.js', 'engine/rife.js', 'engine/adapter.js',
+  'engine/model-client.js', 'engine/vfg-small.js', 'engine/vfg-high.js', 'engine/vfg.js', 'direct-output.js', 'native-output.js',
   'media-sites.js', 'presentation.js', 'playback.js'];
 const id = 'smoother';
 const managerPage = chrome.runtime.getURL('sites.html');

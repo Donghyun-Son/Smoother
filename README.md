@@ -2,7 +2,7 @@
 
 [한국어](README.ko.md)
 
-Smoother makes motion in web video smoother in Chrome and Edge by generating in-between frames while the video plays. The Practical-RIFE v4.25 model processes the video on your device's GPU.
+Smoother makes motion in web video smoother in Chrome and Edge by generating in-between frames on your device’s GPU. The default model, Practical-RIFE v4.25, comes with the extension.
 
 **Coming to the Chrome Web Store**
 
@@ -27,13 +27,19 @@ The restart test, GPU model test and playback benchmark need `playwright-core` a
 ```bash
 node tests/restart.cjs <Chrome for Testing executable>
 node tests/webgpu-models.cjs <Chrome for Testing executable>
+node tests/webgpu-vfg.cjs <Chrome for Testing executable> --vfg-small <bin file> <json file>
+node tests/webgpu-vfg.cjs <Chrome for Testing executable> --vfg-high <backbone file> <flow file>
 node tests/toolbar.cjs <SDR MP4 below 60 fps> <Chrome for Testing executable>
 node tests/bfcache.cjs <Chrome for Testing executable>
 ```
 
 ```bash
 node tests/benchmark.cjs <MP4 file> <Chrome for Testing executable>
+node tests/benchmark.cjs <MP4 file> <Chrome for Testing executable> --vfg-small <bin file> <json file>
+node tests/benchmark.cjs <MP4 file> <Chrome for Testing executable> --vfg-high <backbone file> <flow file>
 ```
+
+VFG benchmarks import the supplied files into a temporary profile and fail if playback falls back to RIFE.
 
 The text of the interface is in `_locales`, in English and Korean. When you add or change a message, change it in both languages.
 
@@ -49,6 +55,20 @@ The text of the interface is in `_locales`, in English and Korean. When you add 
 - The popup’s **Current tab** section also shows the playback status and frame rates. Turn off **Use on this site** to switch back to the original video and stop looking for videos on that site.
 - Open **Manage sites** in the popup. Choose **Turn back on** beside a domain or **Turn all back on** above the list to allow interpolation on every excluded site.
 - **Undo** restores the exclusions from your last **Turn all back on** action, even after you reopen **Manage sites**. Sites you set individually afterward keep their latest setting.
+
+## Optional VFG models (experimental)
+
+Smoother runs VFG Small and VFG High in the browser using WebGPU. Both require `shader-f16` and `Float16Array`. These are unofficial implementations. Their output may differ from the NVIDIA SDK.
+
+1. In the popup, open **Playback settings → Manage VFG models**. Smoother includes only the RIFE weights. Import VFG files only if you have permission to use them.
+2. Click **Import** beside the model and select both matching files at once.
+   - **VFG Small** uses `vfg-small.bin` and `vfg-small.json`. Smoother checks both files against the exact SHA-256 hashes for the `FGX_Small` format used by [webgpu-vsr at revision 563dcb6](https://github.com/wyanzhao/webgpu-vsr/blob/563dcb6593d49c1f13968091d3d5e85baece30ec/extension/src/weights/vfg_loader.ts).
+   - **VFG High** requires two self-contained EMA32 FP16 ONNX graphs with matching fixed dimensions. For 16:9 video, one example pair is `vfg_ema32_backbone_640x384_fp16.onnx` and `vfg_ema32_flow_640x384_fp16.onnx`. The dimensions in the names describe the padded motion estimation grid. Both dimensions must be multiples of 32.
+3. In **Playback settings → Interpolation model**, choose **VFG Small** or **VFG High**. Check **Playback details → Model in use** while a video plays.
+
+If a model is missing, incompatible, fails to run or falls behind, Smoother tries RIFE and shows the reason in the popup. Under **Manage VFG models**, **Replace** and **Remove** affect only the copy saved in this browser profile. Smoother never uploads your files.
+
+In the [RTX 5090 playback test](benchmarks/rtx5090-vfg-playback.json) at 1080p, 29.97 to 59.94 fps, interpolation averaged 5.38 ms for Small, 6.74 ms for RIFE and 23.96 ms for High with a 640×384 graph. The 960×544 graph could not keep up on the same clip and playback switched to RIFE.
 
 ## Supported hardware
 

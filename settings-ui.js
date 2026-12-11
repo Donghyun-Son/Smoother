@@ -14,6 +14,10 @@
   const auto = document.getElementById('auto-fps');
   const targetSummary = document.getElementById('settings-target');
   const error = document.getElementById('fps-error');
+  const engine = document.getElementById('interpolation-engine');
+  const modelStatus = document.getElementById('model-status');
+  const model = document.getElementById('model');
+  model.textContent = SmootherModel.name;
   const output = document.getElementById('output-mode');
   const align = document.getElementById('align-fps');
   const resolution = document.getElementById('skip-resolution');
@@ -26,11 +30,23 @@
     resolutionWarning.hidden = !warn;
     resolution.setAttribute('aria-describedby', warn ? 'resolution-hint resolution-warning' : 'resolution-hint');
   }
-  const controls = {outputMode: output, alignFps: align, skipResolution: resolution};
+  const controls = {interpolationEngine: engine, outputMode: output, alignFps: align, skipResolution: resolution};
   const selected = {};
   let saved;
 
-  document.getElementById('model').textContent = SmootherModel.name;
+  let statusRequest = 0;
+  async function showModelStatus() {
+    const request = ++statusRequest;
+    const id = engine.value;
+    modelStatus.textContent = '';
+    if (id === 'rife') return;
+    try {
+      const installed = await SmootherModelStore.list();
+      if (request === statusRequest) modelStatus.textContent = t(installed[id] ? 'modelInstalled' : 'modelMissing');
+    } catch {
+      if (request === statusRequest) modelStatus.textContent = t('modelStatusFailed');
+    }
+  }
   const diagnostics = document.getElementById('diagnostics-panel');
   diagnostics.addEventListener('toggle', function showRtxHint() {
     if (!diagnostics.open) return;
@@ -42,7 +58,12 @@
 
   function showSetting(key, value) {
     const el = controls[key];
-    if (key === 'alignFps') {
+    if (key === 'interpolationEngine') {
+      selected[key] = el.value = value === 'vfg-small' || value === 'vfg-high' ? value : 'rife';
+      model.dataset.preferred = el.value === 'rife' ? SmootherModel.name : el.value === 'vfg-small' ? 'VFG Small' : 'VFG High';
+      if (model.dataset.active !== 'true') model.textContent = model.dataset.preferred;
+      showModelStatus();
+    } else if (key === 'alignFps') {
       selected[key] = el.checked = value !== false;
     } else if (key === 'skipResolution') {
       // A removed setting returns to the default. A saved 0 means no limit.
@@ -108,11 +129,12 @@
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
     if (changes.targetFps) show(changes.targetFps.newValue);
+    if (changes.vfgRevision && !changes.interpolationEngine) showModelStatus();
     for (const key of Object.keys(controls)) {
       if (changes[key]) showSetting(key, changes[key].newValue);
     }
   });
-  chrome.storage.local.get({targetFps: 'auto', outputMode: 'compatibility', alignFps: true,
+  chrome.storage.local.get({targetFps: 'auto', interpolationEngine: 'rife', outputMode: 'compatibility', alignFps: true,
     skipResolution: SmootherResolution.defaultLimit}).then(prefs => {
     if (saved === undefined) show(prefs.targetFps);
     for (const key of Object.keys(controls)) {

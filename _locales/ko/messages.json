@@ -153,6 +153,84 @@
     "message": "store/privacy.ko.html",
     "description": "Path of the privacy policy in this language. Do not translate."
   },
+  "rifeOption": {
+    "message": "RIFE (기본값)"
+  },
+  "activeModel": {
+    "message": "사용 중인 모델"
+  },
+  "manageModels": {
+    "message": "VFG 모델 관리"
+  },
+  "modelInstructions": {
+    "message": "모델에 필요한 파일 두 개를 한 번에 선택하세요. 가져온 모델은 팝업의 재생 설정에서 선택할 수 있습니다."
+  },
+  "modelRights": {
+    "message": "사용 권한이 있는 파일만 가져오세요. Smoother는 이 브라우저 프로필에 사본을 저장합니다. 모델을 삭제해도 원본 파일은 그대로 남습니다."
+  },
+  "matchingHighFiles": {
+    "message": "해상도가 같은 FP16 파일 두 개를 선택하세요."
+  },
+  "modelInstalled": {
+    "message": "설치됨"
+  },
+  "modelInstalledSize": {
+    "message": "설치됨 · 움직임 추정 해상도 $1 × $2"
+  },
+  "modelMissing": {
+    "message": "미설치"
+  },
+  "modelStatusFailed": {
+    "message": "설치된 모델을 확인하지 못했습니다."
+  },
+  "importModel": {
+    "message": "가져오기"
+  },
+  "replaceModel": {
+    "message": "교체"
+  },
+  "removeModel": {
+    "message": "삭제"
+  },
+  "modelImporting": {
+    "message": "$1 가져오는 중…"
+  },
+  "modelRemoving": {
+    "message": "$1 삭제 중…"
+  },
+  "modelImported": {
+    "message": "$1 모델을 가져왔습니다."
+  },
+  "modelRemoved": {
+    "message": "이 프로필에서 $1 모델을 삭제했습니다."
+  },
+  "vfgSmallFilesInvalid": {
+    "message": "서로 짝이 맞는 vfg-small.bin과 vfg-small.json을 선택하세요. 두 파일이 변경되지 않았는지 확인하세요."
+  },
+  "vfgHighFilesInvalid": {
+    "message": "여백을 포함한 해상도가 같은 FP16 backbone과 flow ONNX 파일을 함께 선택하세요."
+  },
+  "vfgStoreFailed": {
+    "message": "모델을 읽거나 저장하지 못했습니다. 저장 공간이 충분한지 확인하세요."
+  },
+  "vfgModelMissing": {
+    "message": "선택한 모델이 설치되어 있지 않습니다."
+  },
+  "vfgMissing": {
+    "message": "선택한 VFG 모델이 설치되어 있지 않아 RIFE를 사용합니다."
+  },
+  "vfgUnsupported": {
+    "message": "WebGPU에서 FP16을 사용할 수 없어 RIFE를 사용합니다."
+  },
+  "vfgFailed": {
+    "message": "VFG를 실행할 수 없어 RIFE를 사용합니다."
+  },
+  "vfgSize": {
+    "message": "VFG High 모델에서 이 영상의 해상도나 화면 비율을 지원하지 않아 RIFE를 사용합니다."
+  },
+  "vfgOverloaded": {
+    "message": "VFG가 재생 속도를 따라가지 못해 RIFE를 사용합니다."
+  },
   "outputMode": {
     "message": "출력 방식"
   },
@@ -317,7 +395,7 @@
     "message": "기본 플레이어에서 보간 결과의 재생을 기다리는 중입니다."
   },
   "running": {
-    "message": "RIFE 보간 영상을 브라우저 기본 플레이어로 재생 중입니다."
+    "message": "보간 영상을 브라우저 기본 플레이어로 재생 중입니다."
   },
   "outputBuffering": {
     "message": "출력이 버퍼링되어 원본을 표시 중입니다."

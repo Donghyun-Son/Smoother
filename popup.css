@@ -128,6 +128,9 @@ summary:hover { color: var(--accent); }
 .panel-content { padding: 2px 2px 14px; }
 #fps-setting, .select-setting { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 10px; font-size: 13px; }
 .select-setting + .select-setting { margin-top: 9px; }
+.model-links { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 12px; margin: 4px 0 10px; }
+#model-status { color: var(--muted); }
+#manage-models { flex: none; color: var(--accent); padding: 2px 0; text-underline-offset: 2px; }
 .fps-controls { display: flex; align-items: center; gap: 5px; }
 #target-fps, .select-setting select, #apply-fps { min-height: 32px; border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; color: var(--ink); background: var(--field); }
 #target-fps { width: 8.2em; font-variant-numeric: tabular-nums; }

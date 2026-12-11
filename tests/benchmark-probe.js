@@ -2,6 +2,12 @@
 // accepted source timestamps without drawing or copying any additional pixels.
 (() => {
   'use strict';
+  // On startup a registered script and the repair pass for already-open tabs
+  // can both load this file. Bind a single listener to the actual output.
+  if (globalThis.SmootherBenchmarkProbe) {
+    Object.assign(globalThis, globalThis.SmootherBenchmarkProbe);
+    return;
+  }
   const original = globalThis.YTRifeNativeOutput;
   // The benchmark page times how long the interpolated picture takes to come back.
   const presentation = globalThis.NativeRifePresentation;
@@ -61,4 +67,6 @@
       return true;
     }};
   }};
+  globalThis.SmootherBenchmarkProbe = {YTRifeNativeOutput: globalThis.YTRifeNativeOutput,
+    NativeRifePresentation: globalThis.NativeRifePresentation};
 })();

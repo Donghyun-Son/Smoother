@@ -25,8 +25,10 @@ async function popup(stored, state, locale = 'en', grant = true, session = {}, s
     return elements.get(id);
   };
   const options = [];
+  const models = {};
   element('skip-resolution').add = option => options.push(option);
   const context = {
+    SmootherModelStore: {async list() { return models; }},
     document: {getElementById: element, documentElement: {}, querySelectorAll: () => []},
     Option: function(text, value) { return {text, value}; },
     crypto: {randomUUID: () => String(++serial)}, setInterval: fn => { refreshTick = fn; return 1; }, clearInterval() {},
@@ -84,7 +86,8 @@ async function popup(stored, state, locale = 'en', grant = true, session = {}, s
   for (const script of scripts) runInNewContext(script, context);
   await settle();
   return {
-    element, requests, siteRequests, session, stored, options,
+    element, requests, siteRequests, session, stored, options, models,
+    setPrefs: context.chrome.storage.local.set,
     async poll(next) { state = next; await refreshTick(); await settle(); },
     async revokeAccess() { hasAccess = false; await accessRemoved(); },
     // The list as the popup saved it.
@@ -100,6 +103,89 @@ async function popup(stored, state, locale = 'en', grant = true, session = {}, s
     }
   };
 }
+
+test('the model preference, its installation status and the active engine remain distinct', async () => {
+  const t = text('ko');
+  const idle = await popup({}, null);
+  assert.equal(idle.element('model').textContent, 'Practical-RIFE v4.25');
+  await idle.setPrefs({interpolationEngine: 'vfg-high'});
+  assert.equal(idle.element('model').textContent, 'VFG High');
+  const state = {kind: 'running', visible: true, modelName: 'Practical-RIFE v4.25'};
+  const p = await popup({interpolationEnabled: true}, state, 'ko');
+  const engine = p.element('interpolation-engine'), status = p.element('model-status');
+  assert.equal(engine.value, 'rife');
+  assert.equal(status.textContent, '');
+  engine.value = 'vfg-small';
+  engine.dispatchEvent(new Event('change'));
+  await settle();
+  assert.equal(p.stored.interpolationEngine, 'vfg-small');
+  assert.equal(status.textContent, t('modelMissing'));
+  const engineFallback = t('vfgMissing'), outputFallback = t('fallbackDirectUnsupported');
+  await p.poll({...state, engineFallback, outputFallback});
+  assert.equal(p.element('model').textContent, 'Practical-RIFE v4.25');
+  assert.equal(p.element('model-label').textContent, t('activeModel'));
+  assert.equal(p.element('detail').textContent, engineFallback + ' ' + outputFallback);
+  p.models['vfg-small'] = true;
+  await p.setPrefs({vfgRevision: 'changed'});
+  await p.poll({...state, modelName: 'VFG Small'});
+  assert.equal(status.textContent, t('modelInstalled'));
+  assert.equal(p.element('model').textContent, 'VFG Small');
+  assert.equal(p.element('detail').hidden, true);
+  await p.setPrefs({interpolationEngine: 'vfg-high'});
+  await settle();
+  assert.equal(engine.value, 'vfg-high');
+  assert.equal(status.textContent, t('modelMissing'));
+  await p.setPrefs({interpolationEngine: 'unknown'});
+  assert.equal(engine.value, 'rife');
+  assert.equal(status.textContent, '');
+});
+
+test('the model page imports a file pair and reports failed replacements without losing the saved model', async () => {
+  const t = text('ko'), elements = {}, models = {}, imported = [];
+  const get = id => elements[id] ??= Object.assign(new EventTarget(), {
+    dataset: {}, hidden: true, textContent: '', focus() { this.focused = true; }
+  });
+  const row = {dataset: {model: 'vfg-high'}, querySelector: get};
+  get('h2').textContent = 'VFG High';
+  const document = {
+    documentElement: {}, getElementById: get,
+    querySelectorAll: selector => selector === '[data-model]' ? [row] : selector === 'section button' ? [get('.import'), get('.remove')] : []
+  };
+  const SmootherModelStore = {
+    async list() { return models; },
+    async install(id, files) {
+      imported.push(files.map(file => file.name).join(','));
+      if (files.length !== 2) throw Error(t('vfgHighFilesInvalid'));
+      models[id] = {width: 960, height: 544};
+    },
+    async remove(id) { delete models[id]; }
+  };
+  runInNewContext(readFileSync(join(__dirname, '..', 'models.js'), 'utf8'), {
+    document, SmootherText: t, SmootherModelStore, chrome: {storage: {onChanged: {addListener() {}}}}
+  });
+  await settle();
+  assert.equal(get('.status').textContent, t('modelMissing'));
+  const select = async (...names) => {
+    get('input').files = names.map(name => ({name}));
+    get('input').dispatchEvent(new Event('change'));
+    await settle();
+  };
+  await select();
+  await select('backbone.onnx', 'flow.onnx');
+  assert.deepEqual(imported, ['backbone.onnx,flow.onnx']);
+  assert.equal(get('.status').textContent, t('modelInstalledSize', 960, 544));
+  assert.equal(get('.remove').hidden, false);
+  assert.equal(get('.import span').textContent, t('replaceModel'));
+  await select('wrong.onnx');
+  assert.equal(get('save-error').textContent, t('vfgHighFilesInvalid'));
+  assert.equal(get('.remove').hidden, false);
+  get('.remove').dispatchEvent(new Event('click'));
+  await settle();
+  assert.equal(get('.status').textContent, t('modelMissing'));
+  assert.equal(get('.remove').hidden, true);
+  assert.equal(get('feedback').textContent, t('modelRemoved', 'VFG High'));
+  assert.equal(get('.import').focused, true);
+});
 
 test('the popup turns a site off and on, and shows the switch only where a page reports its site', async () => {
   const p = await popup({interpolationEnabled: true}, {kind: 'waiting', detail: 'Interpolation starts when a video plays.', site: 'example.test'});

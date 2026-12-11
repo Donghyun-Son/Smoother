@@ -153,6 +153,84 @@
     "message": "store/privacy.html",
     "description": "Path of the privacy policy in this language. Do not translate."
   },
+  "rifeOption": {
+    "message": "RIFE (default)"
+  },
+  "activeModel": {
+    "message": "Model in use"
+  },
+  "manageModels": {
+    "message": "Manage VFG models"
+  },
+  "modelInstructions": {
+    "message": "Choose both files for a model at once. Select the model in the popup under Playback settings."
+  },
+  "modelRights": {
+    "message": "Only import files you have permission to use. Smoother keeps a copy in this browser profile. Removing a model leaves the original files intact."
+  },
+  "matchingHighFiles": {
+    "message": "Both FP16 files must use the same resolution."
+  },
+  "modelInstalled": {
+    "message": "Installed"
+  },
+  "modelInstalledSize": {
+    "message": "Installed · $1 × $2 flow grid"
+  },
+  "modelMissing": {
+    "message": "Not installed"
+  },
+  "modelStatusFailed": {
+    "message": "Couldn’t check installed models."
+  },
+  "importModel": {
+    "message": "Import"
+  },
+  "replaceModel": {
+    "message": "Replace"
+  },
+  "removeModel": {
+    "message": "Remove"
+  },
+  "modelImporting": {
+    "message": "Importing $1…"
+  },
+  "modelRemoving": {
+    "message": "Removing $1…"
+  },
+  "modelImported": {
+    "message": "Imported $1."
+  },
+  "modelRemoved": {
+    "message": "Removed $1 from this profile."
+  },
+  "vfgSmallFilesInvalid": {
+    "message": "Select the matching vfg-small.bin and vfg-small.json files. Check that neither has been modified."
+  },
+  "vfgHighFilesInvalid": {
+    "message": "Choose the matching FP16 backbone and flow ONNX files with the same padded resolution."
+  },
+  "vfgStoreFailed": {
+    "message": "Couldn’t read or save the model. Check your available storage space."
+  },
+  "vfgModelMissing": {
+    "message": "The selected model is not installed."
+  },
+  "vfgMissing": {
+    "message": "The selected VFG model is not installed. Using RIFE."
+  },
+  "vfgUnsupported": {
+    "message": "WebGPU FP16 is unavailable. Using RIFE."
+  },
+  "vfgFailed": {
+    "message": "Couldn’t run VFG. Using RIFE."
+  },
+  "vfgSize": {
+    "message": "The VFG High model doesn’t support this video size or aspect ratio. Using RIFE."
+  },
+  "vfgOverloaded": {
+    "message": "VFG couldn’t keep up with playback. Using RIFE."
+  },
   "outputMode": {
     "message": "Output method"
   },
@@ -317,7 +395,7 @@
     "message": "Waiting for the interpolated video to start in the browser's player."
   },
   "running": {
-    "message": "Playing the RIFE-interpolated video in the browser's player."
+    "message": "Playing the interpolated video in the browser's player."
   },
   "outputBuffering": {
     "message": "The output is buffering, so the original is shown."

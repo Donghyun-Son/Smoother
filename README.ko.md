@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-Smoother는 Chrome과 Edge에서 웹 동영상을 재생할 때 중간 프레임을 만들어 움직임을 부드럽게 합니다. Practical-RIFE v4.25 모델이 기기의 GPU에서 영상을 처리합니다.
+Smoother는 Chrome과 Edge에서 웹 동영상을 재생할 때 기기의 GPU로 중간 프레임을 만들어 움직임을 부드럽게 합니다. 기본 모델인 Practical-RIFE v4.25는 확장 프로그램에 포함되어 있습니다.
 
 **Chrome 웹 스토어 배포 예정**
 
@@ -27,13 +27,19 @@ node --test tests/*.test.cjs
 ```bash
 node tests/restart.cjs <Chrome for Testing 실행 파일>
 node tests/webgpu-models.cjs <Chrome for Testing 실행 파일>
+node tests/webgpu-vfg.cjs <Chrome for Testing 실행 파일> --vfg-small <bin 파일> <json 파일>
+node tests/webgpu-vfg.cjs <Chrome for Testing 실행 파일> --vfg-high <backbone 파일> <flow 파일>
 node tests/toolbar.cjs <60fps 미만 SDR MP4 파일> <Chrome for Testing 실행 파일>
 node tests/bfcache.cjs <Chrome for Testing 실행 파일>
 ```
 
 ```bash
 node tests/benchmark.cjs <MP4 파일> <Chrome for Testing 실행 파일>
+node tests/benchmark.cjs <MP4 파일> <Chrome for Testing 실행 파일> --vfg-small <bin 파일> <json 파일>
+node tests/benchmark.cjs <MP4 파일> <Chrome for Testing 실행 파일> --vfg-high <backbone 파일> <flow 파일>
 ```
+
+VFG 벤치마크는 임시 프로필에서 지정한 파일을 가져옵니다. RIFE로 전환되면 측정에 실패한 것으로 처리합니다.
 
 화면에 표시하는 문구는 `_locales`에 영어와 한국어로 들어 있습니다. 문구를 추가하거나 바꿀 때는 두 언어를 함께 고치세요.
 
@@ -49,6 +55,20 @@ node tests/benchmark.cjs <MP4 파일> <Chrome for Testing 실행 파일>
 - 팝업의 **현재 탭**에서도 재생 상태와 FPS를 확인할 수 있습니다. **이 사이트에서 사용**을 끄면 원본 재생으로 돌아가고 해당 사이트의 영상 탐색도 멈춥니다.
 - 팝업의 **사이트 관리**에서 도메인 옆의 **다시 켜기**를 누르거나, 목록 위의 **모두 다시 켜기**를 눌러 꺼 둔 모든 사이트에서 보간을 다시 허용할 수 있습니다.
 - **실행 취소**를 누르면 마지막 **모두 다시 켜기**로 해제한 사이트가 제외 목록으로 돌아갑니다. 사이트 관리 화면을 다시 열어도 실행 취소할 수 있고, 그사이에 개별 설정한 사이트는 마지막 선택을 유지합니다.
+
+## VFG 모델 사용하기 (실험 기능)
+
+VFG Small과 VFG High는 브라우저에서 WebGPU로 실행되며, 두 모델 모두 `shader-f16`과 `Float16Array` 지원이 필요합니다. 비공식 구현이므로 NVIDIA SDK와 결과가 다를 수 있습니다.
+
+1. 팝업에서 **재생 설정 → VFG 모델 관리**를 엽니다. 확장 프로그램에는 RIFE 가중치만 포함되어 있습니다. VFG 파일은 사용 권한이 있는 경우에만 가져오세요.
+2. 원하는 모델 옆에서 **가져오기**를 누르고 서로 짝이 맞는 파일 두 개를 한 번에 선택하세요.
+   - **VFG Small**은 `vfg-small.bin`과 `vfg-small.json`을 사용합니다. Smoother는 두 파일의 SHA-256 해시가 [webgpu-vsr의 563dcb6 버전](https://github.com/wyanzhao/webgpu-vsr/blob/563dcb6593d49c1f13968091d3d5e85baece30ec/extension/src/weights/vfg_loader.ts)에서 사용한 `FGX_Small` 파일과 일치하는지 확인합니다.
+   - **VFG High**는 해상도가 동일하게 고정된 EMA32 FP16 ONNX 그래프 두 개가 필요합니다. 각 파일에 가중치가 포함되어 있어야 합니다. 예를 들어 16:9 영상에는 `vfg_ema32_backbone_640x384_fp16.onnx`와 `vfg_ema32_flow_640x384_fp16.onnx`를 함께 사용할 수 있습니다. 파일명의 해상도는 여백을 포함한 움직임 추정 영역의 크기입니다. 가로와 세로 모두 32의 배수여야 합니다.
+3. 팝업의 **재생 설정 → 보간 모델**에서 **VFG Small** 또는 **VFG High**를 선택합니다. 재생 중에 **재생 정보 → 사용 중인 모델**에서 실제로 어떤 모델이 작동하는지 확인할 수 있습니다.
+
+선택한 모델이 없거나 영상이나 기기와 호환되지 않는 경우, 실행에 실패하거나 재생 속도를 따라가지 못하는 경우에는 RIFE로 다시 시도하고 팝업에 이유를 표시합니다. **VFG 모델 관리**에서 **교체**하거나 **삭제**하면 이 브라우저 프로필에 저장된 사본에만 적용됩니다. Smoother는 가져온 파일을 업로드하지 않습니다.
+
+[RTX 5090 재생 측정 결과](benchmarks/rtx5090-vfg-playback.json)에서 1080p 29.97→59.94fps 영상의 평균 보간 시간은 Small 5.38ms, RIFE 6.74ms, High 23.96ms였습니다. High는 640×384 그래프로 측정했습니다. 960×544 그래프는 같은 영상에서 재생 속도를 따라가지 못해 RIFE로 전환됐습니다.
 
 ## 지원 환경
 

@@ -7,10 +7,14 @@ cd "$(dirname "$0")/.."
 files=(
   manifest.json LICENSE service-worker.js background.js toolbar.js messages.js resolution.js saved-sites.js _locales/en/messages.json _locales/ko/messages.json
   engine/rife.js engine/adapter.js engine/SOURCES.txt engine/LICENSE-FrameBoost.txt
+  engine/model-store.js engine/model-client.js engine/vfg.js engine/vfg-small.js engine/vfg-high.js
+  engine/LICENSE-WebGPU-VSR.txt engine/ort/LICENSE engine/ort/ThirdPartyNotices.txt
+  engine/ort/ort.webgpu.bundle.min.mjs engine/ort/ort-wasm-simd-threaded.asyncify.wasm
   engine/models/rife425.bin engine/models/rife425.json engine/models/LICENSE
   direct-output.js native-output.js media-sites.js presentation.js playback.js
   ui.css popup.html popup.css popup.js settings-ui.js
   sites.html sites.js sites.css
+  models.html models.js models.css
   icons/icon-16.png icons/icon-32.png icons/icon-48.png icons/icon-128.png
   store/privacy.html store/privacy.ko.html
 )
@@ -19,7 +23,7 @@ files=(
 node -e '
   const manifest = require("./manifest.json"), packaged = new Set(process.argv.slice(1));
   const read = file => require("fs").readFileSync(file, "utf8");
-  const uiPages = [manifest.action.default_popup, manifest.options_ui.page];
+const uiPages = [manifest.action.default_popup, manifest.options_ui.page, "models.html"];
   const referenced = [
     manifest.background?.service_worker,
     // The worker imports and the scripts that the background script adds to pages.
@@ -45,5 +49,9 @@ version=$(node -p 'require("./manifest.json").version')
 output=${1:-release/smoother-$version.zip}
 mkdir -p "$(dirname "$output")"
 rm -f "$output"
-zip -q -X -D -9 "$output" "${files[@]}"
+if command -v zip >/dev/null; then
+  zip -q -X -D -9 "$output" "${files[@]}"
+else
+  bsdtar --format zip -cf "$output" "${files[@]}"
+fi
 echo "$output"

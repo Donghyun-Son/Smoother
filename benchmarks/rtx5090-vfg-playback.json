@@ -1,0 +1,434 @@
+{
+  "date": "2026-12-12",
+  "gpu": "NVIDIA GeForce RTX 5090",
+  "driver": "617.42",
+  "os": "Windows x64",
+  "version": "0.9.0 with local VFG changes",
+  "headless": true,
+  "input": "H.264 SDR testsrc2, 1920x1080, 30000/1001 fps, 1x, local HTTP",
+  "generate": "ffmpeg -f lavfi -i testsrc2=size=1920x1080:rate=30000/1001 -t 18 -c:v libx264 -pix_fmt yuv420p -preset veryfast -crf 20 -movflags +faststart clip.mp4",
+  "clipSHA256": "1b034fff7492f693f01e2d5b1b30b812308f18686633dca1f702318e24a4d981",
+  "requestedFps": 60,
+  "sourceSegmentSeconds": [
+    4,
+    12
+  ],
+  "method": "tests/benchmark.cjs. Each trial uses a fresh Chrome profile. Average interpolation time covers engine.interpolate() to a completed VideoFrame, excluding presentation. Frame drops are source player and output sink counters. Use the same clip and environment for comparisons.",
+  "highGraph": "640x384 FP16 (active 640x360) for 16:9. In a separate 960x544 trial High could not keep up and playback switched to RIFE. That trial is excluded from the successful run measurements.",
+  "files": {
+    "vfg-small.bin": "e3424616d92913f5f30c624aa1cc9cf57f2200cd0699a4027ea4a5321763366d",
+    "vfg-small.json": "2e4bf380917aa2db38c5407f4afed113cb5a29e5c023c506799b71e0e301a970",
+    "vfg_ema32_backbone_640x384_fp16.onnx": "d07941b65f94ca59f334e2fa8cee26f53259460b2fd3c533a7a8e545ddece6bd",
+    "vfg_ema32_flow_640x384_fp16.onnx": "518ab2e4b1a0b105d4b56b5b99699c780beeb1b760261ceb39a43647a419992a"
+  },
+  "results": [
+    {
+      "model": "Practical-RIFE v4.25",
+      "summary": {
+        "meanInterpolationMs": 6.743,
+        "meanPresentedFps": 59.927,
+        "sourceDrops": 0,
+        "sinkDrops": 0
+      },
+      "runs": [
+        {
+          "label": "compatibility",
+          "chrome": "156.0.8078.4",
+          "width": 1920,
+          "height": 1080,
+          "inputFps": 29.970029970029973,
+          "targetFps": 59.940059940059946,
+          "outputMode": "compatibility",
+          "codec": "avc1.42e02a",
+          "inferences": 240,
+          "meanInterpolationMs": 6.846250000037253,
+          "presentedFps": 59.79916506826131,
+          "playerFps": 59.75,
+          "sourceDrops": 0,
+          "outputSubmitted": 480,
+          "sinkDrops": 0,
+          "medianLagMs": 142.867000000002,
+          "p95LagMs": 154.58300000000054,
+          "p95FrameIntervalMs": 16.80000000000109,
+          "lagSamples": 478,
+          "resumeToRunningMs": [
+            199.70000000298023,
+            167
+          ]
+        },
+        {
+          "label": "lowLatency",
+          "chrome": "156.0.8078.4",
+          "width": 1920,
+          "height": 1080,
+          "inputFps": 29.970029970029973,
+          "targetFps": 59.940059940059946,
+          "outputMode": "lowLatency",
+          "codec": "MediaStreamTrackGenerator",
+          "inferences": 240,
+          "meanInterpolationMs": 6.8062500000620885,
+          "presentedFps": 59.988979060214405,
+          "playerFps": 60.02776284030805,
+          "sourceDrops": 0,
+          "outputSubmitted": 480,
+          "sinkDrops": 0,
+          "medianLagMs": 83.26700000000073,
+          "p95LagMs": 86.58300000000008,
+          "p95FrameIntervalMs": 16.80000000000109,
+          "lagSamples": 480,
+          "resumeToRunningMs": [
+            133,
+            133.19999999925494
+          ]
+        },
+        {
+          "label": "lowLatency",
+          "chrome": "156.0.8078.4",
+          "width": 1920,
+          "height": 1080,
+          "inputFps": 29.970029970029973,
+          "targetFps": 59.940059940059946,
+          "outputMode": "lowLatency",
+          "codec": "MediaStreamTrackGenerator",
+          "inferences": 239,
+          "meanInterpolationMs": 6.797489539677254,
+          "presentedFps": 59.98973035931219,
+          "playerFps": 59.864523708362185,
+          "sourceDrops": 0,
+          "outputSubmitted": 478,
+          "sinkDrops": 0,
+          "medianLagMs": 83.21599999999944,
+          "p95LagMs": 86.03299999999945,
+          "p95FrameIntervalMs": 16.800000000000182,
+          "lagSamples": 480,
+          "resumeToRunningMs": [
+            127.39999999850988,
+            94.60000000149012
+          ]
+        },
+        {
+          "label": "compatibility",
+          "chrome": "156.0.8078.4",
+          "width": 1920,
+          "height": 1080,
+          "inputFps": 29.970029970029973,
+          "targetFps": 59.940059940059946,
+          "outputMode": "compatibility",
+          "codec": "avc1.42e02a",
+          "inferences": 240,
+          "meanInterpolationMs": 6.52375000002794,
+          "presentedFps": 59.928186265310465,
+          "playerFps": 59.870509711788344,
+          "sourceDrops": 0,
+          "outputSubmitted": 480,
+          "sinkDrops": 0,
+          "medianLagMs": 138.91600000000108,
+          "p95LagMs": 142.067,
+          "p95FrameIntervalMs": 16.80000000000109,
+          "lagSamples": 480,
+          "resumeToRunningMs": [
+            185.39999999850988,
+            175
+          ]
+        }
+      ]
+    },
+    {
+      "model": "VFG Small",
+      "summary": {
+        "meanInterpolationMs": 5.381,
+        "meanPresentedFps": 59.951,
+        "sourceDrops": 0,
+        "sinkDrops": 0
+      },
+      "runs": [
+        {
+          "label": "compatibility",
+          "chrome": "156.0.8078.4",
+          "width": 1920,
+          "height": 1080,
+          "inputFps": 29.970029970029973,
+          "targetFps": 59.940059940059946,
+          "outputMode": "compatibility",
+          "codec": "avc1.42e02a",
+          "inferences": 240,
+          "meanInterpolationMs": 5.734583333336437,
+          "presentedFps": 59.99799589157774,
+          "playerFps": 60.003000149996325,
+          "sourceDrops": 0,
+          "outputSubmitted": 480,
+          "sinkDrops": 0,
+          "medianLagMs": 117.51599999999962,
+          "p95LagMs": 121.03299999999945,
+          "p95FrameIntervalMs": 16.799999999999272,
+          "lagSamples": 480,
+          "resumeToRunningMs": [
+            338.5,
+            158.60000000149012
+          ]
+        },
+        {
+          "label": "lowLatency",
+          "chrome": "156.0.8078.4",
+          "width": 1920,
+          "height": 1080,
+          "inputFps": 29.970029970029973,
+          "targetFps": 59.940059940059946,
+          "outputMode": "lowLatency",
+          "codec": "MediaStreamTrackGenerator",
+          "inferences": 240,
+          "meanInterpolationMs": 5.208750000037253,
+          "presentedFps": 59.99874741654663,
+          "playerFps": 60.0075009376172,
+          "sourceDrops": 0,
+          "outputSubmitted": 480,
+          "sinkDrops": 0,
+          "medianLagMs": 84.33300000000054,
+          "p95LagMs": 87.84999999999945,
+          "p95FrameIntervalMs": 16.80000000000109,
+          "lagSamples": 480,
+          "resumeToRunningMs": [
+            129.39999999850988,
+            128.20000000298023
+          ]
+        },
+        {
+          "label": "lowLatency",
+          "chrome": "156.0.8078.4",
+          "width": 1920,
+          "height": 1080,
+          "inputFps": 29.970029970029973,
+          "targetFps": 59.940059940059946,
+          "outputMode": "lowLatency",
+          "codec": "MediaStreamTrackGenerator",
+          "inferences": 240,
+          "meanInterpolationMs": 5.395000000173847,
+          "presentedFps": 59.87350316242094,
+          "playerFps": 59.87275477169049,
+          "sourceDrops": 0,
+          "outputSubmitted": 480,
+          "sinkDrops": 0,
+          "medianLagMs": 84.08300000000054,
+          "p95LagMs": 87.66700000000037,
+          "p95FrameIntervalMs": 16.800000000000182,
+          "lagSamples": 480,
+          "resumeToRunningMs": [
+            130.69999999925494,
+            127.69999999925494
+          ]
+        },
+        {
+          "label": "compatibility",
+          "chrome": "156.0.8078.4",
+          "width": 1920,
+          "height": 1080,
+          "inputFps": 29.970029970029973,
+          "targetFps": 59.940059940059946,
+          "outputMode": "compatibility",
+          "codec": "avc1.42e02a",
+          "inferences": 240,
+          "meanInterpolationMs": 5.184166666663562,
+          "presentedFps": 59.932043582381475,
+          "playerFps": 59.99550033746352,
+          "sourceDrops": 0,
+          "outputSubmitted": 480,
+          "sinkDrops": 0,
+          "medianLagMs": 101.25,
+          "p95LagMs": 104.66699999999855,
+          "p95FrameIntervalMs": 16.800000000000182,
+          "lagSamples": 479,
+          "resumeToRunningMs": [
+            198.5,
+            166.5
+          ]
+        }
+      ]
+    },
+    {
+      "model": "VFG High",
+      "summary": {
+        "meanInterpolationMs": 23.964,
+        "meanPresentedFps": 59.927,
+        "sourceDrops": 0,
+        "sinkDrops": 2
+      },
+      "runs": [
+        {
+          "label": "compatibility",
+          "chrome": "156.0.8078.4",
+          "width": 1920,
+          "height": 1080,
+          "inputFps": 29.970029970029973,
+          "targetFps": 59.940059940059946,
+          "outputMode": "compatibility",
+          "codec": "avc1.42e02a",
+          "inferences": 240,
+          "meanInterpolationMs": 23.933333333333334,
+          "presentedFps": 59.99799589157774,
+          "playerFps": 59.999250009363706,
+          "sourceDrops": 0,
+          "outputSubmitted": 480,
+          "sinkDrops": 0,
+          "medianLagMs": 134.21600000000035,
+          "p95LagMs": 139.05000000000018,
+          "p95FrameIntervalMs": 16.800000000000182,
+          "lagSamples": 480,
+          "resumeToRunningMs": [
+            198.60000000149012,
+            216.29999999701977
+          ]
+        },
+        {
+          "label": "lowLatency",
+          "chrome": "156.0.8078.4",
+          "width": 1920,
+          "height": 1080,
+          "inputFps": 29.970029970029973,
+          "targetFps": 59.940059940059946,
+          "outputMode": "lowLatency",
+          "codec": "MediaStreamTrackGenerator",
+          "inferences": 240,
+          "meanInterpolationMs": 24.434999999900658,
+          "presentedFps": 59.71572304951638,
+          "playerFps": 59.671245215063905,
+          "sourceDrops": 0,
+          "outputSubmitted": 480,
+          "sinkDrops": 2,
+          "medianLagMs": 95.21599999999853,
+          "p95LagMs": 97.80000000000018,
+          "p95FrameIntervalMs": 33.399999999999636,
+          "lagSamples": 477,
+          "resumeToRunningMs": [
+            99,
+            124.90000000223517
+          ]
+        },
+        {
+          "label": "lowLatency",
+          "chrome": "156.0.8078.4",
+          "width": 1920,
+          "height": 1080,
+          "inputFps": 29.970029970029973,
+          "targetFps": 59.940059940059946,
+          "outputMode": "lowLatency",
+          "codec": "MediaStreamTrackGenerator",
+          "inferences": 240,
+          "meanInterpolationMs": 24.02166666663252,
+          "presentedFps": 59.99799589157774,
+          "playerFps": 60.00675075944926,
+          "sourceDrops": 0,
+          "outputSubmitted": 480,
+          "sinkDrops": 0,
+          "medianLagMs": 83.86700000000019,
+          "p95LagMs": 87.4330000000009,
+          "p95FrameIntervalMs": 16.800000000000182,
+          "lagSamples": 480,
+          "resumeToRunningMs": [
+            101.5,
+            127.10000000149012
+          ]
+        },
+        {
+          "label": "compatibility",
+          "chrome": "156.0.8078.4",
+          "width": 1920,
+          "height": 1080,
+          "inputFps": 29.970029970029973,
+          "targetFps": 59.940059940059946,
+          "outputMode": "compatibility",
+          "codec": "avc1.42e02a",
+          "inferences": 240,
+          "meanInterpolationMs": 23.465416666865348,
+          "presentedFps": 59.99724438543532,
+          "playerFps": 60,
+          "sourceDrops": 0,
+          "outputSubmitted": 480,
+          "sinkDrops": 0,
+          "medianLagMs": 166.98300000000017,
+          "p95LagMs": 170.51599999999962,
+          "p95FrameIntervalMs": 16.800000000000182,
+          "lagSamples": 480,
+          "resumeToRunningMs": [
+            167.10000000149012,
+            176.59999999776483
+          ]
+        }
+      ]
+    }
+  ],
+  "pixelTests": {
+    "fixture": "640x360 object translating from x=183.5 to x=195.5; t=0.25, 0.5, 0.75. Error on a cut is measured relative to the preceding original.",
+    "small": {
+      "chrome": "156.0.8078.4",
+      "fixture": "--vfg-small",
+      "id": "vfg-small",
+      "timestamps": [
+        10000,
+        20000,
+        30000,
+        60000,
+        60000,
+        50000,
+        60000,
+        70000
+      ],
+      "centers": [
+        186.9092504827102,
+        189.46478873239437,
+        192.31846365828454
+      ],
+      "errors": [],
+      "vendor": "nvidia",
+      "architecture": "blackwell",
+      "shaderF16": true,
+      "modelId": "vfg-small",
+      "precision": "FP16",
+      "inputCenters": [
+        183.5,
+        195.5
+      ],
+      "midpointBlendMaxError": 145,
+      "reuseMaxError": 0,
+      "reusedMatchesFresh": true,
+      "cutMaxError": 0,
+      "heldPrevious": true,
+      "reusable": true
+    },
+    "high": {
+      "chrome": "156.0.8078.4",
+      "fixture": "--vfg-high",
+      "id": "vfg-high",
+      "timestamps": [
+        10000,
+        20000,
+        30000,
+        60000,
+        60000,
+        50000,
+        60000,
+        70000
+      ],
+      "centers": [
+        186.5,
+        189.5,
+        192.5
+      ],
+      "errors": [],
+      "vendor": "nvidia",
+      "architecture": "blackwell",
+      "shaderF16": true,
+      "modelId": "vfg-high",
+      "precision": "FP16",
+      "inputCenters": [
+        183.5,
+        195.5
+      ],
+      "midpointBlendMaxError": 145,
+      "reuseMaxError": 0,
+      "reusedMatchesFresh": true,
+      "cutMaxError": 0,
+      "heldPrevious": true,
+      "reusable": true
+    }
+  }
+}
