@@ -90,6 +90,8 @@ const SmootherToolbar = (() => {
       render(tabId, tab);
     });
     port.onDisconnect.addListener(() => {
+      // A page entering the back/forward cache closes its port with an error.
+      void chrome.runtime.lastError;
       tab.frames.delete(port);
       render(tabId, tab);
       if (!tab.frames.size) tabs.delete(tabId);

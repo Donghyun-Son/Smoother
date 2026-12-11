@@ -29,6 +29,20 @@
   // Keep the action current with the popup closed. Send only the changing playback
   // fields, never the page address, video URL or a per-frame stream of statistics.
   let toolbarPort, lastToolbar, toolbarQueued = false;
+  // Chrome closes the port of a page entering the back/forward cache and reports that
+  // to the worker as an error. Let go of it at pagehide, also when turned off, and keep
+  // it closed through the visibilitychange that follows until the page is shown again.
+  let pageAway = false, resumeToolbar = false;
+  window.addEventListener('pagehide', () => {
+    pageAway = true;
+    resumeToolbar = lastToolbar !== undefined;
+    releaseToolbar();
+  });
+  window.addEventListener('pageshow', () => {
+    pageAway = false;
+    if (resumeToolbar) updateToolbar();
+    resumeToolbar = false;
+  });
   function releaseToolbar() {
     // If the worker went to sleep, it can no longer observe this frame disconnecting.
     if (lastToolbar && !toolbarPort && window !== window.top && chrome.runtime?.id) {
@@ -50,7 +64,7 @@
   }
   function publishToolbar() {
     toolbarQueued = false;
-    if (!chrome.runtime?.id) return;
+    if (!chrome.runtime?.id || pageAway) return;
     // One idle report per page is enough, even if the page has many empty frames.
     if (window !== window.top && !watched) return releaseToolbar();
     let {kind, detail} = state;
@@ -74,6 +88,7 @@
         const port = chrome.runtime.connect({name: 'smoother-toolbar'});
         toolbarPort = port;
         port.onDisconnect.addListener(() => {
+          void chrome.runtime.lastError; // Set when Chrome closed the port.
           // A sleeping worker needs no keepalive. Reconnect on the next change.
           if (toolbarPort === port) toolbarPort = undefined;
         });
@@ -818,7 +833,7 @@
     document.addEventListener('yt-navigate-start', () => { lastFailure = null; idle(t('waitingForSource')); }, options);
     document.addEventListener('visibilitychange', check, options);
     window.addEventListener('pagehide', () => {
-      clearTimeout(timer); watch(null); stop(); NativeRifeSites.disconnect(); releaseToolbar();
+      clearTimeout(timer); watch(null); stop(); NativeRifeSites.disconnect();
     }, options);
     window.addEventListener('pageshow', check, options);
   }

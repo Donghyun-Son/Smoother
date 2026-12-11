@@ -22,7 +22,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
   let callback, storageListener, messageListener, frameNumber = 0;
   let pressure = false, gpuWait, presented = null;
   const faults = {};
-  let searches = 0, urlReads = 0, disconnects = 0;
+  let searches = 0, urlReads = 0, disconnects = 0, openPorts = 0;
   const document = Object.assign(new EventTarget(), {hidden: false});
   const pageUrl = new URL('https://example.test/player');
   if (ancestors) pageUrl.ancestorOrigins = ancestors;
@@ -45,7 +45,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
       requestAnimationFrame(fn) { animations.set(++animationId, fn); return animationId; },
       cancelAnimationFrame(id) { animations.delete(id); }
     }),
-    document, window: {addEventListener() {}}, queueMicrotask,
+    document, window: new EventTarget(), queueMicrotask,
     setTimeout(fn, ms) { const id = {}; timers.set(id, {fn, ms}); return id; },
     clearTimeout(id) { timers.delete(id); },
     VideoFrame: Frame, VideoEncoder: class {}, MediaSource: class {}, MediaStream, URL,
@@ -55,11 +55,12 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
       runtime: {id: 'extension', onMessage: {addListener(fn) { messageListener = fn; }},
         connect({name}) {
           assert.equal(name, 'smoother-toolbar');
-          let onDisconnect;
+          let onDisconnect, open = true;
+          openPorts++;
           return {
-            postMessage(info) { reports.push(structuredClone(info)); },
+            postMessage(info) { assert(open); reports.push(structuredClone(info)); },
             onDisconnect: {addListener(fn) { onDisconnect = fn; }},
-            disconnect() { onDisconnect(); }
+            disconnect() { if (open) { open = false; openPorts--; } onDisconnect(); }
           };
         }},
       storage: {local: {async get(defaults) {
@@ -140,7 +141,11 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
   return {
     writes, inferences, frames, engines, outputs, views, source, display, MediaStream, reports,
     setHidden(hidden) { document.hidden = hidden; document.dispatchEvent(new Event('visibilitychange')); },
+    // Leave for or return from the back/forward cache, in the order Chrome fires the events.
+    async leave() { context.window.dispatchEvent(new Event('pagehide')); this.setHidden(true); await settle(); },
+    async back() { this.setHidden(false); context.window.dispatchEvent(new Event('pageshow')); await settle(); },
     get disconnects() { return disconnects; },
+    get openPorts() { return openPorts; },
     // Set draw, inference or transfer to make frame capture or the engine fail, or the source HDR.
     faults,
     // The number of frames the output has shown, where it is not every frame written.
@@ -911,6 +916,29 @@ test('the toolbar publishes measured visible output, never the target or a cover
   p.setHidden(true); await settle();
   assert.equal(p.reports.at(-1).detail, text()('tabHidden'));
   p.change('interpolationEnabled', false); await settle();
+  assert.equal(p.reports.at(-1).disabled, true);
+});
+
+test('a page kept in the back/forward cache holds no toolbar port, and reports again on return', async () => {
+  // Chrome closes such a port itself and reports that to the worker as an error.
+  const p = await player(60);
+  for (let i = 0; i < 20; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  assert.equal(p.openPorts, 1);
+  await p.leave();
+  assert.equal(p.openPorts, 0);
+  const count = p.reports.length;
+  await p.back();
+  assert.equal(p.openPorts, 1);
+  assert(p.reports.length > count);
+  assert.notEqual(p.reports.at(-1).detail, text()('tabHidden'));
+
+  // Turned off, the page still shows that in the toolbar, and still lets go of its port.
+  p.change('interpolationEnabled', false); await settle();
+  assert.equal(p.reports.at(-1).disabled, true);
+  await p.leave();
+  assert.equal(p.openPorts, 0);
+  await p.back();
+  assert.equal(p.openPorts, 1);
   assert.equal(p.reports.at(-1).disabled, true);
 });
 

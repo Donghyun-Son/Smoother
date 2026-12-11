@@ -22,12 +22,13 @@ Smoother는 Chrome과 Edge에서 웹 동영상을 재생할 때 중간 프레임
 node --test tests/*.test.cjs
 ```
 
-재시작 테스트와 GPU 모델 테스트, 재생 벤치마크에는 `playwright-core`와 Chrome for Testing이 필요합니다. `RIFE_PLAYWRIGHT`에 `playwright-core` 경로를 지정하세요. 재시작 테스트는 임시 프로필에서 구버전의 스크립트 목록을 등록한 뒤 확장을 업데이트하고 복원된 탭의 응답을 확인합니다. 벤치마크에는 15초가 넘는 MP4 파일을 사용합니다.
+재시작 테스트와 GPU 모델 테스트, 재생 벤치마크에는 `playwright-core`와 Chrome for Testing이 필요합니다. `RIFE_PLAYWRIGHT`에 `playwright-core` 경로를 지정하세요. 재시작 테스트는 임시 프로필에서 구버전의 스크립트 목록을 등록한 뒤 확장을 업데이트하고 복원된 탭의 응답을 확인합니다. 뒤로/앞으로 캐시 테스트는 효과를 켠 상태와 끈 상태에서 페이지를 떠났다가 돌아오고, 그동안 오류가 기록되지 않았는지 확인합니다. 벤치마크에는 15초가 넘는 MP4 파일을 사용합니다.
 
 ```bash
 node tests/restart.cjs <Chrome for Testing 실행 파일>
 node tests/webgpu-models.cjs <Chrome for Testing 실행 파일>
 node tests/toolbar.cjs <60fps 미만 SDR MP4 파일> <Chrome for Testing 실행 파일>
+node tests/bfcache.cjs <Chrome for Testing 실행 파일>
 ```
 
 ```bash

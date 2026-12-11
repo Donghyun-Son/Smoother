@@ -103,6 +103,17 @@ async function background({enabled = false, granted = false, registered = false,
       events.connect({name: 'smoother-toolbar', sender: {id, tab: {id: tabId}, frameId},
         onMessage: {addListener(fn) { channel.post = fn; }},
         onDisconnect: {addListener(fn) { channel.disconnect = fn; }}});
+      // Chrome closes the port of a page entering the back/forward cache with an error, and
+      // logs it as unchecked unless the listener reads it. Returns whether the listener did.
+      channel.evict = () => {
+        let read = false;
+        Object.defineProperty(chrome.runtime, 'lastError', {configurable: true, get() {
+          read = true;
+          return {message: 'The page keeping the extension port is moved into back/forward cache, so the message channel is closed.'};
+        }});
+        try { channel.disconnect(); } finally { delete chrome.runtime.lastError; }
+        return read;
+      };
       return channel;
     },
     send(message, sender = {id: extensionId, url: extensionUrl('popup.html')}) {
@@ -213,6 +224,15 @@ test('an idle page cannot hide its playing iframe, and a removed iframe leaves n
   assert(badge.title.includes(text()('effectOffSite')));
   assert.equal(b.connect(1, 2, 'another-extension').post, undefined);
   assert.equal(b.connect(-1).post, undefined);
+});
+
+test('a page entering the back/forward cache leaves the toolbar without an unchecked error', async () => {
+  const b = await background({enabled: true, granted: true});
+  const port = b.connect(5);
+  port.post({kind: 'running', visible: true, inputFps: 24, outputFps: 48});
+  assert.equal(b.badges.get(5).text, '48');
+  assert(port.evict(), 'the disconnect listener must read runtime.lastError');
+  assert.equal(b.badges.get(5).text, 'ON');
 });
 
 test('a port is tracked even if the previous player leaves before the first report', async () => {

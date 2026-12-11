@@ -22,12 +22,13 @@ The unit tests need only Node.js. GitHub Actions also runs them on every push to
 node --test tests/*.test.cjs
 ```
 
-The restart test, GPU model test and playback benchmark need `playwright-core` and Chrome for Testing. Set `RIFE_PLAYWRIGHT` to the path of `playwright-core`. The restart test registers the old script list in a temporary profile, updates the extension in place and checks that the restored tab responds. The benchmark takes an MP4 file longer than 15 seconds.
+The restart test, GPU model test and playback benchmark need `playwright-core` and Chrome for Testing. Set `RIFE_PLAYWRIGHT` to the path of `playwright-core`. The restart test registers the old script list in a temporary profile, updates the extension in place and checks that the restored tab responds. The back/forward cache test leaves a page and returns to it with the effect on and off, and checks that nothing logs an error meanwhile. The benchmark takes an MP4 file longer than 15 seconds.
 
 ```bash
 node tests/restart.cjs <Chrome for Testing executable>
 node tests/webgpu-models.cjs <Chrome for Testing executable>
 node tests/toolbar.cjs <SDR MP4 below 60 fps> <Chrome for Testing executable>
+node tests/bfcache.cjs <Chrome for Testing executable>
 ```
 
 ```bash
