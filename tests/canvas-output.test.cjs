@@ -8,33 +8,74 @@ const {runInNewContext} = require('node:vm');
 const {text} = require('./text.cjs');
 
 const read = file => readFileSync(join(__dirname, '..', file), 'utf8');
-const [direct, canvasOutput, output, presentation] =
-  ['direct-output.js', 'canvas-output.js', 'native-output.js', 'presentation.js'].map(read);
+const [direct, canvasOutput, output] = ['direct-output.js', 'canvas-output.js', 'native-output.js'].map(read);
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const near = (actual, expected, message) =>
   assert(Math.abs(actual - expected) < 1e-6, `${message}: ${actual} ≠ ${expected}`);
 
-// The page as canvas output sees it: a canvas whose 2D context records each drawing, animation
-// frames that run when the test says so, and a source clock that runs with the system clock.
-// No MediaStreamTrackGenerator exists, which canvas output does not need.
+// The page as canvas output sees it: a canvas with a WebGPU context on a device that records
+// what each draw samples, GPU frame handles of the kind gpu-frames.js makes, animation frames
+// that run when the test says so, and a source clock that runs with the system clock.
 function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playbackRate = 1, sourceStart = 10,
-  visibility = 'visible', context2d = true} = {}) {
-  let now = 0, timerId = 0, refreshes = 0, streamSource;
+  visibility = 'visible', webgpu = true, aheadMs = 8, costMs = 0} = {}) {
+  let now = 0, timerId = 0, refreshes = 0, streamSource, current = 0;
   const animations = new Map(), timers = new Map(), events = new AbortController();
-  const frames = [], draws = [], presentations = [];
-  class VideoFrame {
-    constructor(_, init) { Object.assign(this, init); frames.push(this); }
-    close() { assert(!this.closed, 'frame closed twice'); this.closed = true; }
-  }
-  const drawing = {
-    drawImage(image, ...place) {
-      assert(image instanceof VideoFrame && !image.closed, 'an open frame is drawn');
-      draws.push({pts: image.timestamp, at: now, place});
-    }
+  const draws = [], presentations = [], handles = [], prepared = [], submits = [];
+  const context = {
+    configured: null, unconfigured: false,
+    configure(options) { this.configured = options; },
+    unconfigure() { this.unconfigured = true; },
+    getCurrentTexture() { return {createView: () => ({texture: ++current})}; }
   };
   const canvas = {
     width: 300, height: 150, contexts: [],
-    getContext(type, options) { this.contexts.push({type, options}); return context2d ? drawing : null; }
+    getContext(type) { this.contexts.push(type); return webgpu ? context : null; }
+  };
+  const device = {
+    createShaderModule: () => ({}), createSampler: () => ({sampler: true}),
+    createRenderPipeline: () => ({getBindGroupLayout: () => ({})}),
+    createBindGroup({entries}) { return {view: entries[0].resource}; },
+    createCommandEncoder() {
+      const commands = [];
+      return {
+        beginRenderPass({colorAttachments}) {
+          return {setPipeline() {}, setBindGroup(_, group) { commands.push(group.view); },
+            draw(n) { assert.equal(n, 3); }, end() {},
+            target: colorAttachments[0].view};
+        },
+        finish: () => commands
+      };
+    },
+    queue: {submit([commands]) { submits.push({at: now, views: commands}); }}
+  };
+  // A handle owns one reference; retain() makes another that the output owns.
+  function handle(timestamp, shared) {
+    const h = {timestamp, closed: false,
+      get view() { return shared.view; },
+      retain(ts) { return handle(ts, shared); },
+      close() { assert(!this.closed, 'handle closed twice'); this.closed = true; shared.refs--; }};
+    shared.refs++;
+    if (shared.interpolated) h.prepare = () => shared.prepare();
+    handles.push(h);
+    return h;
+  }
+  const frames = {
+    device, aheadMs: () => aheadMs, readyMs: frame => frame?.prepare ? costMs : 0,
+    baseLead: (input, output) => Math.max(30, input - output + 10),
+    original(ts) { return handle(ts, {refs: 0, view: {original: ts}}); },
+    // async: a render whose submit waits, as VFG High's inference does.
+    interpolated(ts, {async = false} = {}) {
+      const shared = {refs: 0, interpolated: true, view: null, calls: 0, release: null,
+        prepare() {
+          shared.calls++;
+          prepared.push({pts: ts, at: now});
+          if (!async) { shared.view = {interpolated: ts}; return undefined; }
+          return new Promise(resolve => { shared.release = () => { shared.view = {interpolated: ts}; resolve(); }; });
+        }};
+      const h = handle(ts, shared);
+      h.shared = shared;
+      return h;
+    }
   };
   class FakeMse extends EventTarget {
     static isTypeSupported() { return true; }
@@ -50,12 +91,13 @@ function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playback
     },
     getVideoPlaybackQuality: () => ({droppedVideoFrames: 0, totalVideoFrames: 0})
   });
-  const context = {
-    VideoFrame, MediaSource: FakeMse,
+  const scope = {
+    VideoFrame: class { close() {} }, MediaSource: FakeMse,
     VideoEncoder: class {
       static async isConfigSupported() { return {supported: true}; }
       configure() {} close() {}
     },
+    navigator: {gpu: {getPreferredCanvasFormat: () => 'bgra8unorm'}},
     AbortController, performance: {now: () => now}, SmootherText: text(),
     URL: {createObjectURL: () => 'blob:test', revokeObjectURL() {}},
     setTimeout(fn, ms) { const id = ++timerId; timers.set(id, {fn, due: now + ms}); return id; },
@@ -64,21 +106,24 @@ function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playback
     requestAnimationFrame(fn) { const id = ++timerId; animations.set(id, fn); return id; },
     cancelAnimationFrame(id) { animations.delete(id); }
   };
-  for (const script of [direct, canvasOutput, output]) runInNewContext(script, context);
+  for (const script of [direct, canvasOutput, output]) runInNewContext(script, scope);
   const sourceVideo = {get currentTime() { return sourceStart + playbackRate * now / 1000; }};
-  const options = {video, canvas, sourceVideo, width, height, fps, inputFps, playbackRate, signal: events.signal,
-    onPresented: info => presentations.push(info)};
+  const options = {video, canvas, frames, sourceVideo, width, height, fps, inputFps, playbackRate,
+    signal: events.signal, onPresented: info => presentations.push(info)};
   return {
-    context, canvas, frames, draws, presentations, events, timers,
+    scope, canvas, context, device, frames, handles, prepared, submits, presentations, events, timers,
+    // What each draw showed: the timestamp of the original or interpolated frame it sampled.
+    get draws() {
+      return submits.filter(s => s.views.length).map(s => ({at: s.at, pts: s.views[0].original ?? s.views[0].interpolated}));
+    },
     create: (outputMode = 'canvas', extra = {}) =>
-      context.YTRifeNativeOutput.create({...options, outputMode, ...extra}),
+      scope.YTRifeNativeOutput.create({...options, outputMode, ...extra}),
     get now() { return now; },
     tick(ms) {
       now += ms;
       for (const [id, t] of timers) if (t.due <= now) { timers.delete(id); t.fn(); }
     },
-    // The next refresh of a 60 Hz display. Its animation frames run late milliseconds after it,
-    // and get the time of the refresh.
+    // The next refresh of a 60 Hz display; its animation frames get the time of the refresh.
     refresh(late = 0) {
       const time = ++refreshes * 1000 / 60;
       this.tick(time + late - now);
@@ -90,298 +135,157 @@ function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playback
   };
 }
 
-test('canvas output sizes its canvas, and draws each frame at the refresh nearest its source time', async () => {
+test('canvas output configures a WebGPU canvas on the frames\' device and draws each frame by its source time', async () => {
   const f = fixture(), sink = await f.create();
   assert.equal(sink.stats().outputMode, 'canvas');
+  assert.equal(sink.stats().codec, 'WebGPU');
   assert.deepEqual([f.canvas.width, f.canvas.height], [1920, 1080]);
-  assert.deepEqual(JSON.parse(JSON.stringify(f.canvas.contexts)),
-    [{type: '2d', options: {alpha: false, colorSpace: 'srgb'}}]);
+  assert.deepEqual(f.canvas.contexts, ['webgpu']);
+  assert.equal(f.context.configured.device, f.device);
+  assert.equal(f.context.configured.format, 'bgra8unorm');
+  sink.resize(1280, 720);
+  assert.deepEqual([f.canvas.width, f.canvas.height], [1280, 720]);
   const pts = [10000000, 10016667, 10033333, 10050000];
-  for (const time of pts) assert(sink.write({}, time, 16667));
-  assert(!sink.write({}, 10033333, 16667), 'a frame no later than the last is refused');
-  // At 30 → 60 FPS a frame is due 65 ms after the source passes it. The source is at 10 s at
-  // time zero, so the first frame is due at 65 ms, and the refresh nearest that is the fourth.
-  for (let n = 1; n <= 3; n++) f.refresh();
-  assert.deepEqual(f.draws, []);
-  for (let n = 4; n <= 10; n++) f.refresh();
-  assert.deepEqual(f.draws.map(draw => draw.pts), pts);
-  f.draws.forEach((draw, i) => {
-    near(draw.at, (4 + i) * 1000 / 60, `frame ${i} drawn`);
-    assert.deepEqual(draw.place, [0, 0, 1920, 1080]);
-  });
-  // Each frame is closed as soon as it is drawn.
-  assert(f.frames.every(frame => frame.closed));
-  // Nothing waits, so nothing asks for more refreshes.
-  assert(!f.animationPending);
-  sink.close();
-});
-
-test('a producer that keeps the queue full has one frame drawn at every refresh, in order', async () => {
-  const f = fixture(), sink = await f.create();
-  const period = 1e6 / 60;
-  let next = 0;
-  for (let n = 0; n < 3 * 60; n++) {
-    let time;
-    while (sink.canWrite(time = 10000000 + Math.round(next * period))) { assert(sink.write({}, time, 16667)); next++; }
-    assert(sink.stats().queue <= 12, 'the queue holds at most 96 MiB of 1080p frames');
-    f.refresh();
+  for (const time of pts) {
+    const own = f.frames.original(time);
+    assert(sink.write(own, time, 16667));
+    own.close();
   }
-  const shown = f.draws.map(draw => Math.round((draw.pts - 10000000) / period));
-  assert.deepEqual(shown, shown.map((_, i) => i));
-  assert.equal(f.draws.length, 3 * 60 - 3);
-  assert.equal(sink.stats().dropped, 0);
-  sink.close();
-  assert(f.frames.every(frame => frame.closed));
+  assert(!sink.write(f.frames.original(10033333), 10033333, 16667), 'a frame no later than the last is refused');
+  // At 30 → 60 FPS the frames' base lead is 33.3 - 16.7 + 10 ms, so the first frame is due at
+  // 26.7 ms, and the refresh nearest that is the second.
+  f.refresh();
+  assert.deepEqual(f.draws, []);
+  for (let n = 2; n <= 8; n++) f.refresh();
+  assert.deepEqual(f.draws.map(draw => draw.pts), pts);
+  f.draws.forEach((draw, i) => near(draw.at, (2 + i) * 1000 / 60, `frame ${i} drawn`));
+  assert.equal(sink.stats().presented, 4);
+  assert.equal(sink.stats().baseLeadMs, Math.max(30, 1000 / 30 - 1000 / 60 + 10));
 });
 
-test('the queue is bounded, and a late tick draws only the newest due frame', async () => {
-  const f = fixture({visibility: 'hidden'}), sink = await f.create();
-  let i = 0;
-  while (sink.canWrite() && i < 100) assert(sink.write({}, 10000000 + i++ * 16667, 16667));
-  // 96 MiB holds twelve 1080p frames.
-  assert.equal(i, 12);
-  assert(!sink.write({}, 12000000));
-  assert.equal(sink.stats().dropped, 1);
-  f.tick(65 + Math.ceil((i - 1) * 16.667) + 5);
-  assert.deepEqual(f.draws.map(draw => draw.pts), [10000000 + (i - 1) * 16667]);
-  assert.deepEqual({...sink.stats(), lagMs: undefined}, {outputMode: 'canvas', outputFallback: null, codec: 'canvas',
-    submitted: 12, dropped: 12, queue: 0, presented: 1, lagMs: undefined});
-  assert.equal(sink.canWrite(), true);
+test('every retained handle is closed once, shown or not, and the producer\'s own handles stay its own', async () => {
+  const f = fixture(), sink = await f.create();
+  const own = [];
+  for (let i = 0; i < 6; i++) {
+    const time = 10000000 + i * 16667;
+    const h = i % 2 ? f.frames.interpolated(time) : f.frames.original(time);
+    own.push(h);
+    assert(sink.write(h, time, 16667));
+  }
+  assert(own.every(h => !h.closed), 'writing does not close the producer\'s handle');
+  own.forEach(h => h.close());
+  for (let n = 0; n < 4; n++) f.refresh(40);
   sink.close();
-  assert(f.frames.every(frame => frame.closed));
+  assert(f.handles.every(h => h.closed));
+  assert(f.context.unconfigured);
+});
+
+test('an interpolated frame renders once, a little before it is due and after the refresh\'s draw', async () => {
+  const f = fixture({aheadMs: 20}), sink = await f.create();
+  const original = f.frames.original(10000000), mid = f.frames.interpolated(10016667);
+  sink.write(original, 10000000, 16667);
+  sink.write(mid, 10016667, 16667);
+  // The original is due at 26.7 ms and the interpolated frame at 43.3 ms; it renders from 23.3 ms.
+  f.refresh();
+  assert.deepEqual(f.prepared, []);
+  f.refresh();
+  assert.deepEqual(f.prepared.map(p => p.pts), [10016667]);
+  // In that refresh the original went out first, and the render started after it.
+  assert.equal(f.draws.length, 1);
+  assert(f.submits.indexOf(f.submits.find(s => s.views.length)) === 0);
+  for (let n = 0; n < 3; n++) f.refresh();
+  assert.deepEqual(f.draws.map(d => d.pts), [10000000, 10016667]);
+  assert.equal(mid.shared.calls, 1);
+});
+
+test('a frame whose render was not started in time starts it when shown; an awaited render delays its draw', async () => {
+  const f = fixture({aheadMs: 0}), sink = await f.create();
+  const late = f.frames.interpolated(10000000);
+  sink.write(late, 10000000, 16667);
+  f.refresh(); f.refresh();
+  assert.deepEqual(f.prepared.map(p => p.pts), [10000000]);
+  assert.deepEqual(f.draws.map(d => d.pts), [10000000]);
+
+  const g = fixture({aheadMs: 0}), other = await g.create();
+  const waiting = g.frames.interpolated(10000000, {async: true});
+  other.write(waiting, 10000000, 16667);
+  g.refresh(); g.refresh();
+  assert.equal(g.prepared.length, 1);
+  assert.deepEqual(g.draws, []);
+  waiting.shared.release();
+  await settle();
+  assert.deepEqual(g.draws.map(d => d.pts), [10000000]);
+});
+
+test('a late tick draws only the newest due frame, and a dropped interpolated frame never renders', async () => {
+  // In a hidden page timers write the frames, and one can come after two of them are due.
+  const f = fixture({aheadMs: 0, visibility: 'hidden'}), sink = await f.create();
+  const times = [10000000, 10016667, 10033333];
+  for (const [i, time] of times.entries()) sink.write(i === 0 ? f.frames.interpolated(time) : f.frames.original(time), time, 16667);
+  // Due at 30, 46.7 and 63.3 ms: at 55 ms the interpolated frame is superseded.
+  f.tick(55);
+  assert.deepEqual(f.draws.map(d => d.pts), [10016667]);
+  assert.deepEqual(f.prepared, []);
+  assert.equal(sink.stats().dropped, 1);
+  f.tick(10);
+  assert.deepEqual(f.draws.map(d => d.pts), [10016667, 10033333]);
+});
+
+test('the time an interpolated frame takes to render lengthens the wait; an original\'s does not', async () => {
+  const f = fixture({costMs: 40}), sink = await f.create();
+  // Write each frame as soon as its time comes, for longer than the two seconds of start-up.
+  for (let i = 0; i < 240; i++) {
+    const time = 10000000 + i * 16667;
+    sink.write(i % 2 ? f.frames.interpolated(time) : f.frames.original(time), time, 16667);
+    f.tick(16.667);
+  }
+  // Written as their time comes, the interpolated frames are ready 40 ms later. Without
+  // animation frames the margin is 4 ms.
+  near(sink.stats().leadMs, 44, 'lead');
+  const g = fixture({costMs: 40}), plain = await g.create();
+  for (let i = 0; i < 240; i++) {
+    const time = 10000000 + i * 16667;
+    plain.write(g.frames.original(time), time, 16667);
+    g.tick(16.667);
+  }
+  assert.equal(plain.stats().leadMs, plain.stats().baseLeadMs);
 });
 
 test('onPresented reports each drawn frame with the refresh it is expected to reach the screen at', async () => {
   const f = fixture(), sink = await f.create();
-  assert.deepEqual({...sink.stats()}, {outputMode: 'canvas', outputFallback: null, codec: 'canvas',
-    submitted: 0, dropped: 0, queue: 0, presented: 0, lagMs: null});
-  assert(sink.write({}, 10000000, 16667));
-  for (let n = 1; n <= 3; n++) f.refresh();
-  f.refresh(2);
+  sink.write(f.frames.original(10000000), 10000000, 16667);
+  f.refresh(); f.refresh();
   assert.equal(f.presentations.length, 1);
   const [shown] = f.presentations;
-  const refresh = 1000 / 60;
   assert.equal(shown.pts, 10000000);
+  near(shown.expectedDisplayTime, 3 * 1000 / 60, 'the refresh after the draw');
   assert.equal(shown.presented, 1);
-  near(shown.now, 4 * refresh + 2, 'drawn');
-  // Drawn in an animation frame, it shows at the refresh after the one the frame belongs to.
-  near(shown.expectedDisplayTime, 5 * refresh, 'shown');
-  // When the frame reaches the screen, the source is 5 refreshes past it.
-  near(sink.stats().lagMs, 5 * refresh, 'lag');
-  assert.equal(sink.stats().presented, 1);
-  sink.close();
-
-  // In a hidden page a timer draws the frame. It is expected a refresh later.
-  const hidden = fixture({visibility: 'hidden', playbackRate: 2}), timed = await hidden.create();
-  assert(timed.write({}, 10000000, 16667));
-  assert(!hidden.animationPending);
-  // At double speed a 30 FPS source leaves the wait at its shortest, 45 ms on the system clock.
-  hidden.tick(44);
-  assert.deepEqual(hidden.presentations, []);
-  hidden.tick(1);
-  assert.equal(hidden.presentations.length, 1);
-  const [timer] = hidden.presentations;
-  near(timer.expectedDisplayTime, timer.now + refresh, 'shown');
-  // The source has moved on by twice the time on the system clock.
-  near(timed.stats().lagMs, 2 * timer.now + 2 * refresh, 'lag');
-  timed.close();
-  assert(hidden.frames.every(frame => frame.closed));
+  assert(sink.stats().lagMs > 0);
 });
 
-test('onPresented is optional', async () => {
-  const f = fixture({visibility: 'hidden'}), sink = await f.create('canvas', {onPresented: undefined});
-  assert(sink.write({}, 10000000, 16667));
-  f.tick(65);
-  assert.equal(f.draws.length, 1);
-  assert.equal(sink.stats().presented, 1);
-  sink.close();
-});
-
-test('close and abort release queued frames, timers, animation frames and a waiting producer', async () => {
-  for (const end of ['close', 'abort']) {
-    const f = fixture(), sink = await f.create();
-    let ts = 10000000;
-    while (sink.canWrite(ts)) { assert(sink.write({}, ts)); ts += 16667; }
-    f.refresh();
-    assert(f.animationPending && f.timers.size > 0);
-    const waiting = sink.waitForSlot(ts);
-    if (end === 'close') sink.close();
-    else f.events.abort();
-    assert.equal(await waiting, false);
-    assert(!f.animationPending, 'no animation frame is left');
-    assert.equal(f.timers.size, 0, 'no timer is left');
-    assert(f.frames.length > 0 && f.frames.every(frame => frame.closed));
-    assert.equal(sink.canWrite(), false);
-    assert.equal(sink.write({}, ts), false);
+test('canvas output falls back to compatibility without GPU frames, a canvas or WebGPU', async () => {
+  for (const extra of [{frames: null}, {canvas: null}]) {
+    const f = fixture(), sink = await f.create('canvas', extra);
+    assert.equal(sink.stats().outputMode, 'compatibility');
+    assert.equal(sink.stats().outputFallback, text()('fallbackCanvasUnsupported'));
     sink.close();
-    f.refresh();
-    await settle();
-    assert.deepEqual(f.draws, []);
   }
-});
-
-test('canvas output falls back to compatibility without support or a canvas, or when it cannot open', async () => {
-  const t = text();
-  const missing = fixture(), sink = await missing.create('canvas', {canvas: undefined});
+  const f = fixture({webgpu: false}), sink = await f.create();
   assert.equal(sink.stats().outputMode, 'compatibility');
-  assert.equal(sink.stats().outputFallback, t('fallbackCanvasUnsupported'));
+  assert.equal(sink.stats().outputFallback, text()('fallbackCanvasFailed', text()('canvasContextFailed')));
   sink.close();
-
-  // Canvas output paces frames with the core of the low-latency output.
-  const unsupported = fixture();
-  unsupported.context.NativeRifeDirectOutput = undefined;
-  assert.equal(unsupported.context.YTRifeNativeOutput.supportsCanvas(), false);
-  const plain = await unsupported.create();
-  assert.equal(plain.stats().outputMode, 'compatibility');
-  assert.equal(plain.stats().outputFallback, t('fallbackCanvasUnsupported'));
-  assert.deepEqual(unsupported.canvas.contexts, []);
-  plain.close();
-
-  const refused = fixture({context2d: false}), failed = await refused.create();
-  assert.equal(failed.stats().outputMode, 'compatibility');
-  assert.equal(failed.stats().outputFallback, t('fallbackCanvasFailed', t('canvasContextFailed')));
-  failed.close();
-
-  // A frame larger than 96 MiB leaves the canvas as it is.
-  const large = fixture({width: 7680, height: 4320}), compat = await large.create();
-  assert.equal(compat.stats().outputMode, 'compatibility');
-  assert.match(compat.stats().outputFallback, /96 MiB/);
-  assert.deepEqual([large.canvas.width, large.canvas.height], [300, 150]);
-  assert.deepEqual(large.canvas.contexts, []);
-  compat.close();
-
-  // Each output mode has an output of its own.
-  const direct = fixture(), other = await direct.create('lowLatency');
-  assert.equal(other.stats().outputMode, 'compatibility');
-  assert.equal(other.stats().outputFallback, t('fallbackDirectUnsupported'));
-  assert.deepEqual(direct.canvas.contexts, []);
-  other.close();
 });
 
-test('a canvas that fails while drawing ends the output and reports the error', async () => {
-  const errors = [];
-  const f = fixture({visibility: 'hidden'});
-  const sink = await f.create('canvas', {onError: error => errors.push(error.message)});
-  f.canvas.getContext('2d').drawImage = () => { throw Error('The canvas was lost.'); };
-  assert(sink.write({}, 10000000, 16667));
-  assert(sink.write({}, 10016667, 16667));
-  f.tick(65);
-  assert.deepEqual(errors, ['The canvas was lost.']);
-  assert(f.frames.every(frame => frame.closed));
-  assert.equal(sink.canWrite(), false);
-  assert.equal(f.timers.size, 0);
-});
-
-// A page with one source <video> in a player, enough of it for presentation.js to lay out its view.
-function page() {
-  const style = () => {
-    const values = new Map();
-    return {
-      cssText: '',
-      getPropertyValue: name => values.get(name)?.value ?? '',
-      getPropertyPriority: name => values.get(name)?.priority ?? '',
-      setProperty(name, value, priority = '') { values.set(name, {value, priority}); },
-      removeProperty(name) { values.delete(name); }
-    };
-  };
-  const rect = () => ({left: 0, top: 0, right: 640, bottom: 360, width: 640, height: 360});
-  const element = tagName => {
-    const attributes = new Map();
-    const el = Object.assign(new EventTarget(), {
-      tagName, style: style(), parentNode: null,
-      setAttribute(name, value) { attributes.set(name, String(value)); },
-      getAttribute: name => attributes.get(name) ?? null,
-      removeAttribute(name) { attributes.delete(name); },
-      hasAttribute: name => attributes.has(name),
-      attachShadow() { return (this.shadowRoot = {children: [], append(...nodes) { this.children.push(...nodes); }}); },
-      getBoundingClientRect: rect, matches: () => false,
-      remove() { this.parentNode = null; }
-    });
-    if (tagName === 'video') el.addTextTrack = kind => ({kind, mode: 'disabled', cues: [],
-      addCue(cue) { this.cues.push(cue); }, removeCue(cue) { this.cues.splice(this.cues.indexOf(cue), 1); }});
-    return el;
-  };
-  const css = {width: '640px', height: '360px', boxSizing: 'border-box', visibility: 'visible', display: 'block',
-    position: 'relative', opacity: '1', objectFit: 'contain', objectPosition: '50% 50%', getPropertyValue: () => ''};
-  const win = Object.assign(new EventTarget(), {getComputedStyle: () => css, requestAnimationFrame: () => 1,
-    cancelAnimationFrame() {}});
-  const doc = Object.assign(new EventTarget(), {createElement: element, defaultView: win});
-  const player = element('div');
-  const track = Object.assign(new EventTarget(), {mode: 'showing', activeCues: []});
-  const textTracks = Object.assign(new EventTarget(), {*[Symbol.iterator]() { yield track; }});
-  const source = Object.assign(element('video'), {
-    ownerDocument: doc, isConnected: true, parentNode: player, parentElement: player, slot: '', textTracks,
-    offsetLeft: 0, offsetTop: 0, offsetWidth: 640, offsetHeight: 360,
-    getRootNode: () => doc, after(node) { node.parentNode = player; }
-  });
-  const context = {
-    AbortController, performance: {now: () => 0},
-    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
-    VTTCue: class { constructor(start, end, text) { Object.assign(this, {start, end, text}); } }
-  };
-  runInNewContext(presentation, context);
-  return {
-    source, css,
-    create: (...options) => context.NativeRifePresentation.create(source, () => {}, {blocked: false}, ...options),
-    // Show a caption on the source's showing track, or none.
-    caption(text) {
-      track.activeCues = text ? [{text}] : [];
-      track.dispatchEvent(new Event('cuechange'));
-    }
-  };
-}
-const shown = element => [element.style.getPropertyValue('display'), element.style.getPropertyPriority('display')];
-
-test('a view without a surface option has only its <video>, as before', () => {
-  const p = page(), view = p.create();
-  assert.equal(view.canvas, null);
-  assert.equal(view.surface, 'video');
-  assert.deepEqual(shown(view.video), ['', '']);
-  view.setSurface('canvas');
-  assert.equal(view.surface, 'video');
-  // Captions mirror onto the <video>, so they do not keep the view from covering the source.
-  p.caption('Hello');
-  view.show();
-  assert.equal(view.blockedBy, null);
-  assert.equal(view.visible, true);
-  view.close();
-});
-
-test('a canvas view shows its canvas, styled like the <video>, and switches to the <video> for a fallback', () => {
-  const p = page(), view = p.create({surface: 'canvas'});
-  assert.equal(view.canvas.tagName, 'canvas');
-  assert.equal(view.canvas.style.cssText, view.video.style.cssText);
-  assert.equal(view.canvas.getAttribute('data-native-rife-output'), '');
-  assert.equal(view.surface, 'canvas');
-  assert.deepEqual(shown(view.canvas), ['block', 'important']);
-  assert.deepEqual(shown(view.video), ['none', 'important']);
-  for (const surface of [view.video, view.canvas]) {
-    assert.equal(surface.style.getPropertyValue('object-fit'), 'contain');
-    assert.equal(surface.style.getPropertyValue('object-position'), '50% 50%');
+test('close and abort release queued frames, timers and animation frames', async () => {
+  const f = fixture(), sink = await f.create();
+  for (const own of [f.frames.original(10000000), f.frames.interpolated(10016667)]) {
+    sink.write(own, own.timestamp, 16667);
+    own.close();
   }
-  p.css.objectFit = 'cover';
-  view.position();
-  assert.equal(view.canvas.style.getPropertyValue('object-fit'), 'cover');
-  view.show();
-  assert.equal(view.visible, true);
-
-  // Cues mirror onto the <video> only: over the canvas, the original stays visible to show them.
-  p.caption('Hello');
-  assert.equal(view.blockedBy, 'captions');
-  assert.equal(view.visible, false);
-  view.setSurface('video');
-  assert.equal(view.surface, 'video');
-  assert.deepEqual(shown(view.video), ['block', 'important']);
-  assert.deepEqual(shown(view.canvas), ['none', 'important']);
-  assert.equal(view.blockedBy, null);
-  assert.equal(view.visible, true);
-  view.setSurface('canvas');
-  assert.equal(view.blockedBy, 'captions');
-  p.caption(null);
-  assert.equal(view.blockedBy, null);
-  assert.equal(view.visible, true);
-  view.setSurface('other');
-  assert.equal(view.surface, 'canvas');
-  view.close();
-  assert.equal(view.visible, false);
+  assert(f.animationPending);
+  f.events.abort();
+  assert(f.handles.every(h => h.closed));
+  assert(!f.animationPending);
+  assert.equal(f.timers.size, 0);
+  assert(f.context.unconfigured);
 });

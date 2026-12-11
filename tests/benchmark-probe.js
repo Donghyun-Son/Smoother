@@ -23,10 +23,11 @@
       close: {value() { view.close(); mark(false); }}
     });
   }};
-  let samples = [];
+  let samples = [], native = [];
   let counters;
   chrome.runtime.onMessage.addListener((message, _, reply) => {
     if (message?.type === 'rife-benchmark-samples') reply(samples);
+    if (message?.type === 'rife-benchmark-native') reply(native);
     if (message?.type === 'rife-benchmark-counters') reply(counters?.());
   });
   globalThis.YTRifeNativeOutput = {...original, async create(options) {
@@ -48,6 +49,18 @@
     let firstTimestamp;
     let clockVerified;
     samples = [];
+    native = [];
+    // How far the page's own video trails its media clock when it reaches the screen, by the
+    // same formula: what an output adds is its lag beyond this.
+    function sourceSample(now, meta) {
+      if (signal.aborted) return;
+      if (native.length < 3000) {
+        native.push({time: source.currentTime,
+          lag: source.currentTime * 1000 + (meta.expectedDisplayTime - now) * source.playbackRate - meta.mediaTime * 1000});
+      }
+      source.requestVideoFrameCallback(sourceSample);
+    }
+    source.requestVideoFrameCallback(sourceSample);
     function sample(now, meta) {
       if (signal.aborted) return;
       const row = {time: source.currentTime, expected: meta.expectedDisplayTime, presented: meta.presentedFrames};

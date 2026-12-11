@@ -14,7 +14,7 @@ const features = ['b4_mot_ps', 'b4_app_ps', 'b5_mot_ps', 'b5_app_ps'];
 const usage = {STORAGE: 1, UNIFORM: 2, COPY_SRC: 4, COPY_DST: 8};
 
 function setup({fail, limit = 128 * 1024 * 1024} = {}) {
-  const buffers = [], tensors = [], sessions = [], groups = [], calls = [], uniforms = [], imports = [];
+  const buffers = [], tensors = [], sessions = [], groups = [], calls = [], uniforms = [], imports = [], bound = [];
   const ort = {
     env: {wasm: {}},
     Tensor: class {
@@ -69,7 +69,7 @@ function setup({fail, limit = 128 * 1024 * 1024} = {}) {
       let name;
       return {
         setPipeline(pipe) { name = pipe.name; },
-        setBindGroup(index, group) { assert.equal(index, 0); assert.equal(group.name, name); },
+        setBindGroup(index, group) { assert.equal(index, 0); assert.equal(group.name, name); bound.push(group); },
         dispatchWorkgroups(x, y) { calls.push([name, x, y]); },
         end() {}
       };
@@ -122,7 +122,7 @@ function setup({fail, limit = 128 * 1024 * 1024} = {}) {
     assert(sessions.every(session => session.released === 1));
     assert(buffers.every(buffer => buffer.destroyed === 1));
   }
-  return {create, encoder, checkCleanup, imports, ort, sessions, groups, calls, uniforms, tensors, buffers};
+  return {create, encoder, checkCleanup, imports, ort, sessions, groups, calls, uniforms, tensors, buffers, bound};
 }
 
 test('High binds FP16 graphs on one device and pads a 1080p input to the static graph', async () => {
@@ -211,3 +211,52 @@ test('High disposes a failed timestep, skips composition, and tolerates an async
     s.checkCleanup();
   }
 });
+
+test('High keys bind groups by previous, current and output together, keeps the most recent and forgets views',
+  async () => {
+    const s = setup();
+    const pipeline = await s.create();
+    const [a, b, c] = [{}, {}, {}], out = {}, other = {};
+    const encode = (prev, curr, dest = out) => pipeline.encode(s.encoder(), prev, curr, dest, 0.5, false);
+    const created = () => s.groups.length / 3;
+    await encode(a, b);
+    // Keyed by the previous view alone, this pair would read b instead of c.
+    await encode(a, c);
+    assert.equal(created(), 2);
+    for (const {resources} of s.bound.slice(-3)) {
+      assert.equal(resources[1], a);
+      assert.equal(resources[2], c);
+    }
+    await encode(a, b, other);
+    assert.equal(created(), 3);
+    assert.equal(s.bound.at(-1).resources[6], other);
+    await encode(a, b);
+    await encode(a, c);
+    assert.equal(created(), 3);
+    assert.equal(s.bound.at(-1).resources[2], c);
+    // Released views lose their groups; the rest stay.
+    pipeline.forget(b);
+    await encode(a, c);
+    assert.equal(created(), 3);
+    await encode(a, b);
+    assert.equal(created(), 4);
+
+    // At most 16 combinations are kept. A combination used again moves to the front, so the
+    // least recently used one goes first.
+    const fresh = setup(), bounded = await fresh.create();
+    const views = Array.from({length: 20}, () => ({}));
+    const use = i => bounded.encode(fresh.encoder(), views[i], views[i + 1], out, 0.5, false);
+    const made = () => fresh.groups.length / 3;
+    for (let i = 0; i < 16; i++) await use(i);
+    await use(0);
+    assert.equal(made(), 16);
+    await use(16);
+    assert.equal(made(), 17);
+    await use(0);
+    assert.equal(made(), 17);
+    await use(1);
+    assert.equal(made(), 18);
+    for (const p of [pipeline, bounded]) await p.destroy();
+    s.checkCleanup();
+    fresh.checkCleanup();
+  });

@@ -9,8 +9,8 @@
   // A picture of any shape gets about the 640×384 samples of a 16:9 frame. A limit on each
   // side instead would leave an upright video less than a third of them.
   // The coarsest block runs at 1/16 scale and downsamples twice.
-  function inferenceSize(width, height) {
-    const scale = Math.min(1, Math.sqrt(640 * 384 / (width * height)));
+  function inferenceSize(width, height, samples = 640 * 384) {
+    const scale = Math.min(1, Math.sqrt(samples / (width * height)));
     const aligned = (value) => Math.max(64, Math.round(value * scale / 64) * 64);
     return [aligned(width), aligned(height)];
   }
@@ -172,14 +172,20 @@
     }
   }
 
+  // Flow sample counts, from the default down to what an overloaded GPU can still keep up with.
+  const flowSamples = [640 * 384, 448 * 256, 320 * 192];
+
   function buildEngine(device, width, height, weights, index) {
-    const [modelWidth, modelHeight] = inferenceSize(width, height);
+    // Distinct model sizes only: a small video has fewer levels.
+    const levels = flowSamples.map((samples) => inferenceSize(width, height, samples))
+      .filter((size, i, all) => i === all.findIndex((other) => other[0] === size[0] && other[1] === size[1]));
+    let level = 0;
+    let [modelWidth, modelHeight] = levels[0];
     const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext("webgpu");
     const format = navigator.gpu.getPreferredCanvasFormat();
     context.configure({ device, format, colorSpace: "srgb", alphaMode: "opaque" });
     const network = new globalThis.FrameBoostRife.RifeNetwork(device, weights, index);
-    network.configure(modelWidth, modelHeight);
     let lastFraction = 0.5; // configure() initializes each timestep uniform to 0.5.
     const compute = (code) => device.createComputePipeline({
       layout: "auto", compute: { module: device.createShaderModule({ code }), entryPoint: "main" },
@@ -187,52 +193,115 @@
     const prepare = compute(prepareShader);
     const cut = compute(cutShader());
     const shader = device.createShaderModule({ code: outputShader });
-    const output = device.createRenderPipeline({
-      layout: "auto",
-      vertex: { module: shader, entryPoint: "vs" },
-      fragment: { module: shader, entryPoint: "fs", targets: [{ format }] },
-    });
+    // One output pipeline per target format: the canvas of the VideoFrame path, and whatever the
+    // GPU path renders into.
+    const outputs = new Map();
+    function outputPipeline(target) {
+      if (!outputs.has(target)) {
+        outputs.set(target, device.createRenderPipeline({
+          layout: "auto",
+          vertex: { module: shader, entryPoint: "vs" },
+          fragment: { module: shader, entryPoint: "fs", targets: [{ format: target }] },
+        }));
+      }
+      return outputs.get(target);
+    }
     const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
     const size = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    device.queue.writeBuffer(size, 0, new Uint32Array([modelWidth, modelHeight]));
-    const rgb = device.createBuffer({ size: modelWidth * modelHeight * 16, usage: GPUBufferUsage.STORAGE });
     const cutFlag = device.createBuffer({ size: 4, usage: GPUBufferUsage.STORAGE });
-    const slots = Array.from({ length: 2 }, () => {
-      const texture = device.createTexture({
-        size: [width, height], format: "rgba8unorm",
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
-      });
-      const view = texture.createView();
-      const tensor = network.createFrameTensor();
-      const prepareGroup = group(device, prepare, [{ buffer: size }, view, sampler, { buffer: rgb }]);
-      return { texture, view, tensor, prepareGroup, encode: network.planEncode(rgb, tensor), input: null };
+    let rgb = null;
+    const inputTexture = () => device.createTexture({
+      size: [width, height], format: "rgba8unorm",
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
     });
-    // Both orders recur in playback, so keep reusable binding groups and commands.
-    const pairs = slots.map((a, i) => {
-      const b = slots[1 - i];
-      return {
-        infer: network.planInfer(a.tensor, b.tensor),
-        cut: group(device, cut, [
-          { buffer: size }, { buffer: a.tensor }, { buffer: b.tensor }, { buffer: network.flow }, { buffer: cutFlag },
-        ]),
-        draw: group(device, output, [
+    // The VideoFrame path keeps two slots of its own. The GPU path's ring comes from createRing().
+    const slots = Array.from({ length: 2 }, () => {
+      const texture = inputTexture();
+      return { texture, view: texture.createView(), input: null };
+    });
+    let ring = [];
+    // Everything sized by the model: the tensors of every slot, and the bindings between slots.
+    function attach(slot) {
+      slot.tensor = network.createFrameTensor();
+      slot.prepareGroup = group(device, prepare, [{ buffer: size }, slot.view, sampler, { buffer: rgb }]);
+      slot.encode = network.planEncode(rgb, slot.tensor);
+      slot.input = null;
+      slot.ingested = false;
+    }
+    let pairs = new Map();
+    function pairOf(a, b) {
+      let pair = pairs.get(a)?.get(b);
+      if (!pair) {
+        pair = {
+          infer: network.planInfer(a.tensor, b.tensor),
+          cut: group(device, cut, [
+            { buffer: size }, { buffer: a.tensor }, { buffer: b.tensor }, { buffer: network.flow }, { buffer: cutFlag },
+          ]),
+          draws: new Map(),
+        };
+        if (!pairs.has(a)) pairs.set(a, new Map());
+        pairs.get(a).set(b, pair);
+      }
+      return pair;
+    }
+    function drawOf(pair, a, b, target) {
+      if (!pair.draws.has(target)) {
+        pair.draws.set(target, group(device, outputPipeline(target), [
           { buffer: size }, a.view, b.view, sampler, { buffer: network.flow },
           { buffer: network.mask }, { buffer: cutFlag },
-        ]),
-      };
-    });
+        ]));
+      }
+      return pair.draws.get(target);
+    }
+    function configureModel() {
+      [modelWidth, modelHeight] = levels[level];
+      network.configure(modelWidth, modelHeight);
+      lastFraction = 0.5;
+      device.queue.writeBuffer(size, 0, new Uint32Array([modelWidth, modelHeight]));
+      rgb?.destroy();
+      rgb = device.createBuffer({ size: modelWidth * modelHeight * 16, usage: GPUBufferUsage.STORAGE });
+      pairs = new Map();
+      for (const slot of [...slots, ...ring]) attach(slot);
+    }
+    configureModel();
     let pending = false;
     let closed = false;
     let gpuError = null;
     const timer = globalThis.SmootherGpuTimer?.create(device) ?? null;
     device.addEventListener("uncapturederror", (event) => { gpuError = event.error.message; });
     device.lost.then((info) => { gpuError = info.message || t("gpuLost"); });
-    function prepareFrame(pass, slot, frame) {
-      device.queue.copyExternalImageToTexture({ source: frame }, { texture: slot.texture, colorSpace: "srgb" }, [width, height]);
+    function encodeSlot(pass, slot) {
       pass.setPipeline(prepare);
       pass.setBindGroup(0, slot.prepareGroup);
       pass.dispatchWorkgroups(modelWidth / 8, modelHeight / 8);
       network.run(pass, slot.encode);
+      slot.ingested = true;
+    }
+    function prepareFrame(pass, slot, frame) {
+      device.queue.copyExternalImageToTexture({ source: frame }, { texture: slot.texture, colorSpace: "srgb" }, [width, height]);
+      encodeSlot(pass, slot);
+    }
+    function setTime(fraction) {
+      if (fraction !== lastFraction) {
+        network.setTime(fraction);
+        lastFraction = fraction;
+      }
+    }
+    // Flow, cut test and the warp into `view`, with `pass` already holding the inputs' encoding.
+    function synthesize(encoder, pass, a, b, view, target) {
+      const pair = pairOf(a, b);
+      network.run(pass, pair.infer);
+      pass.setPipeline(cut);
+      pass.setBindGroup(0, pair.cut);
+      pass.dispatchWorkgroups(1);
+      pass.end();
+      const render = encoder.beginRenderPass({ colorAttachments: [{
+        view, loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1],
+      }] });
+      render.setPipeline(outputPipeline(target));
+      render.setBindGroup(0, drawOf(pair, a, b, target));
+      render.draw(3);
+      render.end();
     }
     // The GPU runs at most this many frames at once. The caller gets each frame as soon as its
     // work is submitted: the queue runs in order, so the next frame's uploads and the shared
@@ -265,23 +334,8 @@
         const a = slots[previousSlot], b = slots[1 - previousSlot];
         if (a.input !== previous) prepareFrame(pass, a, previous);
         if (b.input !== current) prepareFrame(pass, b, current);
-        if (fraction !== lastFraction) {
-          network.setTime(fraction);
-          lastFraction = fraction;
-        }
-        const pair = pairs[previousSlot];
-        network.run(pass, pair.infer);
-        pass.setPipeline(cut);
-        pass.setBindGroup(0, pair.cut);
-        pass.dispatchWorkgroups(1);
-        pass.end();
-        const render = encoder.beginRenderPass({ colorAttachments: [{
-          view: context.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1],
-        }] });
-        render.setPipeline(output);
-        render.setBindGroup(0, pair.draw);
-        render.draw(3);
-        render.end();
+        setTime(fraction);
+        synthesize(encoder, pass, a, b, context.getCurrentTexture().createView(), format);
         if (call) timer.stop(call, encoder);
         device.queue.submit([encoder.finish()]);
         timer?.submitted(call);
@@ -310,11 +364,77 @@
         pending = false;
       }
     }
+
+    // The GPU-resident path: playback draws each source frame into a ring texture, the engine
+    // encodes it once, and interpolated frames go straight into the caller's texture. Nothing
+    // here waits for the GPU; the queue orders every use of the shared buffers.
+    function releaseRing() {
+      for (const slot of ring) slot.texture.destroy();
+      ring = [];
+      pairs = new Map();
+    }
+    function available() {
+      if (closed || gpuError) throw new Error(gpuError || t("engineClosed"));
+    }
+    const gpu = {
+      device,
+      get levels() { return levels.length; },
+      get level() { return level; },
+      get flowSize() { return [modelWidth, modelHeight]; },
+      createRing(count) {
+        available();
+        releaseRing();
+        ring = Array.from({ length: count }, () => {
+          const texture = inputTexture();
+          const slot = { texture, view: texture.createView() };
+          attach(slot);
+          return slot;
+        });
+        return ring.map(({ texture, view }) => ({ texture, view }));
+      },
+      ingest(encoder, i) {
+        available();
+        const pass = encoder.beginComputePass();
+        encodeSlot(pass, ring[i]);
+        pass.end();
+      },
+      interpolate(i, j, fraction, view, target) {
+        available();
+        if (!(fraction > 0 && fraction < 1)) throw new Error(t("fractionInvalid"));
+        const a = ring[i], b = ring[j];
+        // A uniform write lands on the queue at once, so each frame is submitted before the next
+        // one sets its time.
+        setTime(fraction);
+        const encoder = device.createCommandEncoder();
+        synthesize(encoder, encoder.beginComputePass(), a, b, view, target);
+        device.queue.submit([encoder.finish()]);
+      },
+      // A cheaper flow resolution. The slots' encodings depend on it, so encode the ring again.
+      setLevel(next) {
+        available();
+        next = Math.max(0, Math.min(levels.length - 1, next));
+        if (next === level) return false;
+        level = next;
+        const encoded = ring.filter((slot) => slot.ingested);
+        configureModel();
+        if (encoded.length) {
+          const encoder = device.createCommandEncoder();
+          const pass = encoder.beginComputePass();
+          for (const slot of encoded) encodeSlot(pass, slot);
+          pass.end();
+          device.queue.submit([encoder.finish()]);
+        }
+        return true;
+      },
+      release: releaseRing,
+    };
     return {
-      modelWidth, modelHeight, modelId, modelName, backend: "WebGPU",
+      get modelWidth() { return modelWidth; }, get modelHeight() { return modelHeight; },
+      modelId, modelName, backend: "WebGPU",
       precision: device.features.has("shader-f16") ? "FP16 / FP32" : "FP32",
       get reusable() { return !closed && !gpuError && !pending; },
       interpolate,
+      gpu,
       // Interpolations whose GPU work has finished, and the time each took without the queue wait.
       timing: () => ({ ...completed }),
       profile: timer ? timer.totals : undefined,
@@ -325,6 +445,7 @@
         if (closed) return;
         closed = true;
         for (const slot of slots) slot.input = null;
+        releaseRing();
         context.unconfigure();
         device.destroy();
       },

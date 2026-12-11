@@ -67,9 +67,48 @@
     };
   }
 
+  // Chrome steps snapped cue lines by about 1.2 em and sizes cue text at 5% of
+  // the shorter side of the picture.
+  const cueLineHeight = 1.2, cueFontShare = 0.05;
+  const cueAligns = ['start', 'center', 'end', 'left', 'right'];
+
+  // Where Chrome would put one cue in the video's box: its left edge and width
+  // in percent of the box width and, for an explicit line, the edge its line is
+  // counted from and the distance from that edge. Chrome has no lineAlign or
+  // positionAlign, but they are honoured where a browser has them.
+  function cueLayout(cue) {
+    const align = cueAligns.includes(cue.align) ? cue.align : 'center';
+    const leftish = align === 'start' || align === 'left', rightish = align === 'end' || align === 'right';
+    const position = typeof cue.position === 'number' && cue.position >= 0 && cue.position <= 100 ? cue.position
+      : leftish ? 0 : rightish ? 100 : 50;
+    const anchor = {'line-left': 'left', center: 'center', 'line-right': 'right'}[cue.positionAlign] ??
+      (leftish ? 'left' : rightish ? 'right' : 'center');
+    const room = anchor === 'left' ? 100 - position : anchor === 'right' ? position
+      : 2 * Math.min(position, 100 - position);
+    const size = Math.min(typeof cue.size === 'number' && cue.size >= 0 ? cue.size : 100, room);
+    const left = anchor === 'left' ? position : anchor === 'right' ? position - size : position - size / 2;
+    const layout = {align, left, size, from: null, offset: null, center: false};
+    if (cue.snapToLines !== false) {
+      // Line n counts lines down from the top, and -n counts up from the bottom.
+      // An automatic line stacks with the other cues at the bottom.
+      if (typeof cue.line === 'number' && Number.isFinite(cue.line)) {
+        const line = Math.trunc(cue.line);
+        layout.from = line >= 0 ? 'top' : 'bottom';
+        layout.offset = (line >= 0 ? line : -line - 1) * cueLineHeight + 'em';
+      }
+    } else {
+      const line = typeof cue.line === 'number' && cue.line >= 0 && cue.line <= 100 ? cue.line : 100;
+      layout.from = cue.lineAlign === 'end' ? 'bottom' : 'top';
+      layout.offset = (cue.lineAlign === 'end' ? 100 - line : line) + '%';
+      layout.center = cue.lineAlign === 'center';
+    }
+    return layout;
+  }
+
   // With surface 'canvas', the shadow root also holds a <canvas> for canvas
   // output, and shows it in place of the <video> until setSurface('video'), as
-  // when canvas output falls back to the <video>.
+  // when canvas output falls back to the <video>. Above the canvas, a layer
+  // draws the source's showing cues, which Chrome draws only inside a <video>.
   function create(source, onAvailable, controls, {surface} = {}) {
     const doc = source.ownerDocument;
     const win = doc.defaultView;
@@ -89,19 +128,94 @@
     video.disableRemotePlayback = true;
     video.tabIndex = -1;
     shadow.append(video);
-    let canvas = null, displayed = 'video';
+    let canvas = null, captionLayer = null, displayed = 'video';
     if (surface === 'canvas') {
       canvas = doc.createElement('canvas');
       canvas.setAttribute('data-native-rife-output', '');
       canvas.style.cssText = surfaceStyle;
-      shadow.append(canvas);
+      // A <video> without a media source never makes its cues active, so it
+      // cannot draw them over the canvas. Chrome's default WebVTT look is
+      // copied here instead. position() places the layer and sets its font size.
+      captionLayer = doc.createElement('div');
+      captionLayer.setAttribute('data-native-rife-captions', '');
+      captionLayer.style.cssText = 'all:initial;display:none;position:absolute;overflow:hidden;pointer-events:none;' +
+        'color:#fff;font-family:sans-serif;line-height:' + cueLineHeight + ';white-space:pre-line;' +
+        'overflow-wrap:break-word;';
+      shadow.append(canvas, captionLayer);
       showSurface('canvas');
     }
     // The surface that is not displayed takes no room and draws nothing.
+    // Over the <video>, its own mirrored text track shows the cues.
     function showSurface(name) {
       displayed = name;
       set(video.style, 'display', name === 'video' ? 'block' : 'none');
       set(canvas.style, 'display', name === 'canvas' ? 'block' : 'none');
+      set(captionLayer.style, 'display', name === 'canvas' ? 'block' : 'none');
+    }
+
+    // Cues with an automatic line stack upwards from the bottom, the first one
+    // lowest. An explicit line gets its own full-size column whose spacer gives
+    // way when the cue would leave the box, as Chrome moves such cues back in.
+    function drawCaptions(cues) {
+      const columns = [];
+      let stack = null;
+      const column = (from, offset) => {
+        const element = doc.createElement('div');
+        element.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;display:flex;' +
+          'flex-direction:' + (from === 'top' ? 'column' : 'column-reverse') + ';';
+        if (offset) {
+          const spacer = doc.createElement('div');
+          spacer.style.cssText = 'flex:0 1 ' + offset + ';min-height:0;';
+          element.append(spacer);
+        }
+        columns.push(element);
+        return element;
+      };
+      for (const cue of cues) {
+        const layout = cueLayout(cue);
+        const row = doc.createElement('div');
+        row.style.cssText = 'flex:none;margin-left:' + layout.left + '%;width:' + layout.size + '%;' +
+          'text-align:' + layout.align + ';unicode-bidi:plaintext;' +
+          (layout.center ? 'transform:translateY(-50%);' : '');
+        const text = doc.createElement('span');
+        text.style.cssText = 'background:rgba(0,0,0,0.8);padding:0 0.2em;' +
+          '-webkit-box-decoration-break:clone;box-decoration-break:clone;';
+        text.append(cueContent(cue.text));
+        row.append(text);
+        if (layout.from) column(layout.from, layout.offset).append(row);
+        else (stack ??= column('bottom', null)).append(row);
+      }
+      captionLayer.replaceChildren(...columns);
+    }
+    // Parse the cue text as Chrome does for its own rendering, so markup such as
+    // <i> or <v Name> styles the text rather than showing as tags.
+    function cueContent(text) {
+      try {
+        const parsed = new VTTCue(0, 1, text);
+        if (typeof parsed.getCueAsHTML === 'function') return parsed.getCueAsHTML();
+      } catch { /* Plain text below. */ }
+      return text;
+    }
+    function placeCaptions(css, width, height) {
+      const pad = side => parseFloat(css['padding' + side]) || 0;
+      const edge = side => pad(side) + (parseFloat(css['border' + side + 'Width']) || 0);
+      width = Math.max(0, width - edge('Left') - edge('Right'));
+      height = Math.max(0, height - edge('Top') - edge('Bottom'));
+      // The host copies the source's padding and border, so the layer covers its content box like the canvas.
+      set(captionLayer.style, 'left', pad('Left') + 'px');
+      set(captionLayer.style, 'top', pad('Top') + 'px');
+      set(captionLayer.style, 'width', width + 'px');
+      set(captionLayer.style, 'height', height + 'px');
+      let pictureWidth = width, pictureHeight = height;
+      const w = source.videoWidth, h = source.videoHeight;
+      if (w > 0 && h > 0 && css.objectFit !== 'fill') {
+        const contain = Math.min(width / w, height / h);
+        const scale = {cover: Math.max(width / w, height / h), none: 1, 'scale-down': Math.min(1, contain)}[
+          css.objectFit] ?? contain;
+        pictureWidth = w * scale;
+        pictureHeight = h * scale;
+      }
+      set(captionLayer.style, 'font-size', cueFontShare * Math.min(pictureWidth, pictureHeight) + 'px');
     }
 
     let requested = false, visible = false, closed = false, layoutOK = false;
@@ -118,14 +232,14 @@
     ro.observe(source);
 
     // A showing native cue is part of the original <video>'s rendering. Mirror
-    // the current text onto the new native element, or leave the original visible
-    // for an unsupported track. Page-drawn caption elements stay in place.
+    // the current text onto the new native element and, in a canvas view, into
+    // the caption layer, or leave the original visible for an unsupported track.
+    // Page-drawn caption elements stay in place.
     let watchedTracks = new Set();
-    let outputTrack, previousCues = [], captionsReadable = true, captionsShowing = false;
+    let outputTrack, previousCues = [], captionsReadable = true;
     function updateCaptions() {
       const active = [];
       captionsReadable = true;
-      captionsShowing = false;
       try {
         for (const track of source.textTracks) {
           if (track.mode !== 'showing') continue;
@@ -135,7 +249,6 @@
             else active.push(cue);
           }
         }
-        captionsShowing = active.length > 0;
         if (active.length !== previousCues.length || active.some((cue, i) => previousCues[i] !== cue)) {
           if (!outputTrack) outputTrack = video.addTextTrack('captions', 'Original captions');
           outputTrack.mode = 'showing';
@@ -149,6 +262,7 @@
             }
             outputTrack.addCue(cue);
           }
+          if (captionLayer) drawCaptions(active);
           previousCues = active;
         }
       } catch { captionsReadable = false; }
@@ -188,8 +302,8 @@
 
     function coverBlocker() {
       if (closed || !layoutOK) return 'layout';
-      // Cues are mirrored onto the <video> only. Over a canvas, the original shows them.
-      if (!captionsReadable || (displayed === 'canvas' && captionsShowing)) return 'captions';
+      // Readable cues are drawn over either surface. Only the original can show the others.
+      if (!captionsReadable) return 'captions';
       const root = source.getRootNode();
       if (doc.pictureInPictureElement === source || root.pictureInPictureElement === source) return 'pip';
       if (isNativeFullscreen(source, root) && !(host.popover === 'manual' && host.matches(':popover-open'))) return 'fullscreen';
@@ -261,9 +375,11 @@
         set(host.style, 'opacity', pictureOpacity);
       }
       const style = host.style;
+      const width = borderBox(css, 'width', source.offsetWidth), height = borderBox(css, 'height', source.offsetHeight);
       set(style, 'position', nativeFullscreen || css.position === 'fixed' ? 'fixed' : 'absolute');
-      set(style, 'width', borderBox(css, 'width', source.offsetWidth) + 'px');
-      set(style, 'height', borderBox(css, 'height', source.offsetHeight) + 'px');
+      set(style, 'width', width + 'px');
+      set(style, 'height', height + 'px');
+      if (captionLayer) placeCaptions(css, width, height);
       for (const name of ['z-index', 'transform', 'transform-origin', 'translate', 'rotate', 'scale',
         'clip-path', 'filter', 'border-radius', 'background-color', 'padding',
         'border-top', 'border-right', 'border-bottom', 'border-left']) {
@@ -311,6 +427,7 @@
       events.abort();
       for (const track of watchedTracks) track.removeEventListener('cuechange', updateCaptions);
       watchedTracks.clear();
+      captionLayer?.replaceChildren();
       if (raf) win.cancelAnimationFrame(raf);
       placeFullscreenLayer(false);
       host.remove();

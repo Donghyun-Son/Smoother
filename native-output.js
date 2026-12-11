@@ -186,8 +186,9 @@
         outputFallback = t("fallbackDirectUnsupported");
       }
     } else if (outputMode === "canvas") {
-      // The <video> stays for this fallback, so a missing canvas falls back as well.
-      if (supportsCanvas() && options.canvas) {
+      // The <video> stays for this fallback, so a missing canvas or an engine without GPU-resident
+      // frames falls back as well.
+      if (supportsCanvas() && options.canvas && options.frames) {
         try { return NativeRifeCanvasOutput.create(options); }
         catch (error) {
           signal?.throwIfAborted();

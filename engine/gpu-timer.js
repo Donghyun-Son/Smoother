@@ -1,20 +1,23 @@
-// Benchmark-only timing of the work behind each interpolated frame. No page turns it on:
-// tests/benchmark-probe.js sets globalThis.SmootherProfiling before an engine is created.
+// GPU timing of the work behind each interpolated frame. The engines' own sums are for the
+// benchmark only (tests/benchmark-probe.js sets globalThis.SmootherProfiling before an engine is
+// created); playback's GPU-resident path times every render it starts, to know how far ahead
+// to start the next one.
 (() => {
   'use strict';
   const enabled = () => globalThis.SmootherProfiling === true;
 
-  // The device features an engine asks for, plus timestamp queries while profiling.
+  // The device features an engine asks for, plus timestamp queries where the adapter has them.
   function features(adapter, required) {
-    return enabled() && adapter.features.has('timestamp-query') ? [...required, 'timestamp-query'] : required;
+    return adapter.features.has('timestamp-query') ? [...required, 'timestamp-query'] : required;
   }
 
   // Sums the CPU time up to the final submit, the wait from that submit until the queue is
   // done, and, with timestamp queries, the GPU span from the first command to the last. An
   // empty pass at either end brackets the work in between, uploads included. Spans that
   // overlap a pending readback are skipped rather than allocating more buffers.
-  function create(device) {
-    if (!enabled()) return null;
+  // With {always: true} it times whether profiling or not, and onSample(ms) receives each GPU span.
+  function create(device, {always = false, onSample} = {}) {
+    if (!always && !enabled()) return null;
     const totals = {count: 0, encodeMs: 0, waitMs: 0, gpuCount: 0, gpuMs: 0};
     const slots = 4;
     let querySet = null, resolve = null, reads = [];
@@ -64,8 +67,10 @@
           read.buffer.unmap();
           read.busy = false;
           if (end > begin) {
+            const ms = Number(end - begin) / 1e6;
             totals.gpuCount++;
-            totals.gpuMs += Number(end - begin) / 1e6;
+            totals.gpuMs += ms;
+            onSample?.(ms);
           }
         }, () => { read.busy = false; });
       },

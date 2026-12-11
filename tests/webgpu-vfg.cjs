@@ -42,12 +42,12 @@ async function checkVfg(id, synthetic) {
     await frame.copyTo(rgb, {format: 'RGBA', colorSpace: 'srgb'});
     return rgb;
   }
-  function center(rgb) {
+  function center(rgb, w = width) {
     let count = 0, sum = 0;
     for (let i = 0; i < rgb.length; i += 4) {
       if (rgb[i] - rgb[i + 2] < 65) continue;
       count++;
-      sum += (i / 4) % width;
+      sum += (i / 4) % w;
     }
     return count ? sum / count : null;
   }
@@ -60,6 +60,66 @@ async function checkVfg(id, synthetic) {
   }
   const result = {id, timestamps: [], centers: [], errors: []};
   let engine;
+  // engine.gpu: playback's path. Ring slots are filled the way playback fills them, from the
+  // same source frames, and results are read back from rgba8unorm targets of two sizes.
+  async function checkGpu(a, b, c, transition, blends, fractions) {
+    const gpu = engine.gpu, device = gpu.device, out = {fullMaxErrors: [], reducedCenters: []};
+    const ring = gpu.createRing(3);
+    function put(index, frame) {
+      device.queue.copyExternalImageToTexture({source: frame}, {texture: ring[index].texture, colorSpace: 'srgb'},
+        [width, height]);
+      const encoder = device.createCommandEncoder();
+      gpu.ingest(encoder, index);
+      device.queue.submit([encoder.finish()]);
+    }
+    const target = (w, h) => device.createTexture({size: [w, h], format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC});
+    async function render(i, j, t, texture) {
+      await gpu.interpolate(i, j, t, texture.createView(), 'rgba8unorm');
+      const w = texture.width, h = texture.height, stride = Math.ceil(w * 4 / 256) * 256;
+      const buffer = device.createBuffer({size: stride * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+      try {
+        const encoder = device.createCommandEncoder();
+        encoder.copyTextureToBuffer({texture}, {buffer, bytesPerRow: stride}, [w, h]);
+        device.queue.submit([encoder.finish()]);
+        await buffer.mapAsync(GPUMapMode.READ);
+        const padded = new Uint8Array(buffer.getMappedRange()), rgba = new Uint8Array(w * h * 4);
+        for (let y = 0; y < h; y++) rgba.set(padded.subarray(y * stride, y * stride + w * 4), y * w * 4);
+        return rgba;
+      } finally { buffer.destroy(); }
+    }
+    const full = target(width, height), reduced = target(480, 270);
+    // Taken before any ring call, so that the VideoFrame path's own encode cannot be what
+    // makes the ring's next pair recompute its features.
+    const reference = await interpolate(a, c, .5);
+    try {
+      put(0, a);
+      put(1, b);
+      for (const [i, t] of fractions.entries()) {
+        out.fullMaxErrors.push(maxError(await render(0, 1, t, full), blends[i]));
+        out.reducedCenters.push(center(await render(0, 1, t, reduced), 480));
+      }
+      // The same pixels at 3/4 scale: x maps to (x + 0.5) * 0.75 - 0.5.
+      out.expectedCenters = result.centers.map(x => (x + 0.5) * 0.75 - 0.5);
+      // A new frame in slot 1 must not reuse High's features for the pair (a, b).
+      put(1, c);
+      out.ingestMaxError = maxError(await render(0, 1, .5, full), reference);
+      // A cut from c holds c, as the VideoFrame path holds the previous original.
+      const held = await pixels(c);
+      put(2, transition);
+      out.cutMaxError = 0;
+      for (const t of fractions) {
+        out.cutMaxError = Math.max(out.cutMaxError, maxError(await render(1, 2, t, full), held));
+      }
+      gpu.release();
+      out.releasedRejects = await gpu.interpolate(0, 1, .5, full.createView(), 'rgba8unorm')
+        .then(() => false, () => true);
+      return out;
+    } finally {
+      full.destroy();
+      reduced.destroy();
+    }
+  }
   async function interpolate(a, b, t) {
     const time = a.timestamp + t * (b.timestamp - a.timestamp);
     const frame = await engine.interpolate(a, b, time, t);
@@ -82,8 +142,10 @@ async function checkVfg(id, synthetic) {
     const before = await pixels(a), after = await pixels(b);
     result.inputCenters = [center(before), center(after)];
     const fractions = [.25, .5, .75];
+    const blends = [];
     for (const t of fractions) {
       const rgb = await interpolate(a, b, t);
+      blends.push(rgb);
       result.centers.push(center(rgb));
       if (t === .5) result.midpointBlendMaxError = maxError(rgb, before, after, t);
     }
@@ -113,6 +175,7 @@ async function checkVfg(id, synthetic) {
       result.cutMaxError = Math.max(result.cutMaxError, maxError(cut, after));
     }
     result.heldPrevious = result.cutMaxError === 0;
+    result.gpu = await checkGpu(a, b, c, transition, blends, fractions);
     if (synthetic) {
       // The fixture produces zero flow and a predictable blend of two gray
       // images. A stuck timestep or stale cached input must not pass this check.
@@ -221,6 +284,12 @@ async function main() {
     assert.equal(result.queueMaxError, 0, 'Frames asked for while earlier ones run changed the pixels');
     assert(result.timedCalls >= 9, 'The engine should time every interpolation whose GPU work finished');
     assert(result.cutMaxError <= 1, 'A hard cut should hold the preceding original');
+    const gpu = result.gpu;
+    assert(gpu.fullMaxErrors.every(error => error === 0), 'engine.gpu should match the VideoFrame path exactly');
+    assert.equal(gpu.ingestMaxError, 0, 'A slot ingested again must not reuse the features of its old frame');
+    assert(gpu.cutMaxError <= 1, 'engine.gpu should hold the preceding original on a hard cut');
+    assert(gpu.releasedRejects, 'A released ring should refuse to interpolate');
+    assert(gpu.reducedCenters.every(Number.isFinite), 'Moving object missing from the reduced target');
     if (synthetic) {
       assert(result.midpointBlendMaxError <= 1, 'Expected a 50/50 blend with zero motion');
       assert(result.gray.every((value, i) => Math.abs(value - (85 + i * 5)) <= 1), 'Incorrect timestep blend');
@@ -228,6 +297,8 @@ async function main() {
       const [a, b] = result.inputCenters;
       result.centers.forEach((c, i) => assert(Math.abs(c - (a + (b - a) * (i + 1) / 4)) < 1.5,
         'Interpolated object missed the requested time'));
+      gpu.reducedCenters.forEach((c, i) => assert(Math.abs(c - gpu.expectedCenters[i]) < 1 &&
+        (i === 0 || c > gpu.reducedCenters[i - 1]), 'The reduced target should follow the motion'));
     }
   } finally {
     try { await context?.close(); }

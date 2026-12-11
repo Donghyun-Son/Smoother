@@ -176,7 +176,8 @@ test('the page scripts load each after what it needs, and the package holds ever
   // Engines may time their GPU work. Canvas output paces frames with the core of direct output,
   // and the output chooser needs both.
   assert(follows('engine/rife.js', 'engine/gpu-timer.js'));
-  assert(follows('canvas-output.js', 'direct-output.js'));
+  assert(follows('gpu-frames.js', 'direct-output.js'));
+  assert(follows('canvas-output.js', 'gpu-frames.js'));
   assert(follows('native-output.js', 'canvas-output.js'));
   const packaged = readFileSync(join(__dirname, '..', 'tools', 'package.sh'), 'utf8').match(/\nfiles=\(([^)]*)\)/)[1];
   assert.deepEqual(files.filter(file => !packaged.split(/\s+/).includes(file)), []);

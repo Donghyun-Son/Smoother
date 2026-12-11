@@ -13,6 +13,8 @@
   let outputMode = 'compatibility';
   let interpolationEngine = 'rife';
   let vfgFallback = null;
+  // The most frames per original that an overloaded GPU kept up with, for one video.
+  let multipleCap = null;
   let resolutionLimit;
   let disabledSites = new Set();
   let site;
@@ -315,10 +317,12 @@
       performance.now() - job.created < 1000;
   }
 
-  function rateFor({intervalUs, errorUs, variable}, playbackRate) {
+  function rateFor({intervalUs, errorUs, variable}, playbackRate, maxMultiple = Infinity) {
     const inputFps = 1e6 / intervalUs;
     const automatic = targetPreference === 'auto';
     let targetFps = automatic ? Math.min(240, inputFps * 2) : targetPreference;
+    // The GPU could not keep up with more frames per original for this video.
+    if (targetFps > inputFps * maxMultiple) targetFps = inputFps * maxMultiple;
     // A second of media passes in 1 / playbackRate seconds, in which the display shows this
     // many frames. Where that leaves no room for more frames than the original has, doubling
     // only makes frames that are dropped again, so play the original. The margin keeps
@@ -440,7 +444,7 @@
 
     setCadence(cadence, refinement = false) {
       const playbackRate = this.source.playbackRate;
-      const next = rateFor(cadence, playbackRate);
+      const next = rateFor(cadence, playbackRate, sameSource(multipleCap, this) ? multipleCap.max : Infinity);
       const first = !this.cadence;
       const gridChanged = next.steps !== this.steps;
       this.cadence = cadence;
@@ -490,8 +494,16 @@
       this.lastCapture = timestamp;
       try {
         const started = this.profile && performance.now();
-        this.rgbContext.drawImage(this.source, 0, 0, this.rgbSurface.width, this.rgbSurface.height);
-        const frame = new VideoFrame(this.rgbSurface, {timestamp, alpha: 'discard'});
+        let frame;
+        if (this.frames) {
+          // Drawn once into a GPU ring texture. With every texture still in use the frame is
+          // lost, and the gap restarts the output grid at the next one.
+          frame = this.frames.capture(timestamp);
+          if (!frame) return;
+        } else {
+          this.rgbContext.drawImage(this.source, 0, 0, this.rgbSurface.width, this.rgbSurface.height);
+          frame = new VideoFrame(this.rgbSurface, {timestamp, alpha: 'discard'});
+        }
         if (this.profile) {
           this.profile.captures++;
           this.profile.captureMs += performance.now() - started;
@@ -518,12 +530,6 @@
           throw original(t('hdrOriginal'));
         }
       } finally { probe.close(); }
-      // Both original and inferred frames must start with the same YUV-to-RGB
-      // conversion. Canvas2D and GPU external images can select different
-      // matrices on low-resolution BT.709 material, causing alternating hues.
-      this.rgbSurface = new OffscreenCanvas(width, height);
-      this.rgbContext = this.rgbSurface.getContext('2d', {alpha: false, colorSpace: 'srgb'});
-      if (!this.rgbContext) throw Error(t('colorConversionFailed'));
       const selected = interpolationEngine;
       const useVfg = selected !== 'rife' && !sameSource(vfgFallback, this);
       report('warming', t('preparingModel', useVfg ? SmootherVfgEngine.nameFor(selected) : YTRifeEngine.modelName));
@@ -557,9 +563,16 @@
       this.view = NativeRifePresentation.create(this.source, resumeIfUncovered, controls,
         outputMode === 'canvas' ? {surface: 'canvas'} : undefined);
       this.video = this.view.video;
+      // The canvas shows GPU-resident frames: originals drawn once into a ring of textures, and
+      // interpolated frames rendered there just before they are due.
+      if (outputMode === 'canvas' && engine.gpu && globalThis.SmootherGpuFrames) {
+        try {
+          this.frames = SmootherGpuFrames.create({engine, video: this.source, width, height});
+        } catch { this.frames = null; } // The output then falls back to the encoder.
+      }
       const out = await YTRifeNativeOutput.create({
-        video: this.video, canvas: this.view.canvas, sourceVideo: this.source, outputMode, width, height,
-        fps: this.targetFps, inputFps: this.inputFps, playbackRate: this.source.playbackRate,
+        video: this.video, canvas: this.view.canvas, frames: this.frames, sourceVideo: this.source, outputMode,
+        width, height, fps: this.targetFps, inputFps: this.inputFps, playbackRate: this.source.playbackRate,
         onError: error => fail(this, error), signal: this.abort.signal
       });
       if (this.disposed) { out.close(); return; }
@@ -569,6 +582,20 @@
       this.outputMode = outputInfo.outputMode || 'compatibility';
       this.outputFallback = outputInfo.outputFallback;
       if (this.view.canvas) this.view.setSurface(this.outputMode === 'canvas' ? 'canvas' : 'video');
+      if (this.outputMode !== 'canvas') {
+        this.frames?.close();
+        this.frames = null;
+      }
+      if (!this.frames) {
+        // Both original and inferred frames must start with the same YUV-to-RGB
+        // conversion. Canvas2D and GPU external images can select different
+        // matrices on low-resolution BT.709 material, causing alternating hues.
+        this.rgbSurface = new OffscreenCanvas(width, height);
+        this.rgbContext = this.rgbSurface.getContext('2d', {alpha: false, colorSpace: 'srgb'});
+        if (!this.rgbContext) throw Error(t('colorConversionFailed'));
+      } else {
+        this.fitPresentation();
+      }
       if (this.outputMode === 'compatibility') this.video.playbackRate = this.source.playbackRate;
       this.outputStarted = performance.now();
       this.lastPresentation = this.outputStarted;
@@ -605,6 +632,14 @@
       if (!this.out.canWrite(time) && (!this.out.waitForSlot || !await this.waitForSlot(time))) return;
       if (this.disposed) return;
       const fraction = (time - previous.timestamp) / (current.timestamp - previous.timestamp);
+      if (this.frames) {
+        // Renders when the output starts it, shortly before it is due.
+        const frame = this.frames.interpolated(previous, current, time, fraction);
+        try {
+          if (!this.disposed && this.write(frame, time, duration)) this.generated++;
+        } finally { frame.close(); }
+        return;
+      }
       const start = performance.now();
       let frame;
       try { frame = await this.engine.interpolate(previous, current, time, fraction); }
@@ -740,6 +775,7 @@
       probeRefresh(performance.now());
       if (!this.out) return;
       this.view.position();
+      this.fitPresentation();
       const now = performance.now();
       // A single interaction can reveal the controls for 3.2 seconds. Only stop
       // producing output when the original stays in front beyond that interval.
@@ -764,6 +800,7 @@
         const behind = this.shown && view.blockedSince == null && presented > 0 &&
           (total - this.lastTotal < 0.9 * presented || this.skipped - this.sampledSkipped > 0.1 * presented);
         this.behind = behind ? this.behind + 1 : 0;
+        if (this.frames) this.relieve(now, behind);
         this.sampledSequence = this.lastSequence;
         this.sampledSkipped = this.skipped;
         this.sampleAt = now;
@@ -790,8 +827,62 @@
       }
     }
 
+    // Interpolated frames render at the size they are shown at, never above the source's.
+    fitPresentation() {
+      if (!this.frames || !this.out?.resize) return;
+      const w = this.source.videoWidth, h = this.source.videoHeight;
+      const rect = this.source.getBoundingClientRect();
+      const dpr = globalThis.devicePixelRatio || 1;
+      const scale = Math.min(1, Math.max(rect.width * dpr / w, rect.height * dpr / h)) || 1;
+      const size = [Math.max(2, Math.round(w * scale)), Math.max(2, Math.round(h * scale))];
+      const [shownWidth, shownHeight] = this.presentationSize ?? [0, 0];
+      if (Math.abs(size[0] - shownWidth) <= shownWidth * 0.02 && Math.abs(size[1] - shownHeight) <= shownHeight * 0.02) return;
+      this.presentationSize = size;
+      this.frames.resize(...size);
+      this.out.resize(...size);
+    }
+
+    // An overloaded GPU first estimates flow at a lower resolution, then makes fewer frames per
+    // original, and only then plays the original. Frames that miss their refresh say so, as
+    // does falling behind the source. After 20 seconds without strain, the flow resolution
+    // comes back up one step.
+    relieve(now, behind) {
+      const stats = this.out.stats();
+      const written = stats.submitted - (this.sampledSubmitted ?? 0);
+      const missed = stats.dropped - (this.sampledDropped ?? 0);
+      this.sampledSubmitted = stats.submitted;
+      this.sampledDropped = stats.dropped;
+      const strained = behind || (written > 0 && missed > 0.1 * written);
+      this.strain = strained ? (this.strain || 0) + 1 : 0;
+      const gpu = this.engine?.gpu;
+      if (!gpu) return;
+      this.levelSince ??= now;
+      if (this.strain >= 2) {
+        this.strain = 0;
+        this.levelSince = now;
+        if (gpu.level < gpu.levels - 1) {
+          gpu.setLevel(gpu.level + 1);
+          this.behind = 0;
+          return;
+        }
+        const multiple = this.targetFps / this.inputFps;
+        if (!this.engine.isVfg && multiple > 2.05) {
+          multipleCap = {source: this.source, key: this.key, stream: this.stream, max: Math.max(2, Math.ceil(multiple) - 1)};
+          this.behind = 0;
+          this.setCadence(this.cadence);
+          return;
+        }
+        // Nothing cheaper is left: the next check plays the original, or RIFE for a VFG model.
+        this.behind = Math.max(this.behind, 3);
+      } else if (!strained && gpu.level > 0 && now - this.levelSince > 20000) {
+        this.levelSince = now;
+        gpu.setLevel(gpu.level - 1);
+      }
+    }
+
     // Interpolations of this session that finished, and their time from the call to the end of their work.
     interpolationTotals() {
+      if (this.frames) return this.frames.timing();
       const timing = this.timingBase && this.engine?.timing?.();
       if (!timing) return {count: this.interpolationCount, totalMs: this.interpolationTotalMs};
       return {count: timing.count - this.timingBase.count, totalMs: timing.totalMs - this.timingBase.totalMs};
@@ -810,7 +901,8 @@
       return {...playback, outputFps: this.outputFps, presented: stats.presented,
         interpolationMs: this.interpolationMs, interpolationCount: totals.count,
         interpolationTotalMs: totals.totalMs,
-        generated: this.generated, codec: stats.codec, lagMs,
+        generated: this.generated, codec: stats.codec, lagMs, leadMs: stats.leadMs, baseLeadMs: stats.baseLeadMs,
+        lateMs: stats.lateMs, gpuFrames: this.frames?.stats(), flowLevel: this.engine?.gpu?.level,
         ...(this.profile ? {profile: {...this.profile, engine: this.engine?.profile?.() ?? null}} : {})};
     }
 
@@ -822,6 +914,8 @@
       if (this.frameRequest != null) this.source.cancelVideoFrameCallback(this.frameRequest);
       this.cancelShowRequest();
       this.out?.close();
+      this.frames?.close();
+      this.frames = null;
       this.view?.close();
       this.previous?.close();
       this.previous = null;

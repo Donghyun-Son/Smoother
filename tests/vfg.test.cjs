@@ -9,7 +9,8 @@ const source = readFileSync(join(__dirname, '../engine/vfg.js'), 'utf8');
 
 function setup({supported = true, validationError = null, delayedRelease = false} = {}) {
   const copies = [], calls = [], captures = [], releases = [], loads = [];
-  let lost, uncaptured, complete, waiting, release, clock = 0;
+  const textures = [], pairs = [], formats = [], targets = [], forgotten = [];
+  let lost, uncaptured, complete, waiting, release, held, resume, clock = 0, submits = 0, waits = 0;
   const scope = {
     SmootherText: text(), Float16Array, performance: {now: () => clock}, GPUTextureUsage: {TEXTURE_BINDING: 1, COPY_DST: 2, RENDER_ATTACHMENT: 4, STORAGE_BINDING: 8},
     SmootherModelClient: {async load(id) { loads.push(id); return {id}; }},
@@ -32,21 +33,32 @@ function setup({supported = true, validationError = null, delayedRelease = false
       }
     })}}
   };
-  function texture({format} = {}) { return {createView: () => ({format}), destroy() {}}; }
+  function texture(options = {}) {
+    const made = {...options, destroyed: 0, createView: () => ({format: options.format, texture: made}),
+      destroy() { made.destroyed++; }};
+    textures.push(made);
+    return made;
+  }
   const device = {
     lost: new Promise(resolve => { lost = resolve; }),
     addEventListener(_, fn) { uncaptured = fn; },
     removeEventListener(_, fn) { assert.equal(fn, uncaptured); },
     pushErrorScope() {}, async popErrorScope() { return validationError; },
-    createTexture: texture, createShaderModule: () => ({}), createBindGroup: () => ({}),
+    createTexture: texture, createShaderModule: () => ({}), createBindGroup: () => ({}), createSampler: () => ({}),
     createRenderPipeline: () => ({getBindGroupLayout() {}}),
+    async createRenderPipelineAsync({fragment}) {
+      formats.push(fragment.targets[0].format);
+      return {getBindGroupLayout() {}};
+    },
     createCommandEncoder() {
-      return {beginRenderPass: () => ({setPipeline() {}, setBindGroup() {}, draw(n) { assert.equal(n, 3); }, end() {}}),
-        finish() { return this; }};
+      return {beginRenderPass({colorAttachments: [{view}]}) {
+        targets.push(view);
+        return {setPipeline() {}, setBindGroup() {}, draw(n) { assert.equal(n, 3); }, end() {}};
+      }, finish() { return this; }};
     },
     queue: {
-      copyExternalImageToTexture({source}) { copies.push(source); }, submit() {},
-      onSubmittedWorkDone() { return waiting ?? Promise.resolve(); }
+      copyExternalImageToTexture({source}) { copies.push(source); }, submit() { submits++; },
+      onSubmittedWorkDone() { waits++; return waiting ?? Promise.resolve(); }
     },
     destroy() { releases.push('device'); }
   };
@@ -63,7 +75,11 @@ function setup({supported = true, validationError = null, delayedRelease = false
           assert.notEqual(a, b);
           assert.equal(out.format, 'rgba16float');
           calls.push([fraction, samePair]);
+          pairs.push([a, b]);
+          return held;
         },
+        // Only High keeps bind groups that must be dropped with a released ring.
+        ...id === 'vfg-high' ? {forget(view) { forgotten.push(view); }} : {},
         destroy() {
           releases.push('pipeline');
           if (delayedRelease) return new Promise(resolve => { release = resolve; });
@@ -75,8 +91,11 @@ function setup({supported = true, validationError = null, delayedRelease = false
   scope.SmootherVfgHigh = backend('vfg-high');
   runInNewContext(source, scope);
   return {create: id => scope.SmootherVfgEngine.create(1920, 1080, id), copies, calls, captures, loads, releases,
+    device, textures, pairs, formats, targets, forgotten, submits: () => submits, waits: () => waits,
     error() { uncaptured(); }, lose() { lost(); }, release() { release(); }, at(ms) { clock = ms; },
-    stall() { waiting = new Promise(resolve => { complete = resolve; }); }, complete() { complete(); }};
+    stall() { waiting = new Promise(resolve => { complete = resolve; }); }, complete() { complete(); },
+    // Keep the pipeline's encode pending, as High's does while inference runs.
+    hold() { held = new Promise(resolve => { resume = resolve; }); }, resume() { held = undefined; resume(); }};
 }
 const frame = () => ({displayWidth: 1920, displayHeight: 1080});
 
@@ -156,6 +175,122 @@ test('VFG times the GPU work of each frame, not its wait behind the frame before
   await new Promise(setImmediate);
   assert.deepEqual({...e.timing()}, {count: 2, totalMs: 10});
   e.close();
+});
+
+// The engine runs in another context, so its RangeError is matched by name.
+const range = {name: 'RangeError'};
+// Ring indices of the slots each encode read, from the views the pipeline was given.
+const slotsOf = (env, ring) => env.pairs.map(pair => pair.map(view => ring.findIndex(slot => slot.view === view)));
+
+test('engine.gpu allocates a ring and reuses High\'s backbone only while the pair and both slots are unchanged',
+  async () => {
+    for (const id of ['vfg-small', 'vfg-high']) {
+      const env = setup({delayedRelease: id === 'vfg-high'}), e = await env.create(id), gpu = e.gpu;
+      assert.equal(gpu.device, env.device);
+      assert.equal(gpu.levels, 1);
+      gpu.setLevel(0);
+      assert.throws(() => gpu.setLevel(1), range);
+      const before = env.textures.length;
+      const ring = gpu.createRing(3);
+      assert.equal(ring.length, 3);
+      for (const [i, {texture, view}] of ring.entries()) {
+        assert.equal(texture, env.textures[before + i]);
+        assert.deepEqual([...texture.size], [1920, 1080]);
+        assert.equal(texture.format, 'rgba8unorm');
+        assert.equal(texture.usage, 1 | 2 | 4, 'TEXTURE_BINDING | COPY_DST | RENDER_ATTACHMENT');
+        assert.equal(view.texture, texture);
+      }
+      // VFG records nothing per frame: any use of the encoder would throw.
+      const encoder = Object.freeze({});
+      const target = {}, draw = (a, b, t) => gpu.interpolate(a, b, t, target, 'bgra8unorm');
+      for (const i of [0, 1, 2]) gpu.ingest(encoder, i);
+      await draw(0, 1, .25);
+      await draw(0, 1, .75);
+      gpu.ingest(encoder, 2);
+      await draw(0, 1, .5);
+      gpu.ingest(encoder, 1);
+      await draw(0, 1, .5);
+      await draw(1, 2, .5);
+      await draw(1, 2, .6);
+      await draw(2, 1, .5);
+      assert.deepEqual(slotsOf(env, ring), [[0, 1], [0, 1], [0, 1], [0, 1], [1, 2], [1, 2], [2, 1]]);
+      // Reused for the same pair, also after an unrelated slot changed; recomputed after a new
+      // frame in slot 1, for a new pair, and for the same slots in the reverse order.
+      assert.deepEqual(env.calls.map(([, same]) => same), [false, true, true, false, false, true, false]);
+      assert.deepEqual(env.calls.map(([t]) => t), [.25, .75, .5, .5, .5, .6, .5]);
+      assert(env.targets.every(view => view === target));
+      assert.equal(env.targets.length, 7);
+      assert.equal(env.submits(), 7);
+      e.close();
+    }
+  });
+
+test('engine.gpu submits each frame without waiting for the GPU and builds one draw per target format', async () => {
+  for (const id of ['vfg-small', 'vfg-high']) {
+    const env = setup({delayedRelease: id === 'vfg-high'}), e = await env.create(id), gpu = e.gpu;
+    gpu.createRing(2);
+    // Unlike the VideoFrame path, nothing waits for earlier frames to finish on the GPU.
+    env.stall();
+    const small = {}, large = {};
+    for (let i = 0; i < 6; i++) {
+      await gpu.interpolate(0, 1, (i + 1) / 8, i % 2 ? small : large, i < 4 ? 'bgra8unorm' : 'rgba8unorm');
+    }
+    assert.equal(env.waits(), 0);
+    assert.equal(env.submits(), 6);
+    assert.deepEqual(env.targets, [large, small, large, small, large, small]);
+    assert.deepEqual(env.formats, ['bgra8unorm', 'rgba8unorm']);
+    // Calls come one at a time; a second one while the first is recording is refused.
+    const first = gpu.interpolate(0, 1, .5, small, 'bgra8unorm');
+    await assert.rejects(gpu.interpolate(0, 1, .6, small, 'bgra8unorm'), {message: text()('engineBusy')});
+    await first;
+    assert.equal(e.reusable, true);
+    e.close();
+  }
+});
+
+test('engine.gpu checks its arguments, keeps the VideoFrame path apart, and releases its ring', async () => {
+  for (const id of ['vfg-small', 'vfg-high']) {
+    const env = setup({delayedRelease: id === 'vfg-high'}), e = await env.create(id), gpu = e.gpu;
+    const target = {}, draw = (a, b, t) => gpu.interpolate(a, b, t, target, 'bgra8unorm');
+    assert.throws(() => gpu.createRing(1), range);
+    await assert.rejects(draw(0, 1, .5), range);
+    const old = gpu.createRing(3);
+    for (const value of [0, 1, NaN]) await assert.rejects(draw(0, 1, value), {message: text()('fractionInvalid')});
+    for (const [a, b] of [[0, 3], [-1, 0], [0, 1.5], ['0', 1]]) await assert.rejects(draw(a, b, .5), range);
+    assert.throws(() => gpu.ingest({}, 3), range);
+    await draw(0, 1, .5);
+    // A new ring replaces the old one, whose textures and High's bind groups for them go.
+    const ring = gpu.createRing(2);
+    assert(old.every(slot => slot.texture.destroyed === 1));
+    assert.deepEqual(env.forgotten, id === 'vfg-high' ? Array.from(old, slot => slot.view) : []);
+    await draw(0, 1, .5);
+    await draw(0, 1, .6);
+    // Both paths share the pipeline, so neither reuses features the other overwrote.
+    const a = frame(), b = frame();
+    await e.interpolate(a, b, 1, .5);
+    await draw(0, 1, .7);
+    await draw(0, 1, .8);
+    await e.interpolate(a, b, 2, .5);
+    assert.deepEqual(env.calls.map(([, same]) => same), [false, false, true, false, false, true, false]);
+    // Releasing during an encode, as while High awaits inference, submits nothing.
+    const submitted = env.submits();
+    env.hold();
+    const pending = draw(0, 1, .5);
+    await new Promise(setImmediate);
+    gpu.release();
+    env.resume();
+    await assert.rejects(pending, {message: text()('engineClosed')});
+    assert.equal(env.submits(), submitted);
+    assert(ring.every(slot => slot.texture.destroyed === 1));
+    await assert.rejects(draw(0, 1, .5), range);
+    // close() also releases a ring, and nothing works afterwards.
+    const last = gpu.createRing(2);
+    e.close();
+    assert(last.every(slot => slot.texture.destroyed === 1));
+    assert.throws(() => gpu.ingest({}, 0), {message: text()('engineClosed')});
+    await assert.rejects(draw(0, 1, .5), {message: text()('engineClosed')});
+    assert.throws(() => gpu.createRing(2), {message: text()('engineClosed')});
+  }
 });
 
 test('packaged High runtime runs a synthetic ONNX graph locally with string compilation disabled', async () => {

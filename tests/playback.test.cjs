@@ -16,7 +16,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 // The GPU and encoder doubles record which media timestamps reach each stage.
 // With a display, animation frames and the clock advance only through refresh() and advance().
 async function player(targetFps, preferences = {}, optedIn = true, display = null, ancestors = null) {
-  const writes = [], inferences = [], frames = [], engines = [], outputs = [], views = [], reports = [];
+  const writes = [], inferences = [], frames = [], engines = [], outputs = [], views = [], reports = [], gpuFrames = [];
   const timers = new Map(), animations = new Map();
   let clock = 0, animationId = 0;
   let callback, storageListener, messageListener, frameNumber = 0;
@@ -70,6 +70,26 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
     },
     NativeRifeSites: {findVideo() { searches++; return source; }, isAdVideo: () => false, disconnect() { disconnects++; }},
     NativeRifeCanvasOutput: {supported: () => true},
+    // GPU-resident frames: handles stand for ring textures and for renders the output starts.
+    SmootherGpuFrames: {create(options) {
+      const handle = (timestamp, extra = {}) => ({timestamp, closed: false, ...extra,
+        retain(ts) { return handle(ts, extra); },
+        close() { assert(!this.closed, 'handle closed twice'); this.closed = true; }});
+      const state = {options, captures: [], mids: [], resized: [], closed: false, device: {},
+        capture(ts) { const h = handle(ts); this.captures.push(h); return h; },
+        interpolated(a, b, ts, fraction) {
+          assert(!a.closed && !b.closed);
+          const h = handle(ts, {fraction, prepare() {}});
+          this.mids.push(h);
+          return h;
+        },
+        resize(w, h) { this.resized.push([w, h]); },
+        timing() { return {count: this.mids.length, totalMs: this.mids.length * 2}; },
+        stats() { return {captured: this.captures.length}; },
+        close() { this.closed = true; }};
+      gpuFrames.push(state);
+      return state;
+    }},
     YTRifeNativeOutput: {supportsDirect: () => true, create: async options => {
       outputs.push(options);
       let firstTimestampUs = null;
@@ -78,7 +98,9 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
       return {
         canWrite: () => !pressure,
         setInputFps(fps) { options.measuredFps = fps; },
-        stats: () => ({outputMode: mode, presented: presented ?? writes.length,
+        resize(width, height) { options.shownSize = [width, height]; },
+        stats: () => ({outputMode: mode, presented: presented ?? writes.length, submitted: writes.length,
+          dropped: faults.dropped ?? 0,
           ...(mode === 'lowLatency' || mode === 'canvas' ? {lagMs: 20} : {firstTimestampUs})}),
         close() {},
         write(frame, time, duration) {
@@ -110,6 +132,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
       if (faults.create) throw faults.create;
       const engine = {
         backend: 'WebGPU', modelName: this.modelName, reusable: true, resets: 0,
+        ...(faults.gpu && {gpu: {level: 0, levels: 3, setLevel(level) { this.level = level; return true; }}}),
         async interpolate(a, b, time, fraction) {
           assert(!this.closed && !this.busy && !a.closed && !b.closed && fraction > 0 && fraction < 1);
           if (faults.inference) throw faults.inference;
@@ -157,7 +180,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
   runInNewContext(playback, context);
   await settle();
   return {
-    writes, inferences, frames, engines, outputs, views, source, display, MediaStream, reports,
+    writes, inferences, frames, engines, outputs, views, source, display, MediaStream, reports, gpuFrames,
     setHidden(hidden) { document.hidden = hidden; document.dispatchEvent(new Event('visibilitychange')); },
     // Leave for or return from the back/forward cache, in the order Chrome fires the events.
     async leave() { context.window.dispatchEvent(new Event('pagehide')); this.setHidden(true); await settle(); },
@@ -924,6 +947,53 @@ test('canvas output draws into the view\'s canvas and appears once frames are dr
   for (let i = 0; i < 15; i++) { plain.frame(Math.round(i * 1e6 / 30)); await settle(); }
   assert.equal(plain.views.at(-1).canvas, undefined);
   assert.equal(plain.outputs[0].canvas, undefined);
+});
+
+test('a GPU engine captures each frame into the ring once and leaves interpolation to the output', async () => {
+  const p = await player(60, {outputMode: 'canvas'}, true, {hz: 120});
+  p.faults.gpu = true;
+  for (let i = 0; i < 15; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  const gpu = p.gpuFrames[0];
+  assert.equal(p.outputs[0].frames, gpu);
+  assert(gpu.captures.length >= 4, String(gpu.captures.length));
+  // The VideoFrame path never ran: no frame but the HDR check was made, and nothing was inferred.
+  assert.equal(p.frames.length, 1);
+  assert(p.frames[0].closed);
+  assert.equal(p.inferences.length, 0);
+  assert(gpu.mids.length > 0 && gpu.mids.every(mid => mid.fraction > 0 && mid.fraction < 1));
+  // Playback closes what it made once written; the output keeps its own references.
+  assert(gpu.mids.every(mid => mid.closed));
+  assert.deepEqual(gpu.resized[0], [64, 64]);
+  assert.equal(p.status().outputMode, 'canvas');
+  p.change('interpolationEnabled', false);
+  assert(gpu.closed);
+});
+
+test('an overloaded GPU lowers the flow resolution, then the multiple, then plays the original', async () => {
+  const p = await player(120, {outputMode: 'canvas'}, true, {hz: 240});
+  p.faults.gpu = true;
+  let us = 0;
+  const feed = async count => {
+    for (let i = 0; i < count; i++) { us += 1e6 / 30; p.frame(Math.round(us)); await settle(); }
+  };
+  await feed(20);
+  p.refresh();
+  assert.equal(p.status().kind, 'running');
+  const engine = p.engines[0];
+  // Frames that miss their refresh: the output drops far more than a tenth of what it was given.
+  const strain = async () => {
+    p.faults.dropped = (p.faults.dropped ?? 0) + 1000;
+    p.advance(1001);
+    await feed(30);
+    p.poll();
+  };
+  await strain(); await strain();
+  assert.equal(engine.gpu.level, 1);
+  await strain(); await strain();
+  assert.equal(engine.gpu.level, 2);
+  await strain(); await strain();
+  // 4× becomes 3× in a fresh session for this video.
+  assert(Math.abs(p.status().targetFps - 90) < 0.1, String(p.status().targetFps));
 });
 
 test('the first rate waits for the refresh measurement, but not for long', async () => {

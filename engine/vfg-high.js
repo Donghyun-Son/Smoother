@@ -198,17 +198,30 @@
       const [pack, check, draw] = await Promise.all([
         pipeline(shader(prepare), 'pack'), pipeline(render, 'checkCut'), pipeline(render, 'compose')
       ]);
-      const groups = new Map();
+      // Bind groups for the most recently used (previous, current, output) views. In a ring a
+      // slot pairs with different neighbours over time, so the whole combination is the key.
+      // Most recent first; the oldest goes once the list is full, and forget() drops released views.
+      const recent = [], keep = 16;
       function bindings(a, b, out) {
-        if (!groups.has(a)) {
+        const index = recent.findIndex(entry => entry.a === a && entry.b === b && entry.out === out);
+        let entry = index >= 0 ? recent[index] : null;
+        if (index > 0) recent.splice(index, 1);
+        if (!entry) {
           const inputs = [{buffer: sizes}, a, b, sampler];
           const warp = [...inputs, {buffer: maps.flow.gpuBuffer}, {buffer: maps.mask.gpuBuffer}, out, {buffer: flag}];
           const group = (pipe, resources) => device.createBindGroup({layout: pipe.getBindGroupLayout(0),
             entries: resources.flatMap((resource, binding) => resource ? [{binding, resource}] : [])});
-          groups.set(a, [group(pack, [...inputs, {buffer: imgs.gpuBuffer}]),
-            group(check, warp.map((r, i) => i === 6 ? null : r)), group(draw, warp)]);
+          entry = {a, b, out, groups: [group(pack, [...inputs, {buffer: imgs.gpuBuffer}]),
+            group(check, warp.map((r, i) => i === 6 ? null : r)), group(draw, warp)]};
+          recent.length = Math.min(recent.length, keep - 1);
         }
-        return groups.get(a);
+        if (index !== 0) recent.unshift(entry);
+        return entry.groups;
+      }
+      function forget(view) {
+        for (let i = recent.length; i--;) {
+          if ([recent[i].a, recent[i].b, recent[i].out].includes(view)) recent.splice(i, 1);
+        }
       }
       function dispatch(encoder, pipe, group, x = 1, y = 1) {
         const pass = encoder.beginComputePass();
@@ -233,6 +246,7 @@
           dispatch(encoder, check, cutGroup);
           dispatch(encoder, draw, drawGroup, Math.ceil(width / 8), Math.ceil(height / 8));
         },
+        forget,
         destroy
       };
     } catch (error) {

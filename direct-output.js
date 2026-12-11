@@ -17,10 +17,17 @@
   // frame goes out at, or null for a timer, and timing.refreshMs the fitted refresh period.
   // The frames that the core accepts are its own, and it closes each one, shown or not.
   // release() frees what the output holds once the core has closed.
+  //
+  // An output that queues something other than VideoFrames passes adopt(image, timestamp,
+  // duration), which returns the core's own reference, and its own capacity. prepare(frame)
+  // starts work that a queued frame needs before it can be shown, at prepareAheadMs() before
+  // it is due and, at the latest, when it is shown; the GPU output renders interpolated frames
+  // there. readyMs(image) is how long after it is written a frame is ready, and baseLead(input,
+  // output) the shortest wait, in milliseconds per frame period.
   function createPaced({sourceVideo, width, height, fps, inputFps, playbackRate = 1, signal, onError, deliver, release,
-    tooLargeMessage}) {
+    tooLargeMessage, adopt, capacity: fixedCapacity, prepare, prepareAheadMs, readyMs, baseLead}) {
     // Limit retained GPU surfaces by both frame count and approximate RGBA size.
-    const capacity = Math.min(24, Math.floor(96 * 1024 * 1024 / (width * height * 4)));
+    const capacity = fixedCapacity ?? Math.min(24, Math.floor(96 * 1024 * 1024 / (width * height * 4)));
     if (capacity < 1) throw Error(tooLargeMessage);
     const frames = [];
     // The next original has to arrive before the intermediate frames can be
@@ -92,7 +99,10 @@
       const sourceMs = clockNow();
       const delay = dueInMs(frames[0].timestamp, sourceMs);
       if (delay > 1) {
-        timer = setTimeout(() => { timer = null; pump(); }, Math.min(delay, 250));
+        prepareDue(sourceMs);
+        // Without refreshes, wake in time to prepare the next frame as well as to show it.
+        const ahead = prepare ? Math.max(0, delay - (prepareAheadMs?.() ?? 0)) : delay;
+        timer = setTimeout(() => { timer = null; pump(); }, Math.max(1, Math.min(ahead || delay, 250)));
         return;
       }
       // Notice when animation frames resume.
@@ -113,6 +123,27 @@
       const sourceMs = refreshClock(time);
       if (dueInMs(frames[0].timestamp, sourceMs) <= refreshMs / 2) writeDue(sourceMs, refreshMs / 2, time);
       else pump();
+      // After this refresh's frame went out: start the work of the frames due soon, so that it
+      // runs between two presents rather than ahead of one.
+      prepareDue(sourceMs);
+    }
+    function prepareDue(sourceMs = clockNow()) {
+      if (!prepare || closed) return;
+      const ahead = prepareAheadMs?.() ?? 0;
+      for (const frame of frames) {
+        if (dueInMs(frame.timestamp, sourceMs) > ahead) break;
+        startPrepare(frame);
+      }
+    }
+    function startPrepare(frame) {
+      if (frame.preparing !== undefined) return frame.preparing;
+      try {
+        frame.preparing = prepare(frame) ?? null;
+      } catch (error) {
+        frame.preparing = null;
+        fail(error);
+      }
+      return frame.preparing;
     }
     // Animation frame timestamps are refresh times give or take a millisecond
     // or two, which near a frame boundary would again alternate between
@@ -203,7 +234,11 @@
       writing = true;
       let pending;
       try {
-        pending = deliver(frame, {refreshTime, refreshMs});
+        // A frame whose work has not started yet starts it now, late as it is.
+        const preparing = prepare ? startPrepare(frame) : null;
+        pending = typeof preparing?.then === 'function'
+          ? preparing.then(() => closed ? undefined : deliver(frame, {refreshTime, refreshMs}))
+          : deliver(frame, {refreshTime, refreshMs});
       } catch (error) {
         fail(error);
         return delivered(frame);
@@ -262,7 +297,8 @@
       // Allow up to two output intervals of scheduling jitter. At 30→60 this
       // gives a 65 ms budget; fast sources still use the 45 ms floor. Slow
       // sources always need at least one full input interval for the next pair.
-      const base = Math.max(45, inputPeriodMs + 8, Math.min(65, inputPeriodMs + 2 * framePeriodMs));
+      const base = baseLead ? baseLead(inputPeriodMs, framePeriodMs)
+        : Math.max(45, inputPeriodMs + 8, Math.min(65, inputPeriodMs + 2 * framePeriodMs));
       // Frames of another cadence are ready at other times: measure again.
       if (Math.abs(base - baseLeadMs) > 2) {
         slowest = [];
@@ -289,12 +325,12 @@
     // time in the last half minute to minute, never less than the fixed wait,
     // and at most one input interval more: frames later than that are lost
     // either way.
-    function settleLead(timestampUs) {
+    function settleLead(timestampUs, image) {
       const now = performance.now();
       started ??= now;
       // Starting up delays the first frames by more than playback does later.
       if (now - started < 2000) return;
-      const late = (clockNow() - timestampUs / 1000) / playbackRate;
+      const late = (clockNow() - timestampUs / 1000) / playbackRate + (readyMs?.(image) ?? 0);
       const margin = (refreshSynced() && !stalled ? refreshMs / 2 : 0) + 4;
       if (!(late + margin <= maxLeadMs + framePeriodMs)) return;
       // The slowest frame of each input interval is the first intermediate
@@ -329,13 +365,14 @@
       const ts = Math.round(timestampUs), duration = Math.round(durationUs);
       const valid = Number.isSafeInteger(ts) && Number.isSafeInteger(duration) && duration > 0;
       // A frame that comes too late to be accepted says so as well.
-      if (valid && !closed && ts > lastAccepted) settleLead(ts);
+      if (valid && !closed && ts > lastAccepted) settleLead(ts, image);
       if (!valid || !canWrite(ts)) { dropped++; return false; }
       try {
-        frames.push(new VideoFrame(image, {timestamp: ts, duration, alpha: 'discard'}));
+        frames.push(adopt ? adopt(image, ts, duration) : new VideoFrame(image, {timestamp: ts, duration, alpha: 'discard'}));
         lastAccepted = ts;
         submitted++;
         pump();
+        prepareDue();
         return true;
       } catch (error) { fail(error); return false; }
     }
@@ -344,7 +381,7 @@
     return {
       canWrite, write, close, fail, setInputFps, waitForSlot,
       get closed() { return closed; },
-      stats: () => ({submitted, dropped, queue: frames.length})
+      stats: () => ({submitted, dropped, queue: frames.length, leadMs, baseLeadMs, lateMs: Math.max(levelNow, levelBefore)})
     };
   }
 

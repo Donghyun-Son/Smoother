@@ -164,6 +164,8 @@ async function trial(label, dir, mode) {
         (label !== 'before' && b.outputMode !== mode)) throw Error('Unexpected playback state ' + JSON.stringify({a, b}));
     const trace = (await message('rife-benchmark-samples')).filter(row => row.time >= warmup && row.time < warmup + duration);
     const lag = trace.map(row => row.lag).filter(Number.isFinite);
+    const nativeLag = (await message('rife-benchmark-native') || [])
+      .filter(row => row.time >= warmup && row.time < warmup + duration).map(row => row.lag).filter(Number.isFinite);
     if (!ca || !cb) throw Error('Benchmark probe did not attach to ' + mode);
     if (lag.length < 0.9 * trace.length || trace.length < 120) {
       throw Error('Too few matching ' + mode + ' samples: ' + lag.length + ' of ' + trace.length);
@@ -202,8 +204,12 @@ async function trial(label, dir, mode) {
       playerFps: 1000 * displayed / (cb.time - ca.time),
       sourceDrops: cb.sourceDropped - ca.sourceDropped, outputSubmitted: cb.submitted - ca.submitted,
       sinkDrops: cb.sinkDropped - ca.sinkDropped, medianLagMs: percentile(lag, 0.5),
+      nativeLagMs: nativeLag.length ? percentile(nativeLag, 0.5) : null,
+      addedLagMs: nativeLag.length ? percentile(lag, 0.5) - percentile(nativeLag, 0.5) : null,
+      outputDrops: (cb.outputDropped - ca.outputDropped) + (cb.sinkDropped - ca.sinkDropped),
       p95LagMs: percentile(lag, 0.95), p95FrameIntervalMs: percentile(gaps, 0.95),
-      lagSamples: lag.length, resumeToRunningMs: resumes, profile: profileBetween(a.profile, b.profile, cb.time - ca.time)
+      lagSamples: lag.length, resumeToRunningMs: resumes, leadMs: b.leadMs, baseLeadMs: b.baseLeadMs, lateMs: b.lateMs,
+      gpuFrames: b.gpuFrames, flowLevel: b.flowLevel, profile: profileBetween(a.profile, b.profile, cb.time - ca.time)
     };
   } finally { await ctx.close(); }
 }
@@ -224,9 +230,13 @@ async function main() {
       runs.push(row);
       const p = row.profile, e = p?.engine, ms = value => value == null ? '-' : value.toFixed(2);
       console.error(row.label, row.presentedFps.toFixed(2) + ' fps,', row.medianLagMs.toFixed(1) + ' ms lag,',
+        '(native ' + ms(row.nativeLagMs) + ', added ' + ms(row.addedLagMs) + ', drops ' + row.sinkDrops + '),',
         'interp', ms(row.meanInterpolationMs), '= encode', ms(e?.encodeMs), '+ wait', ms(e?.waitMs), '| gpu', ms(e?.gpuMs),
         'busy', e?.gpuBusy == null ? '-' : (100 * e.gpuBusy).toFixed(1) + '%', '| capture', ms(p?.captureMs),
-        'write', ms(p?.writeMs), 'slot wait', ms(p?.slotWaitMs) + ' x' + (p?.slotWaits ?? '-'));
+        'write', ms(p?.writeMs), 'slot wait', ms(p?.slotWaitMs) + ' x' + (p?.slotWaits ?? '-'),
+        '| lead', ms(row.leadMs), 'base', ms(row.baseLeadMs), 'late', ms(row.lateMs),
+        row.gpuFrames ? '| render p90 ' + ms(row.gpuFrames.costMs) + ' capture gpu ' + ms(row.gpuFrames.captureGpuMs) +
+          ' level ' + row.flowLevel + ' skipped ' + row.gpuFrames.skipped : '');
     }
     console.log(JSON.stringify({clipSHA256:hash.digest('hex'), sourceSegmentSeconds:[warmup,warmup+duration],
       requestedFps:targetFps, model, headless:true, runs},null,2));
