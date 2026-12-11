@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 files=(
-  manifest.json LICENSE service-worker.js background.js messages.js resolution.js saved-sites.js _locales/en/messages.json _locales/ko/messages.json
+  manifest.json LICENSE service-worker.js background.js toolbar.js messages.js resolution.js saved-sites.js _locales/en/messages.json _locales/ko/messages.json
   engine/rife.js engine/adapter.js engine/SOURCES.txt engine/LICENSE-FrameBoost.txt
   engine/models/rife425.bin engine/models/rife425.json engine/models/LICENSE
   direct-output.js native-output.js media-sites.js presentation.js playback.js

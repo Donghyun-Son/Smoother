@@ -20,16 +20,26 @@ async function background({enabled = false, granted = false, registered = false,
   const local = {interpolationEnabled: enabled}, session = {}, events = {}, added = [], writes = [];
   const browser = {granted, scripts: registered ? [{id: 'smoother'}] : [], now: 1000000};
   const listen = name => ({addListener(listener) { events[name] = listener; }});
-  const toolbar = {};
+  const toolbar = {}, badges = new Map(), paints = [];
+  function action(tabId, key, value) {
+    if (tabId == null) toolbar[key] = value;
+    else {
+      if (!badges.has(tabId)) badges.set(tabId, {});
+      badges.get(tabId)[key] = value;
+      paints.push({tabId, key, value});
+    }
+  }
+  const translate = text(locale);
   const chrome = {
-    i18n: {getMessage: text(locale)},
+    i18n: {getMessage: (name, parts = []) => translate(name, ...parts)},
     action: {
-      async setBadgeText({text}) { toolbar.text = text; },
-      async setBadgeBackgroundColor({color}) { toolbar.background = color; },
-      async setBadgeTextColor({color}) { toolbar.foreground = color; },
-      async setTitle({title}) { toolbar.title = title; }
+      async getBadgeText() { return toolbar.text || ''; },
+      async setBadgeText({tabId, text}) { action(tabId, 'text', text); },
+      async setBadgeBackgroundColor({tabId, color}) { action(tabId, 'background', color); },
+      async setBadgeTextColor({tabId, color}) { action(tabId, 'foreground', color); },
+      async setTitle({tabId, title}) { action(tabId, 'title', title); }
     },
-    runtime: {id: extensionId, getURL: extensionUrl, onMessage: listen('message'),
+    runtime: {id: extensionId, getURL: extensionUrl, onMessage: listen('message'), onConnect: listen('connect'),
       onInstalled: listen('installed'), onStartup: listen('startup')},
     permissions: {onAdded: listen('added'), onRemoved: listen('removed'), async contains() { return browser.granted; }},
     storage: {
@@ -72,7 +82,10 @@ async function background({enabled = false, granted = false, registered = false,
         return [];
       }
     },
-    tabs: {async query(filter) { browser.query = filter; return tabs; }}
+    tabs: {
+      async query(filter) { browser.query = filter; return tabs; },
+      async sendMessage(tabId, message) { browser.refresh = {tabId, type: message.type}; }
+    }
   };
   const context = {chrome, URL, crypto: {randomUUID}, console: {warn() {}}, Date: {now: () => browser.now},
     self: {
@@ -84,7 +97,14 @@ async function background({enabled = false, granted = false, registered = false,
     }};
   runInNewContext(code, context);
   return {
-    browser, toolbar, local, session, added, writes,
+    browser, toolbar, badges, paints, local, session, added, writes,
+    connect(tabId, frameId = 0, id = extensionId) {
+      const channel = {};
+      events.connect({name: 'smoother-toolbar', sender: {id, tab: {id: tabId}, frameId},
+        onMessage: {addListener(fn) { channel.post = fn; }},
+        onDisconnect: {addListener(fn) { channel.disconnect = fn; }}});
+      return channel;
+    },
     send(message, sender = {id: extensionId, url: extensionUrl('popup.html')}) {
       return new Promise(resolve => {
         if (events.message(message, sender, resolve) !== true) resolve(undefined);
@@ -134,6 +154,79 @@ test('turning the effect on registers the page scripts and adds them to the fram
   await b.store({interpolationEnabled: true});
   assert.equal(b.browser.scripts.length, 1);
   assert.equal(b.added.length, 3);
+});
+
+test('only visible interpolated video shows measured FPS, independently for each tab', async () => {
+  const b = await background({enabled: true, granted: true, locale: 'ko'});
+  await b.fire('startup');
+  const one = b.connect(7), two = b.connect(8);
+  const playing = {kind: 'running', visible: true, inputFps: 23.976, targetFps: 120};
+  one.post(playing);
+  const badge = b.badges.get(7);
+  assert.equal(badge.text, '…');
+  assert.match(badge.title, /측정 중/);
+  one.post({...playing, outputFps: 117.65});
+  assert.equal(badge.text, '118');
+  assert.match(badge.title, /원본 23.98 fps → 실제 출력 117.7 fps/);
+  const writes = b.paints.length;
+  one.post({...playing, outputFps: 117.67});
+  assert.equal(b.paints.length, writes, 'identical display values should not repaint');
+  two.post({kind: 'original', detail: 'HDR 영상은 보간하지 않습니다.'});
+  assert.equal(b.badges.get(8).text, '–');
+  assert.match(b.badges.get(8).title, /HDR/);
+  assert.equal(badge.text, '118');
+  one.post({...playing, outputFps: 117.65, visible: false});
+  assert.equal(badge.text, '–');
+  assert(badge.title.includes(text('ko')('originalControlsShown')));
+  assert(!badge.title.includes('117'));
+  one.post({kind: 'error', detail: 'WebGPU 사용 불가'});
+  assert.equal(badge.text, '!');
+  assert.match(badge.title, /WebGPU/);
+  assert.equal(b.toolbar.text, 'ON');
+  await b.store({interpolationEnabled: false});
+  one.post({...playing, outputFps: 91});
+  for (const status of b.badges.values()) {
+    assert.equal(status.text, 'OFF');
+    assert.equal(status.title, text('ko')('toolbarOff'));
+  }
+});
+
+test('an idle page cannot hide its playing iframe, and a removed iframe leaves no stale FPS', async () => {
+  const b = await background({enabled: true, granted: true});
+  // A port can wake an idle worker before any of its startup listeners have run.
+  const small = b.connect(1, 3), top = b.connect(1), large = b.connect(1, 4);
+  assert.deepEqual(b.browser.refresh, {tabId: 1, type: 'smoother-toolbar-refresh'});
+  const state = {kind: 'running', visible: true, inputFps: 24, width: 640, height: 360};
+  large.post({...state, width: 1920, height: 1080, outputFps: 59.92});
+  small.post({...state, outputFps: 49.6});
+  top.post({kind: 'waiting', detail: text()('toolbarNoVideo')});
+  const badge = b.badges.get(1);
+  assert.equal(badge.text, '60');
+  assert.match(badge.title, /59.9 fps/);
+  large.disconnect();
+  assert.equal(badge.text, '50');
+  small.disconnect();
+  assert.equal(badge.text, 'ON');
+  assert(badge.title.includes(text()('toolbarNoVideo')));
+  top.post({kind: 'off', detail: text()('siteOff')});
+  assert.equal(badge.text, '–');
+  assert(badge.title.includes(text()('effectOffSite')));
+  assert.equal(b.connect(1, 2, 'another-extension').post, undefined);
+  assert.equal(b.connect(-1).post, undefined);
+});
+
+test('a port is tracked even if the previous player leaves before the first report', async () => {
+  const b = await background({enabled: true, granted: true});
+  await b.fire('startup');
+  const earlier = b.connect(9, 1);
+  earlier.post({kind: 'waiting'});
+  const playing = b.connect(9, 2);
+  earlier.disconnect();
+  playing.post({kind: 'running', visible: true, inputFps: 24, outputFps: 119.97});
+  b.connect(9).post({kind: 'waiting'});
+  assert.equal(b.badges.get(9).text, '120');
+  await b.store({interpolationEnabled: false});
+  assert.equal(b.badges.get(9).text, 'OFF');
 });
 
 test('concurrent site edits preserve other entries and retries are idempotent', async () => {

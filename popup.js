@@ -176,8 +176,7 @@ async function refresh() {
 chrome.runtime.onMessage.addListener((message, sender) => {
   if (!poll || message?.type !== 'rife-frame' || message.token !== poll.token || sender.tab?.id !== poll.tabId) return;
   const info = message.state;
-  const group = {running: 6, warming: 5, error: 4, original: 3, off: 2, waiting: 1}[info.kind] || 0;
-  const rank = group * 1e12 + (info.visible ? 1e10 : 0) + (info.width || 0) * (info.height || 0);
+  const rank = SmootherFrameRank(info);
   if (rank <= poll.rank) return;
   poll.rank = rank;
   poll.frame = info;

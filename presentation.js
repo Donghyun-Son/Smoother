@@ -87,7 +87,7 @@
     shadow.append(video);
 
     let requested = false, visible = false, closed = false, layoutOK = false;
-    let blockedSince = null;
+    let blockedSince = null, blockedBy;
     let savedOpacity, savedPriority;
     const originalMarker = source.getAttribute(marker);
     let raf;
@@ -166,16 +166,19 @@
       }
     }
 
-    function canCover() {
+    function coverBlocker() {
+      if (closed || !layoutOK) return 'layout';
+      if (!captionsReadable) return 'captions';
       const root = source.getRootNode();
-      const nativeFullscreen = isNativeFullscreen(source, root);
-      const pip = doc.pictureInPictureElement === source || root.pictureInPictureElement === source;
-      const layerReady = !nativeFullscreen || (host.popover === 'manual' && host.matches(':popover-open'));
-      return !closed && layoutOK && captionsReadable && layerReady && !pip && !controls.blocked;
+      if (doc.pictureInPictureElement === source || root.pictureInPictureElement === source) return 'pip';
+      if (isNativeFullscreen(source, root) && !(host.popover === 'manual' && host.matches(':popover-open'))) return 'fullscreen';
+      if (controls.blocked) return 'controls';
+      return null;
     }
 
     function refresh() {
-      const available = canCover();
+      blockedBy = coverBlocker();
+      const available = !blockedBy;
       if (!available) blockedSince ??= performance.now();
       else if (blockedSince !== null) {
         blockedSince = null;
@@ -308,6 +311,7 @@
       show() { requested = true; refresh(); },
       hide() { requested = false; refresh(); },
       get visible() { return visible; },
+      get blockedBy() { return blockedBy; },
       get blockedSince() { return blockedSince; }
     };
   }

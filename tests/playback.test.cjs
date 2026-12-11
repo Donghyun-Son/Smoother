@@ -16,7 +16,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 // The GPU and encoder doubles record which media timestamps reach each stage.
 // With a display, animation frames and the clock advance only through refresh() and advance().
 async function player(targetFps, preferences = {}, optedIn = true, display = null, ancestors = null) {
-  const writes = [], inferences = [], frames = [], engines = [], outputs = [], views = [];
+  const writes = [], inferences = [], frames = [], engines = [], outputs = [], views = [], reports = [];
   const timers = new Map(), animations = new Map();
   let clock = 0, animationId = 0;
   let callback, storageListener, messageListener, frameNumber = 0;
@@ -52,7 +52,16 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
     OffscreenCanvas: class { getContext() { return {drawImage() { if (faults.draw) throw faults.draw; }}; } },
     navigator: {gpu: {}},
     chrome: {
-      runtime: {id: 'extension', onMessage: {addListener(fn) { messageListener = fn; }}},
+      runtime: {id: 'extension', onMessage: {addListener(fn) { messageListener = fn; }},
+        connect({name}) {
+          assert.equal(name, 'smoother-toolbar');
+          let onDisconnect;
+          return {
+            postMessage(info) { reports.push(structuredClone(info)); },
+            onDisconnect: {addListener(fn) { onDisconnect = fn; }},
+            disconnect() { onDisconnect(); }
+          };
+        }},
       storage: {local: {async get(defaults) {
         return {...defaults, ...(optedIn ? {interpolationEnabled: true} : {}), targetFps, ...preferences};
       }},
@@ -100,6 +109,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
       return engine;
     }}
   };
+  context.window.top = ancestors?.length ? {} : context.window;
   // Exercise the source's real pointer listeners; only the rendered overlay is a double.
   runInNewContext(presentation, context);
   context.NativeRifePresentation = {...context.NativeRifePresentation, create(_, onAvailable, controls) {
@@ -117,7 +127,8 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
       },
       block() { covered = true; this.refresh(); },
       uncover() { covered = false; this.refresh(); },
-      show() {}, hide() {}, position() {}, close() { this.closed = true; }
+      get visible() { return this.shown && this.blockedSince === null; },
+      show() { this.shown = true; }, hide() { this.shown = false; }, position() {}, close() { this.closed = true; }
     };
     view.refresh();
     views.push(view);
@@ -127,7 +138,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
   runInNewContext(playback, context);
   await settle();
   return {
-    writes, inferences, frames, engines, outputs, views, source, display, MediaStream,
+    writes, inferences, frames, engines, outputs, views, source, display, MediaStream, reports,
     setHidden(hidden) { document.hidden = hidden; document.dispatchEvent(new Event('visibilitychange')); },
     get disconnects() { return disconnects; },
     // Set draw, inference or transfer to make frame capture or the engine fail, or the source HDR.
@@ -171,6 +182,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
 
 test('video discovery requires opt-in, including when a legacy install had automatic playback enabled', async () => {
   const p = await player(60, {enabled: true}, false);
+  assert.deepEqual(p.reports, []);
   p.change('targetFps', 48);
   p.change('enabled', true);
   p.poll();
@@ -868,6 +880,52 @@ async function monitored() {
   await second();
   return {p, feed, second};
 }
+
+test('the toolbar publishes measured visible output, never the target or a covered player', async () => {
+  const {p, second} = await monitored();
+  await settle();
+  assert(p.reports.some(info => info.kind === 'running' && info.visible && info.outputFps == null));
+  p.present(p.writes.length + 83);
+  await second();
+  await settle();
+  const active = p.reports.at(-1);
+  assert.equal(active.outputFps, 83);
+  assert.equal(active.outputFps, p.status().outputFps);
+  assert.equal(active.visible, true);
+  assert.equal(active.kind, 'running');
+  assert(!('site' in active || 'targetFps' in active));
+  const count = p.reports.length;
+  p.poll(); await settle();
+  assert.equal(p.reports.length, count);
+  p.source.controls = true;
+  p.event('pointerenter', {pointerType: 'mouse', clientY: 350});
+  await settle();
+  assert.equal(p.reports.at(-1).visible, false);
+  assert.equal(p.reports.at(-1).detail, text()('toolbarControls'));
+  assert.equal(p.reports.at(-1).outputFps, undefined);
+  p.event('pointerleave'); await settle();
+  assert.equal(p.reports.at(-1).outputFps, 83);
+  p.source.paused = true; p.event('pause'); await settle();
+  assert.equal(p.reports.at(-1).detail, text()('toolbarPaused'));
+  assert.equal(p.reports.at(-1).outputFps, undefined);
+  p.setHidden(true); await settle();
+  assert.equal(p.reports.at(-1).detail, text()('tabHidden'));
+  p.change('interpolationEnabled', false); await settle();
+  assert.equal(p.reports.at(-1).disabled, true);
+});
+
+test('unavailable video and resolution limits report their reasons without polling the popup', async () => {
+  const p = await player(60, {skipResolution: 720});
+  Object.assign(p.source, {videoWidth: 1920, videoHeight: 1080});
+  p.event('resize'); await settle();
+  const over = p.reports.at(-1);
+  assert.equal(over.kind, 'original');
+  assert.equal(over.detail, text()('originalResolutionLimit', 1920, 1080, 1280, 720));
+  p.source.seeking = true; p.poll(); await settle();
+  assert.equal(p.reports.at(-1).detail, text()('toolbarSeeking'));
+  p.source.ended = true; p.poll(); await settle();
+  assert.equal(p.reports.at(-1).detail, text()('toolbarEnded'));
+});
 
 test('playback returns to the original when fewer frames reach the screen than the source presents', async () => {
   const {p, feed, second} = await monitored();

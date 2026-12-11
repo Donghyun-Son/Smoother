@@ -2,10 +2,11 @@
 // the user granted. Chrome asks for that access when the popup requests it, and showing its
 // dialog may close the popup: this script then finishes enabling the effect.
 'use strict';
-importScripts('messages.js', 'saved-sites.js');
+importScripts('messages.js', 'saved-sites.js', 'toolbar.js');
 const t = SmootherText;
 
 const sites = {origins: ['https://*/*', 'http://*/*']};
+SmootherToolbar.restore(sites.origins).catch(error => console.warn('Smoother could not restore its tab status.', error));
 const scripts = ['messages.js', 'resolution.js', 'engine/rife.js', 'engine/adapter.js', 'direct-output.js', 'native-output.js',
   'media-sites.js', 'presentation.js', 'playback.js'];
 const id = 'smoother';
@@ -53,6 +54,10 @@ async function updateSites({type, id: undoId, site, enabled}) {
 // Each page sends a single edit. Read the list after all earlier edits have finished.
 let siteWrites = Promise.resolve();
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (message?.type === 'smoother-toolbar-removed' && sender.id === chrome.runtime.id && sender.tab?.id >= 0) {
+    SmootherToolbar.refresh(sender.tab.id);
+    return;
+  }
   const single = message?.type === 'set-site-enabled';
   if (!single && message?.type !== 'enable-all-sites' && message?.type !== 'undo-enable-all-sites') return;
   const page = sender.url?.split(/[?#]/, 1)[0];
@@ -93,13 +98,7 @@ async function apply({renew = false, checkTabs = false} = {}) {
     chrome.scripting.getRegisteredContentScripts({ids: [id]})
   ]);
   const wanted = interpolationEnabled === true && granted;
-  // The global switch is independent of whether a particular video is being processed.
-  const toolbarUpdate = Promise.all([
-    chrome.action.setBadgeBackgroundColor({color: wanted ? '#19695e' : '#59615f'}),
-    chrome.action.setBadgeTextColor({color: '#ffffff'}),
-    chrome.action.setTitle({title: t(wanted ? 'toolbarOn' : 'toolbarOff')}),
-    chrome.action.setBadgeText({text: wanted ? 'ON' : 'OFF'})
-  ]).catch(error => console.warn('Smoother could not update its toolbar status.', error));
+  const toolbarUpdate = SmootherToolbar.setPower(wanted);
   // The effect cannot stay on without access: the user withdrew it, or an update from a
   // version that had access to all sites from installation did not carry it over. The popup
   // says so until the browser restarts.

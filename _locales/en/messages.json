@@ -22,10 +22,42 @@
     "message": "Effect off"
   },
   "toolbarOn": {
-    "message": "Smoother · Global effect on"
+    "message": "Smoother · On\nPlayback status is unavailable in this tab. Open a video page or refresh this tab."
   },
   "toolbarOff": {
     "message": "Smoother · Global effect off"
+  },
+  "toolbarStatus": {
+    "message": "Smoother · $1",
+    "description": "$1 is the playback status of the current tab."
+  },
+  "toolbarRates": {
+    "message": "Source $1 fps → Actual output $2 fps",
+    "description": "$1 is the source frame rate and $2 is the measured output frame rate."
+  },
+  "toolbarNoVideo": {
+    "message": "No video is playing on this page."
+  },
+  "toolbarPaused": {
+    "message": "The video is paused."
+  },
+  "toolbarEnded": {
+    "message": "The video has ended."
+  },
+  "toolbarSeeking": {
+    "message": "Waiting for playback to resume after seeking."
+  },
+  "toolbarControls": {
+    "message": "Showing the original video while the player controls are visible."
+  },
+  "toolbarCaptions": {
+    "message": "The current captions can only be shown on the original video."
+  },
+  "toolbarLayout": {
+    "message": "Interpolation is paused because the video's display area is unavailable."
+  },
+  "toolbarFullscreen": {
+    "message": "This player cannot show interpolated video in fullscreen mode."
   },
   "switchOn": {
     "message": "On"

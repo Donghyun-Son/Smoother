@@ -26,9 +26,73 @@
   let pageEvents;
   let state = {kind: 'off', detail: t('stateOff')};
 
-  // The popup asks for the state. Nothing about it is written into the page.
+  // Keep the action current with the popup closed. Send only the changing playback
+  // fields, never the page address, video URL or a per-frame stream of statistics.
+  let toolbarPort, lastToolbar, toolbarQueued = false;
+  function releaseToolbar() {
+    // If the worker went to sleep, it can no longer observe this frame disconnecting.
+    if (lastToolbar && !toolbarPort && window !== window.top && chrome.runtime?.id) {
+      chrome.runtime.sendMessage({type: 'smoother-toolbar-removed'}).catch(() => {});
+    }
+    lastToolbar = undefined;
+    try { toolbarPort?.disconnect(); } catch { /* The extension was reloaded. */ }
+    toolbarPort = undefined;
+  }
+  function displayReason() {
+    switch ((session?.view || blockedView)?.blockedBy) {
+      case 'layout': return t('toolbarLayout');
+      case 'captions': return t('toolbarCaptions');
+      case 'fullscreen': return t('toolbarFullscreen');
+      case 'pip': return t('pictureInPicture');
+      case 'controls': return t('toolbarControls');
+      default: return controls?.blocked ? t('toolbarControls') : t('originalControlsShown');
+    }
+  }
+  function publishToolbar() {
+    toolbarQueued = false;
+    if (!chrome.runtime?.id) return;
+    // One idle report per page is enough, even if the page has many empty frames.
+    if (window !== window.top && !watched) return releaseToolbar();
+    let {kind, detail} = state;
+    if (kind === 'waiting' && !document.hidden) {
+      if (!watched) detail = t('toolbarNoVideo');
+      else if (watched.ended) detail = t('toolbarEnded');
+      else if (watched.seeking) detail = t('toolbarSeeking');
+      else if (watched.paused) detail = t('toolbarPaused');
+      else if (watched === stalledSource) detail = t('waitingForSource');
+    }
+    const visible = kind === 'running' && session?.view?.visible === true;
+    if ((kind === 'running' && !visible) || (kind === 'original' && detail === t('presentationBlocked'))) {
+      detail = displayReason();
+    }
+    const info = {kind, detail, visible, disabled: !enabled,
+      width: watched?.videoWidth, height: watched?.videoHeight,
+      inputFps: visible ? session.inputFps : undefined, outputFps: visible ? session.outputFps : undefined};
+    if (lastToolbar && Object.keys(info).every(key => info[key] === lastToolbar[key])) return;
+    try {
+      if (!toolbarPort) {
+        const port = chrome.runtime.connect({name: 'smoother-toolbar'});
+        toolbarPort = port;
+        port.onDisconnect.addListener(() => {
+          // A sleeping worker needs no keepalive. Reconnect on the next change.
+          if (toolbarPort === port) toolbarPort = undefined;
+        });
+      }
+      toolbarPort.postMessage(info);
+      lastToolbar = info;
+    } catch { releaseToolbar(); } // An extension reload can invalidate this frame.
+  }
+  function updateToolbar() {
+    if (!toolbarQueued) {
+      toolbarQueued = true;
+      queueMicrotask(publishToolbar);
+    }
+  }
+
+  // The popup asks for the full state. Nothing about it is written into the page.
   function report(kind, detail) {
     state = {kind, detail};
+    updateToolbar();
   }
   function reason(error) {
     if (error?.name === 'SecurityError') return t('frameUnreadable');
@@ -116,7 +180,7 @@
     if (source) {
       controls = NativeRifePresentation.watchControls(source, () => {
         const view = session?.view || blockedView;
-        if (view) view.refresh();
+        if (view) { view.refresh(); updateToolbar(); }
         else if (!session && !controls.blocked) check();
       });
       wakeEvents = new AbortController();
@@ -719,7 +783,11 @@
       lastFailure.retrying = true;
       lastFailure.attempts++;
     }
-    if (session?.source === source && session.key === key && session.stream === source.srcObject) { session.monitor(); return; }
+    if (session?.source === source && session.key === key && session.stream === source.srcObject) {
+      session.monitor();
+      updateToolbar();
+      return;
+    }
     if (session) stop();
     if (controls.blocked) return report('original', t('presentationBlocked'));
     if (!globalThis.VideoFrame || !navigator.gpu || !source.requestVideoFrameCallback ||
@@ -747,9 +815,11 @@
   function watchPage() {
     pageEvents = new AbortController();
     const options = {signal: pageEvents.signal};
-    document.addEventListener('yt-navigate-start', () => { lastFailure = null; stop(); }, options);
+    document.addEventListener('yt-navigate-start', () => { lastFailure = null; idle(t('waitingForSource')); }, options);
     document.addEventListener('visibilitychange', check, options);
-    window.addEventListener('pagehide', () => { clearTimeout(timer); watch(null); stop(); NativeRifeSites.disconnect(); }, options);
+    window.addEventListener('pagehide', () => {
+      clearTimeout(timer); watch(null); stop(); NativeRifeSites.disconnect(); releaseToolbar();
+    }, options);
     window.addEventListener('pageshow', check, options);
   }
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
@@ -757,6 +827,13 @@
       visible: session?.view?.visible, width: watched?.videoWidth, height: watched?.videoHeight,
       site: enabled ? site : undefined});
     if (message?.type === 'rife-status') reply(snapshot());
+    if (message?.type === 'smoother-toolbar-refresh' && sender.id === chrome.runtime.id && enabled) {
+      if (!toolbarPort && lastToolbar) {
+        lastToolbar = undefined;
+        updateToolbar();
+      }
+      reply(true);
+    }
     if (message?.type === 'rife-collect' && sender.id === chrome.runtime.id) {
       chrome.runtime.sendMessage({type: 'rife-frame', token: message.token, state: snapshot()}).catch(() => {});
       reply(true);
