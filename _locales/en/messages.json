@@ -235,13 +235,13 @@
     "message": "Output method"
   },
   "outputCompatibilityOption": {
-    "message": "Compatibility (default)"
+    "message": "Compatibility"
   },
   "outputLowLatencyOption": {
     "message": "Low latency"
   },
   "outputCanvasOption": {
-    "message": "Canvas (experimental)"
+    "message": "Canvas (default)"
   },
   "targetFps": {
     "message": "Target FPS"
@@ -331,7 +331,7 @@
     "description": "$1 is a codec, such as avc1.42e02a."
   },
   "outputCanvas": {
-    "message": "Canvas · 2D"
+    "message": "Canvas · WebGPU"
   },
   "backendPreparing": {
     "message": "Preparing"

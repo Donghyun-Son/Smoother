@@ -303,31 +303,31 @@ test('the popup shows playback figures in the language of the browser', async ()
   assert.equal(ko.element('status-title').textContent, '보간 적용 중');
   assert.deepEqual(shown(ko), {rate: '29.97 → 59.94 fps', actual: '59.9 fps', interpolation: '측정 중',
     generated: (1234).toLocaleString() + '장', codec: '저지연 · 동영상 트랙', delay: '95 ms'});
-  for (const [locale, label] of [['en', 'Canvas · 2D'], ['ko', '캔버스 · 2D']]) {
+  for (const [locale, label] of [['en', 'Canvas · WebGPU'], ['ko', '캔버스 · WebGPU']]) {
     const canvas = await popup({interpolationEnabled: true}, {...state, outputMode: 'canvas', codec: 'canvas'}, locale);
     assert.equal(canvas.element('codec').textContent, label);
   }
 });
 
-test('the output method keeps each choice the popup offers, and an unknown one returns to compatibility', async () => {
+test('the output method keeps each choice the popup offers, and an unknown one returns to the canvas', async () => {
   const html = readFileSync(join(__dirname, '..', 'popup.html'), 'utf8');
   const choices = html.match(/<select id="output-mode"[\s\S]*?<\/select>/)[0];
   const values = [...choices.matchAll(/<option value="(\w+)"/g)].map(match => match[1]);
-  assert.deepEqual(values, ['compatibility', 'lowLatency', 'canvas']);
-  const p = await popup({outputMode: 'canvas'}, null);
+  assert.deepEqual(values, ['canvas', 'lowLatency', 'compatibility']);
+  const p = await popup({outputMode: 'compatibility'}, null);
   const select = p.element('output-mode');
-  assert.equal(select.value, 'canvas');
+  assert.equal(select.value, 'compatibility');
   for (const value of values) {
     await p.setPrefs({outputMode: value});
     assert.equal(select.value, value);
   }
   await p.setPrefs({outputMode: 'unknown'});
-  assert.equal(select.value, 'compatibility');
-  select.value = 'canvas';
+  assert.equal(select.value, 'canvas');
+  select.value = 'compatibility';
   select.dispatchEvent(new Event('change'));
   await settle();
-  assert.equal(p.stored.outputMode, 'canvas');
-  assert.equal(select.value, 'canvas');
+  assert.equal(p.stored.outputMode, 'compatibility');
+  assert.equal(select.value, 'compatibility');
 });
 
 test('the headline and live rates follow the visible output, including a yet-unmeasured rate', async () => {

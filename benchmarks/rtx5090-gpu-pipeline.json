@@ -1,0 +1,798 @@
+{
+ "date": "2026-12-12",
+ "gpu": "NVIDIA GeForce RTX 5090",
+ "os": "Windows x64",
+ "chrome": "156.0.8078.4",
+ "headless": true,
+ "display": "240 Hz, screen locked during every run: animation frames come about every 5.7 ms and less regularly than unlocked",
+ "input": "H.264 SDR testsrc2 with a silent AAC track, 29.97 fps, 18 s, local HTTP; 1920x1080 (libx264) and 3840x2160 (h264_nvenc). The page shows the video 640 px wide, so the canvas renders at 640x360.",
+ "method": "tests/benchmark.cjs. Before: the tree at the start of this work (c6f90de plus the VFG models) with stage timings added. After: perf/gpu-pipeline. For each configuration before and after ran back to back, each mode twice in ABBA order.",
+ "definitions": {
+  "lagMs": "median of media clock (currentTime) minus the PTS of the frame on screen, at its expected display time",
+  "nativeLagMs": "the same for the page's own <video>, from its requestVideoFrameCallback",
+  "addedLagMs": "lagMs minus nativeLagMs: what the output adds to the picture the browser would show",
+  "drops": "frames the output dropped as superseded or late in the 8 s window",
+  "renderGpuP90Ms": "canvas only: 90th percentile GPU time of one interpolated frame (timestamp queries), at the shown size",
+  "captureGpuMs": "canvas only: mean GPU time to draw one video frame into the ring and encode it",
+  "gpuMs": "video outputs: GPU time of one interpolation at source size, including the upload and encoding of the new frame"
+ },
+ "notes": [
+  "Frame callbacks of the page's video arrive 30 to 40 ms after the media clock passes the frame, about 10 to 15 ms after it is shown; no output can present an in-between frame before the next original arrives, so the canvas lag is that arrival plus half an input interval at 2x plus the render.",
+  "Presented FPS of the canvas counts the frames it draws; that of the video outputs comes from their own frame callbacks.",
+  "The VFG High interpolation time on the canvas includes ONNX Runtime CPU gaps between its submits.",
+  "Overload check (tests not kept as data): at 4K 29.97 to 240 fps with RIFE the GPU was about 70% busy and the locked display showed about 175 frames a second; playback lowered the flow resolution twice, then the target from 240 to 210 and 180 fps, and held 155 to 175 fps."
+ ],
+ "configurations": [
+  {
+   "config": "1080 rife 60",
+   "summary": {
+    "before compatibility": {
+     "addedLagMs": 119.7,
+     "lagMs": 143.3,
+     "presentedFps": 57,
+     "drops": 0
+    },
+    "before lowLatency": {
+     "addedLagMs": 70.5,
+     "lagMs": 92.7,
+     "presentedFps": 56.8,
+     "drops": 5.5
+    },
+    "after canvas": {
+     "addedLagMs": 50.5,
+     "lagMs": 71,
+     "presentedFps": 57.3,
+     "drops": 0.5
+    },
+    "after lowLatency": {
+     "addedLagMs": 57,
+     "lagMs": 81.6,
+     "presentedFps": 57.9,
+     "drops": 0
+    },
+    "after compatibility": {
+     "addedLagMs": 101.4,
+     "lagMs": 125.2,
+     "presentedFps": 55.1,
+     "drops": 0
+    }
+   },
+   "before": [
+    {
+     "mode": "compatibility",
+     "presentedFps": 57.29,
+     "lagMs": 141.5,
+     "nativeLagMs": 21.8,
+     "addedLagMs": 119.7,
+     "drops": 0,
+     "interpolationMs": 7.2,
+     "gpuMs": 5.56,
+     "gpuBusy": 0.161
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 56.68,
+     "lagMs": 95.6,
+     "nativeLagMs": 21.7,
+     "addedLagMs": 73.8,
+     "drops": 5,
+     "interpolationMs": 7.51,
+     "gpuMs": 5.88,
+     "gpuBusy": 0.168
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 56.83,
+     "lagMs": 89.8,
+     "nativeLagMs": 22.6,
+     "addedLagMs": 67.2,
+     "drops": 6,
+     "interpolationMs": 7.76,
+     "gpuMs": 5.97,
+     "gpuBusy": 0.17
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 56.69,
+     "lagMs": 145.1,
+     "nativeLagMs": 25.4,
+     "addedLagMs": 119.6,
+     "drops": 0,
+     "interpolationMs": 7.49,
+     "gpuMs": 5.7,
+     "gpuBusy": 0.162
+    }
+   ],
+   "after": [
+    {
+     "mode": "canvas",
+     "presentedFps": 58.39,
+     "lagMs": 71.7,
+     "nativeLagMs": 21,
+     "addedLagMs": 50.7,
+     "drops": 0,
+     "interpolationMs": 5.36,
+     "renderGpuP90Ms": 7.54,
+     "captureGpuMs": 0.97,
+     "flowLevel": 0,
+     "skippedCaptures": 0,
+     "leadMs": 67.5
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 57.78,
+     "lagMs": 86.8,
+     "nativeLagMs": 28.8,
+     "addedLagMs": 58,
+     "drops": 0,
+     "interpolationMs": 7.39,
+     "gpuMs": 5.82,
+     "gpuBusy": 0.166
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 56.89,
+     "lagMs": 127.5,
+     "nativeLagMs": 27.6,
+     "addedLagMs": 99.9,
+     "drops": 0,
+     "interpolationMs": 6.86,
+     "gpuMs": 5.71,
+     "gpuBusy": 0.163
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 53.41,
+     "lagMs": 122.9,
+     "nativeLagMs": 20,
+     "addedLagMs": 102.9,
+     "drops": 0,
+     "interpolationMs": 6.73,
+     "gpuMs": 5.58,
+     "gpuBusy": 0.16
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 58.04,
+     "lagMs": 76.4,
+     "nativeLagMs": 20.4,
+     "addedLagMs": 56,
+     "drops": 0,
+     "interpolationMs": 7.59,
+     "gpuMs": 6.06,
+     "gpuBusy": 0.174
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 56.18,
+     "lagMs": 70.3,
+     "nativeLagMs": 19.9,
+     "addedLagMs": 50.4,
+     "drops": 1,
+     "interpolationMs": 5.27,
+     "renderGpuP90Ms": 7.8,
+     "captureGpuMs": 0.91,
+     "flowLevel": 0,
+     "skippedCaptures": 0,
+     "leadMs": 68.6
+    }
+   ]
+  },
+  {
+   "config": "2160 rife 60",
+   "summary": {
+    "before compatibility": {
+     "addedLagMs": 270.2,
+     "lagMs": 290.8,
+     "presentedFps": 51.6,
+     "drops": 0
+    },
+    "before lowLatency": {
+     "addedLagMs": 74.5,
+     "lagMs": 93.9,
+     "presentedFps": 57.1,
+     "drops": 5
+    },
+    "after canvas": {
+     "addedLagMs": 51.1,
+     "lagMs": 79.7,
+     "presentedFps": 57.9,
+     "drops": 0
+    },
+    "after lowLatency": {
+     "addedLagMs": 58.2,
+     "lagMs": 85.8,
+     "presentedFps": 57.5,
+     "drops": 1.5
+    },
+    "after compatibility": {
+     "addedLagMs": 270.6,
+     "lagMs": 291,
+     "presentedFps": 52.7,
+     "drops": 0
+    }
+   },
+   "before": [
+    {
+     "mode": "compatibility",
+     "presentedFps": 51.62,
+     "lagMs": 292.1,
+     "nativeLagMs": 19.9,
+     "addedLagMs": 272.1,
+     "drops": 0,
+     "interpolationMs": 7.83,
+     "gpuMs": 5.98,
+     "gpuBusy": 0.173
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 57.07,
+     "lagMs": 91.7,
+     "nativeLagMs": 22.9,
+     "addedLagMs": 68.8,
+     "drops": 4,
+     "interpolationMs": 8.86,
+     "gpuMs": 7.21,
+     "gpuBusy": 0.206
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 57.1,
+     "lagMs": 96.1,
+     "nativeLagMs": 15.9,
+     "addedLagMs": 80.2,
+     "drops": 6,
+     "interpolationMs": 9,
+     "gpuMs": 7.35,
+     "gpuBusy": 0.211
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 51.59,
+     "lagMs": 289.5,
+     "nativeLagMs": 21.2,
+     "addedLagMs": 268.3,
+     "drops": 0,
+     "interpolationMs": 8.12,
+     "gpuMs": 6.23,
+     "gpuBusy": 0.179
+    }
+   ],
+   "after": [
+    {
+     "mode": "canvas",
+     "presentedFps": 57.77,
+     "lagMs": 79.6,
+     "nativeLagMs": 29.7,
+     "addedLagMs": 49.9,
+     "drops": 0,
+     "interpolationMs": 5.53,
+     "renderGpuP90Ms": 14.48,
+     "captureGpuMs": 1.02,
+     "flowLevel": 0,
+     "skippedCaptures": 0,
+     "leadMs": 74.6
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 57.63,
+     "lagMs": 85.5,
+     "nativeLagMs": 25,
+     "addedLagMs": 60.5,
+     "drops": 2,
+     "interpolationMs": 8.9,
+     "gpuMs": 7.25,
+     "gpuBusy": 0.207
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 52.53,
+     "lagMs": 295.1,
+     "nativeLagMs": 27.8,
+     "addedLagMs": 267.3,
+     "drops": 0,
+     "interpolationMs": 7.65,
+     "gpuMs": 6.12,
+     "gpuBusy": 0.174
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 52.82,
+     "lagMs": 286.9,
+     "nativeLagMs": 12.9,
+     "addedLagMs": 273.9,
+     "drops": 0,
+     "interpolationMs": 7.69,
+     "gpuMs": 6.14,
+     "gpuBusy": 0.177
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 57.41,
+     "lagMs": 86.1,
+     "nativeLagMs": 30.2,
+     "addedLagMs": 55.9,
+     "drops": 1,
+     "interpolationMs": 8.93,
+     "gpuMs": 7.34,
+     "gpuBusy": 0.21
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 58.07,
+     "lagMs": 79.7,
+     "nativeLagMs": 27.2,
+     "addedLagMs": 52.4,
+     "drops": 0,
+     "interpolationMs": 5.46,
+     "renderGpuP90Ms": 14.68,
+     "captureGpuMs": 1,
+     "flowLevel": 0,
+     "skippedCaptures": 0,
+     "leadMs": 74.6
+    }
+   ]
+  },
+  {
+   "config": "1080 small 60",
+   "summary": {
+    "before compatibility": {
+     "addedLagMs": 105.1,
+     "lagMs": 128.1,
+     "presentedFps": 57.2,
+     "drops": 0
+    },
+    "before lowLatency": {
+     "addedLagMs": 66.4,
+     "lagMs": 91.7,
+     "presentedFps": 58,
+     "drops": 0
+    },
+    "after canvas": {
+     "addedLagMs": 55.4,
+     "lagMs": 68.8,
+     "presentedFps": 58.2,
+     "drops": 1
+    },
+    "after lowLatency": {
+     "addedLagMs": 62.3,
+     "lagMs": 81.4,
+     "presentedFps": 57.7,
+     "drops": 0
+    },
+    "after compatibility": {
+     "addedLagMs": 98,
+     "lagMs": 127.2,
+     "presentedFps": 56.8,
+     "drops": 0
+    }
+   },
+   "before": [
+    {
+     "mode": "compatibility",
+     "presentedFps": 56.96,
+     "lagMs": 123.8,
+     "nativeLagMs": 19.9,
+     "addedLagMs": 103.9,
+     "drops": 0,
+     "interpolationMs": 5.71,
+     "gpuMs": 4.17,
+     "gpuBusy": 0.119
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 58.37,
+     "lagMs": 92.2,
+     "nativeLagMs": 31.2,
+     "addedLagMs": 61,
+     "drops": 0,
+     "interpolationMs": 5.75,
+     "gpuMs": 4.27,
+     "gpuBusy": 0.124
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 57.59,
+     "lagMs": 91.2,
+     "nativeLagMs": 19.5,
+     "addedLagMs": 71.8,
+     "drops": 0,
+     "interpolationMs": 5.88,
+     "gpuMs": 4.26,
+     "gpuBusy": 0.122
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 57.41,
+     "lagMs": 132.4,
+     "nativeLagMs": 26.2,
+     "addedLagMs": 106.2,
+     "drops": 0,
+     "interpolationMs": 5.68,
+     "gpuMs": 4.13,
+     "gpuBusy": 0.119
+    }
+   ],
+   "after": [
+    {
+     "mode": "canvas",
+     "presentedFps": 57.79,
+     "lagMs": 69.3,
+     "nativeLagMs": 9,
+     "addedLagMs": 60.3,
+     "drops": 2,
+     "interpolationMs": 3.01,
+     "renderGpuP90Ms": 4.26,
+     "captureGpuMs": 0.81,
+     "skippedCaptures": 0,
+     "leadMs": 63.4
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 57.9,
+     "lagMs": 83.8,
+     "nativeLagMs": 18.5,
+     "addedLagMs": 65.3,
+     "drops": 0,
+     "interpolationMs": 5.9,
+     "gpuMs": 4.31,
+     "gpuBusy": 0.123
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 56.63,
+     "lagMs": 131.1,
+     "nativeLagMs": 33.6,
+     "addedLagMs": 97.6,
+     "drops": 0,
+     "interpolationMs": 5.45,
+     "gpuMs": 4.23,
+     "gpuBusy": 0.119
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 57.01,
+     "lagMs": 123.3,
+     "nativeLagMs": 24.9,
+     "addedLagMs": 98.4,
+     "drops": 0,
+     "interpolationMs": 5.38,
+     "gpuMs": 4.2,
+     "gpuBusy": 0.121
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 57.59,
+     "lagMs": 79,
+     "nativeLagMs": 19.8,
+     "addedLagMs": 59.2,
+     "drops": 0,
+     "interpolationMs": 6,
+     "gpuMs": 4.45,
+     "gpuBusy": 0.127
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 58.56,
+     "lagMs": 68.3,
+     "nativeLagMs": 17.8,
+     "addedLagMs": 50.5,
+     "drops": 0,
+     "interpolationMs": 3.03,
+     "renderGpuP90Ms": 4,
+     "captureGpuMs": 0.8,
+     "skippedCaptures": 0,
+     "leadMs": 63.4
+    }
+   ]
+  },
+  {
+   "config": "1080 high 60",
+   "summary": {
+    "before compatibility": {
+     "addedLagMs": 269.4,
+     "lagMs": 305.2,
+     "presentedFps": 52.9,
+     "drops": 0
+    },
+    "before lowLatency": {
+     "addedLagMs": 79.5,
+     "lagMs": 110.8,
+     "presentedFps": 57.4,
+     "drops": 5
+    },
+    "after canvas": {
+     "addedLagMs": 64.7,
+     "lagMs": 85.6,
+     "presentedFps": 56.7,
+     "drops": 2.5
+    },
+    "after lowLatency": {
+     "addedLagMs": 68.3,
+     "lagMs": 96.3,
+     "presentedFps": 58.3,
+     "drops": 0.5
+    },
+    "after compatibility": {
+     "addedLagMs": 276.6,
+     "lagMs": 300.1,
+     "presentedFps": 53,
+     "drops": 0
+    }
+   },
+   "before": [
+    {
+     "mode": "compatibility",
+     "presentedFps": 51.87,
+     "lagMs": 302.6,
+     "nativeLagMs": 38.8,
+     "addedLagMs": 263.8,
+     "drops": 0,
+     "interpolationMs": 22.87,
+     "gpuMs": 21.02,
+     "gpuBusy": 0.607
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 57.11,
+     "lagMs": 110.4,
+     "nativeLagMs": 31.1,
+     "addedLagMs": 79.2,
+     "drops": 6,
+     "interpolationMs": 23.72,
+     "gpuMs": 22.09,
+     "gpuBusy": 0.638
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 57.64,
+     "lagMs": 111.2,
+     "nativeLagMs": 31.5,
+     "addedLagMs": 79.7,
+     "drops": 4,
+     "interpolationMs": 23.76,
+     "gpuMs": 22.11,
+     "gpuBusy": 0.641
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 53.88,
+     "lagMs": 307.8,
+     "nativeLagMs": 32.8,
+     "addedLagMs": 275,
+     "drops": 0,
+     "interpolationMs": 22.81,
+     "gpuMs": 21.05,
+     "gpuBusy": 0.613
+    }
+   ],
+   "after": [
+    {
+     "mode": "canvas",
+     "presentedFps": 57.01,
+     "lagMs": 85.4,
+     "nativeLagMs": 23.6,
+     "addedLagMs": 61.8,
+     "drops": 3,
+     "interpolationMs": 19.91,
+     "renderGpuP90Ms": 20.32,
+     "captureGpuMs": 0.7,
+     "skippedCaptures": 2,
+     "leadMs": 80
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 58.07,
+     "lagMs": 94.1,
+     "nativeLagMs": 33.4,
+     "addedLagMs": 60.7,
+     "drops": 0,
+     "interpolationMs": 23.41,
+     "gpuMs": 21.86,
+     "gpuBusy": 0.629
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 53.01,
+     "lagMs": 302.1,
+     "nativeLagMs": 19.9,
+     "addedLagMs": 282.2,
+     "drops": 0,
+     "interpolationMs": 21.92,
+     "gpuMs": 20.59,
+     "gpuBusy": 0.6
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 52.9,
+     "lagMs": 298.2,
+     "nativeLagMs": 27.1,
+     "addedLagMs": 271,
+     "drops": 0,
+     "interpolationMs": 21.94,
+     "gpuMs": 20.66,
+     "gpuBusy": 0.596
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 58.51,
+     "lagMs": 98.4,
+     "nativeLagMs": 22.6,
+     "addedLagMs": 75.8,
+     "drops": 1,
+     "interpolationMs": 23.55,
+     "gpuMs": 21.95,
+     "gpuBusy": 0.639
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 56.41,
+     "lagMs": 85.8,
+     "nativeLagMs": 18.2,
+     "addedLagMs": 67.6,
+     "drops": 2,
+     "interpolationMs": 19.92,
+     "renderGpuP90Ms": 20.19,
+     "captureGpuMs": 0.71,
+     "skippedCaptures": 2,
+     "leadMs": 80.4
+    }
+   ]
+  },
+  {
+   "config": "1080 rife 120",
+   "summary": {
+    "before compatibility": {
+     "addedLagMs": 126.8,
+     "lagMs": 148.1,
+     "presentedFps": 88.1,
+     "drops": 0
+    },
+    "before lowLatency": {
+     "addedLagMs": 67.1,
+     "lagMs": 89,
+     "presentedFps": 110.2,
+     "drops": 28.5
+    },
+    "after canvas": {
+     "addedLagMs": 53.5,
+     "lagMs": 77.1,
+     "presentedFps": 112,
+     "drops": 8.5
+    },
+    "after lowLatency": {
+     "addedLagMs": 66.5,
+     "lagMs": 84.8,
+     "presentedFps": 112.3,
+     "drops": 12.5
+    },
+    "after compatibility": {
+     "addedLagMs": 102.4,
+     "lagMs": 128.7,
+     "presentedFps": 90.9,
+     "drops": 0
+    }
+   },
+   "before": [
+    {
+     "mode": "compatibility",
+     "presentedFps": 87.14,
+     "lagMs": 134.1,
+     "nativeLagMs": 23.9,
+     "addedLagMs": 110.2,
+     "drops": 0,
+     "interpolationMs": 5.93,
+     "gpuMs": 4.32,
+     "gpuBusy": 0.375
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 109.6,
+     "lagMs": 90.4,
+     "nativeLagMs": 19.8,
+     "addedLagMs": 70.6,
+     "drops": 40,
+     "interpolationMs": 5.92,
+     "gpuMs": 4.5,
+     "gpuBusy": 0.386
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 110.89,
+     "lagMs": 87.5,
+     "nativeLagMs": 23.9,
+     "addedLagMs": 63.6,
+     "drops": 17,
+     "interpolationMs": 5.93,
+     "gpuMs": 4.55,
+     "gpuBusy": 0.38
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 89.15,
+     "lagMs": 162,
+     "nativeLagMs": 18.5,
+     "addedLagMs": 143.5,
+     "drops": 0,
+     "interpolationMs": 5.95,
+     "gpuMs": 4.31,
+     "gpuBusy": 0.375
+    }
+   ],
+   "after": [
+    {
+     "mode": "canvas",
+     "presentedFps": 113.7,
+     "lagMs": 76.7,
+     "nativeLagMs": 15.9,
+     "addedLagMs": 60.8,
+     "drops": 6,
+     "interpolationMs": 3.37,
+     "renderGpuP90Ms": 3.74,
+     "captureGpuMs": 0.89,
+     "flowLevel": 0,
+     "skippedCaptures": 0,
+     "leadMs": 71.9
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 113.49,
+     "lagMs": 85,
+     "nativeLagMs": 20.5,
+     "addedLagMs": 64.4,
+     "drops": 8,
+     "interpolationMs": 4.95,
+     "gpuMs": 4.45,
+     "gpuBusy": 0.379
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 88.21,
+     "lagMs": 133.1,
+     "nativeLagMs": 24.5,
+     "addedLagMs": 108.6,
+     "drops": 0,
+     "interpolationMs": 4.74,
+     "gpuMs": 4.28,
+     "gpuBusy": 0.369
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 93.53,
+     "lagMs": 124.3,
+     "nativeLagMs": 28.1,
+     "addedLagMs": 96.2,
+     "drops": 0,
+     "interpolationMs": 4.75,
+     "gpuMs": 4.3,
+     "gpuBusy": 0.369
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 111.18,
+     "lagMs": 84.5,
+     "nativeLagMs": 16,
+     "addedLagMs": 68.5,
+     "drops": 17,
+     "interpolationMs": 4.86,
+     "gpuMs": 4.35,
+     "gpuBusy": 0.368
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 110.34,
+     "lagMs": 77.5,
+     "nativeLagMs": 31.4,
+     "addedLagMs": 46.1,
+     "drops": 11,
+     "interpolationMs": 3.39,
+     "renderGpuP90Ms": 3.87,
+     "captureGpuMs": 0.9,
+     "flowLevel": 0,
+     "skippedCaptures": 0,
+     "leadMs": 71.9
+    }
+   ]
+  }
+ ]
+}

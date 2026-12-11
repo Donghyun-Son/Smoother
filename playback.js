@@ -842,16 +842,23 @@
       this.out.resize(...size);
     }
 
-    // An overloaded GPU first estimates flow at a lower resolution, then makes fewer frames per
-    // original, and only then plays the original. Frames that miss their refresh say so, as
-    // does falling behind the source. After 20 seconds without strain, the flow resolution
-    // comes back up one step.
+    // Frames that miss their refresh, or falling behind the source, call for less work. Where
+    // the GPU is what falls short, flow is first estimated at a lower resolution; then, or at
+    // once where the display or the page is what falls short, fewer frames are made per
+    // original; and only then does the original play. After 20 seconds without strain, the
+    // flow resolution comes back up one step.
     relieve(now, behind) {
-      const stats = this.out.stats();
+      const stats = this.out.stats(), frames = this.frames.stats();
       const written = stats.submitted - (this.sampledSubmitted ?? 0);
       const missed = stats.dropped - (this.sampledDropped ?? 0);
+      const renderMs = (frames.renderGpuMs ?? 0) - (this.sampledRenderMs ?? 0);
+      const elapsed = now - (this.relievedAt ?? now - 1000);
       this.sampledSubmitted = stats.submitted;
       this.sampledDropped = stats.dropped;
+      this.sampledRenderMs = frames.renderGpuMs ?? 0;
+      this.relievedAt = now;
+      // Busy for most of the time, or slower than a frame period per frame.
+      const gpuBound = renderMs > 0.6 * elapsed || frames.costMs > 1000 / this.targetFps;
       const strained = behind || (written > 0 && missed > 0.1 * written);
       this.strain = strained ? (this.strain || 0) + 1 : 0;
       const gpu = this.engine?.gpu;
@@ -860,7 +867,7 @@
       if (this.strain >= 2) {
         this.strain = 0;
         this.levelSince = now;
-        if (gpu.level < gpu.levels - 1) {
+        if (gpuBound && gpu.level < gpu.levels - 1) {
           gpu.setLevel(gpu.level + 1);
           this.behind = 0;
           return;
@@ -1043,7 +1050,7 @@
       reply(true);
     }
   });
-  const defaults = {interpolationEnabled: false, targetFps: 'auto', alignFps: true, outputMode: 'compatibility',
+  const defaults = {interpolationEnabled: false, targetFps: 'auto', alignFps: true, outputMode: 'canvas',
     interpolationEngine: 'rife', vfgRevision: null, skipResolution: SmootherResolution.defaultLimit, disabledSites: []};
   function applySettings(prefs) {
     if ('disabledSites' in prefs) {
@@ -1057,7 +1064,7 @@
     if ('targetFps' in prefs) targetPreference = validTarget(prefs.targetFps);
     if ('alignFps' in prefs) alignFps = prefs.alignFps !== false;
     if ('outputMode' in prefs) {
-      outputMode = ['lowLatency', 'canvas'].includes(prefs.outputMode) ? prefs.outputMode : 'compatibility';
+      outputMode = ['lowLatency', 'compatibility'].includes(prefs.outputMode) ? prefs.outputMode : 'canvas';
     }
     const nextEngine = 'interpolationEngine' in prefs
       ? (['vfg-small', 'vfg-high'].includes(prefs.interpolationEngine) ? prefs.interpolationEngine : 'rife')

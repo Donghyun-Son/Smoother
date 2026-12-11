@@ -235,13 +235,13 @@
     "message": "출력 방식"
   },
   "outputCompatibilityOption": {
-    "message": "호환 출력 (기본)"
+    "message": "호환 출력"
   },
   "outputLowLatencyOption": {
     "message": "저지연 출력"
   },
   "outputCanvasOption": {
-    "message": "캔버스 (실험)"
+    "message": "캔버스 (기본)"
   },
   "targetFps": {
     "message": "목표 FPS"
@@ -331,7 +331,7 @@
     "description": "$1 is a codec, such as avc1.42e02a."
   },
   "outputCanvas": {
-    "message": "캔버스 · 2D"
+    "message": "캔버스 · WebGPU"
   },
   "backendPreparing": {
     "message": "준비 중"

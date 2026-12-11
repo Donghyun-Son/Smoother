@@ -85,7 +85,11 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
         },
         resize(w, h) { this.resized.push([w, h]); },
         timing() { return {count: this.mids.length, totalMs: this.mids.length * 2}; },
-        stats() { return {captured: this.captures.length}; },
+        // faults.renderMs: the GPU time each render takes, which tells a busy GPU from a slow display.
+        stats() {
+          return {captured: this.captures.length, costMs: faults.renderMs ?? 2,
+            renderGpuMs: this.mids.length * (faults.renderMs ?? 2)};
+        },
         close() { this.closed = true; }};
       gpuFrames.push(state);
       return state;
@@ -93,8 +97,9 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
     YTRifeNativeOutput: {supportsDirect: () => true, create: async options => {
       outputs.push(options);
       let firstTimestampUs = null;
-      // A canvas output that cannot start falls back to the encoder, as native-output.js does.
-      const mode = options.outputMode === 'canvas' && faults.canvasFallback ? 'compatibility' : options.outputMode;
+      // A canvas output that cannot start, or has no GPU frames, falls back to the encoder, as native-output.js does.
+      const mode = options.outputMode === 'canvas' && (faults.canvasFallback || !options.frames)
+        ? 'compatibility' : options.outputMode;
       return {
         canWrite: () => !pressure,
         setInputFps(fps) { options.measuredFps = fps; },
@@ -920,6 +925,7 @@ test('the automatic target plays the original where the display has no room for 
 
 test('canvas output draws into the view\'s canvas and appears once frames are drawn', async () => {
   const p = await player(60, {outputMode: 'canvas'}, true, {hz: 120});
+  p.faults.gpu = true;
   for (let i = 0; i < 15; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
   const view = p.views.at(-1), options = p.outputs[0];
   assert.equal(options.outputMode, 'canvas');
@@ -936,6 +942,7 @@ test('canvas output draws into the view\'s canvas and appears once frames are dr
 
   // Where the canvas output falls back to the encoder, the <video> is displayed and watched instead.
   const fallback = await player(60, {outputMode: 'canvas'}, true, {hz: 120});
+  fallback.faults.gpu = true;
   fallback.faults.canvasFallback = true;
   for (let i = 0; i < 15; i++) { fallback.frame(Math.round(i * 1e6 / 30)); await settle(); }
   assert.equal(fallback.status().outputMode, 'compatibility');
@@ -972,6 +979,7 @@ test('a GPU engine captures each frame into the ring once and leaves interpolati
 test('an overloaded GPU lowers the flow resolution, then the multiple, then plays the original', async () => {
   const p = await player(120, {outputMode: 'canvas'}, true, {hz: 240});
   p.faults.gpu = true;
+  p.faults.renderMs = 40;
   let us = 0;
   const feed = async count => {
     for (let i = 0; i < count; i++) { us += 1e6 / 30; p.frame(Math.round(us)); await settle(); }
@@ -993,6 +1001,27 @@ test('an overloaded GPU lowers the flow resolution, then the multiple, then play
   assert.equal(engine.gpu.level, 2);
   await strain(); await strain();
   // 4× becomes 3× in a fresh session for this video.
+  assert(Math.abs(p.status().targetFps - 90) < 0.1, String(p.status().targetFps));
+});
+
+test('frames missed with an idle GPU make fewer frames per original without lowering the flow resolution', async () => {
+  const p = await player(120, {outputMode: 'canvas'}, true, {hz: 240});
+  p.faults.gpu = true;
+  p.faults.renderMs = 1;
+  let us = 0;
+  const feed = async count => {
+    for (let i = 0; i < count; i++) { us += 1e6 / 30; p.frame(Math.round(us)); await settle(); }
+  };
+  await feed(20);
+  p.refresh();
+  const engine = p.engines[0];
+  for (let i = 0; i < 2; i++) {
+    p.faults.dropped = (p.faults.dropped ?? 0) + 1000;
+    p.advance(1001);
+    await feed(30);
+    p.poll();
+  }
+  assert.equal(engine.gpu.level, 0);
   assert(Math.abs(p.status().targetFps - 90) < 0.1, String(p.status().targetFps));
 });
 

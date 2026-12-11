@@ -2,7 +2,7 @@
 
 // node tests/benchmark.cjs <MP4> <Chrome for Testing> [before-extension-dir | --vfg-small file.bin file.json | --vfg-high backbone.onnx flow.onnx]
 // SMOOTHER_BENCH_TARGET sets the target FPS (default 60). SMOOTHER_BENCH_MODES lists the output modes to run,
-// comma-separated (default compatibility,lowLatency).
+// comma-separated (default canvas,lowLatency,compatibility).
 const {chromium} = require(process.env.RIFE_PLAYWRIGHT || 'playwright-core');
 const fs = require('node:fs');
 const {createReadStream, statSync} = fs;
@@ -23,7 +23,7 @@ const extension = resolve(__dirname, '..');
 const size = statSync(file).size;
 const warmup = 4, duration = 8;
 const targetFps = Number(process.env.SMOOTHER_BENCH_TARGET || 60);
-const modes = (process.env.SMOOTHER_BENCH_MODES || 'compatibility,lowLatency').split(',').map(mode => mode.trim()).filter(Boolean);
+const modes = (process.env.SMOOTHER_BENCH_MODES || 'canvas,lowLatency,compatibility').split(',').map(mode => mode.trim()).filter(Boolean);
 if (!(targetFps >= 1 && targetFps <= 240)) throw new Error('SMOOTHER_BENCH_TARGET must be between 1 and 240.');
 const server = createServer((req, res) => {
   if (req.url !== '/clip.mp4') {
