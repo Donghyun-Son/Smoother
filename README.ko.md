@@ -41,6 +41,8 @@ node tests/benchmark.cjs <MP4 파일> <Chrome for Testing 실행 파일> --vfg-h
 
 VFG 벤치마크는 임시 프로필에서 지정한 파일을 가져옵니다. RIFE로 전환되면 측정에 실패한 것으로 처리합니다.
 
+`SMOOTHER_BENCH_TARGET`으로 목표 FPS를 60이 아닌 값으로 바꾸고, `SMOOTHER_BENCH_MODES`로 측정할 출력 방식을 고릅니다. 예를 들면 `compatibility,lowLatency,canvas`입니다. 각 측정은 보간 프레임 하나가 어디에 시간을 쓰는지도 기록합니다. GPU 제출 전 CPU 작업, GPU가 끝날 때까지의 대기, 타임스탬프 쿼리로 잰 GPU 시간, GPU가 보간에 쓰는 시간의 비율입니다. 이 측정은 벤치마크용 프로브에서만 켜집니다.
+
 화면에 표시하는 문구는 `_locales`에 영어와 한국어로 들어 있습니다. 문구를 추가하거나 바꿀 때는 두 언어를 함께 고치세요.
 
 </details>

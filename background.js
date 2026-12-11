@@ -9,9 +9,9 @@ const t = SmootherText;
 
 const sites = {origins: ['https://*/*', 'http://*/*']};
 SmootherToolbar.restore(sites.origins).catch(error => console.warn('Smoother could not restore its tab status.', error));
-const scripts = ['messages.js', 'resolution.js', 'engine/rife.js', 'engine/adapter.js',
-  'engine/model-client.js', 'engine/vfg-small.js', 'engine/vfg-high.js', 'engine/vfg.js', 'direct-output.js', 'native-output.js',
-  'media-sites.js', 'presentation.js', 'playback.js'];
+const scripts = ['messages.js', 'resolution.js', 'engine/gpu-timer.js', 'engine/rife.js', 'engine/adapter.js',
+  'engine/model-client.js', 'engine/vfg-small.js', 'engine/vfg-high.js', 'engine/vfg.js', 'direct-output.js',
+  'canvas-output.js', 'native-output.js', 'media-sites.js', 'presentation.js', 'playback.js'];
 const id = 'smoother';
 const managerPage = chrome.runtime.getURL('sites.html');
 const siteEditors = [chrome.runtime.getURL('popup.html'), managerPage];

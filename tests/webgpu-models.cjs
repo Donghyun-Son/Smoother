@@ -59,12 +59,28 @@ async function checkModel(forceFp32) {
     engine.resetInputs();
     const fresh = await nextMidpoint();
     const reusedMatchesFresh = reused.every((value, i) => value === fresh[i]);
+    // Frames come back before their GPU work ends. Asking for the next ones at once, three in a
+    // row with two allowed on the GPU, must give every frame the pixels of one asked for alone.
+    const alone = [];
+    for (const fraction of [.25, .5, .75]) {
+      const frame = await engine.interpolate(b, c, 40000 + 40000 * fraction, fraction);
+      try { alone.push(await pixels(frame)); } finally { frame.close(); }
+    }
+    const queued = [];
+    for (const fraction of [.25, .5, .75]) queued.push(await engine.interpolate(b, c, 40000 + 40000 * fraction, fraction));
+    let queuedMatchAlone = true;
+    for (let i = 0; i < queued.length; i++) {
+      try { queuedMatchAlone &&= (await pixels(queued[i])).every((value, at) => value === alone[i][at]); }
+      finally { queued[i].close(); }
+    }
+    const timing = engine.timing();
     engine.resetInputs();
     const held = await engine.interpolate(b, cut, 60000, .5);
     try {
       const before = await pixels(b), after = await pixels(held);
       return {modelId: engine.modelId, name: engine.modelName, precision: engine.precision,
-        centers, reusedMatchesFresh, heldPrevious: before.every((value, i) => value === after[i])};
+        centers, reusedMatchesFresh, queuedMatchAlone, timedCalls: timing.count,
+        heldPrevious: before.every((value, i) => value === after[i])};
     } finally { held.close(); }
   } finally {
     globalThis.Float16Array = float16;
@@ -165,6 +181,8 @@ async function main() {
       if (forceFp32) assert.equal(result.precision, 'FP32');
       assert(result.reusedMatchesFresh, 'Reusing an encoded frame should give the same pixels as encoding the pair again.');
       assert(result.heldPrevious, 'A hard cut should preserve the complete preceding frame.');
+      assert(result.queuedMatchAlone, 'Frames asked for while earlier ones run must match frames asked for alone.');
+      assert(result.timedCalls >= 9, 'The engine should time every interpolation whose GPU work finished.');
       result.centers.forEach((x, i) => assert(Math.abs(x - (186.5 + i * 3)) <= 1,
         'Interpolated object should advance at the requested time.'));
       console.log(result.name, result.precision, result.centers);

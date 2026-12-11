@@ -1,0 +1,705 @@
+{
+ "date": "2026-12-12",
+ "gpu": "NVIDIA GeForce RTX 5090",
+ "os": "Windows x64",
+ "chrome": "156.0.8078.4",
+ "headless": true,
+ "display": "240 Hz, screen locked during every run (animation frames slower and less regular than unlocked)",
+ "input": "H.264 SDR testsrc2 with a silent AAC track, 29.97 fps, 18 s, local HTTP; 1920x1080 (libx264 veryfast crf 20) and 3840x2160 (h264_nvenc p4 cq 23)",
+ "method": "tests/benchmark.cjs with SMOOTHER_BENCH_TARGET and SMOOTHER_BENCH_MODES. For each configuration the baseline and the change ran back to back, each mode twice in ABBA order. Baseline: the tree before this change with only the stage timings added. Change: interpolation returns each frame once its GPU work is submitted (two frames on the GPU at most), plus the canvas output mode.",
+ "notes": [
+  "presentedFps and lag of the compatibility and lowLatency modes come from requestVideoFrameCallback on the output <video>; for canvas they come from the frames the canvas output draws, shown one refresh later. The two are measured differently, and expectedDisplayTime of the generated track is known to be on a timestamp grid rather than the real display time.",
+  "gpuMs is the GPU span of one interpolation from timestamp queries. For VFG High it includes the gaps between ONNX Runtime submits.",
+  "In the change runs below, meanInterpolationMs at 120 FPS still counts the wait behind the previous frame; the engines now count from the end of that frame. The verify run at the end shows the corrected value."
+ ],
+ "configurations": [
+  {
+   "config": "1080 rife 60",
+   "baseline": [
+    {
+     "mode": "compatibility",
+     "presentedFps": 56.73,
+     "medianLagMs": 149.2,
+     "p95LagMs": 169.4,
+     "meanInterpolationMs": 7.52,
+     "gpuMs": 5.65,
+     "gpuBusy": 0.162,
+     "waitMs": 7.27,
+     "captureMs": 0.19,
+     "slotWaits": 0
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 57.09,
+     "medianLagMs": 91,
+     "p95LagMs": 100.3,
+     "meanInterpolationMs": 7.64,
+     "gpuMs": 5.92,
+     "gpuBusy": 0.169,
+     "waitMs": 7.41,
+     "captureMs": 0.17,
+     "slotWaits": 0
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 57.99,
+     "medianLagMs": 88.4,
+     "p95LagMs": 98.6,
+     "meanInterpolationMs": 7.71,
+     "gpuMs": 6.07,
+     "gpuBusy": 0.175,
+     "waitMs": 7.48,
+     "captureMs": 0.16,
+     "slotWaits": 0
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 56.46,
+     "medianLagMs": 135.4,
+     "p95LagMs": 160.9,
+     "meanInterpolationMs": 7.58,
+     "gpuMs": 5.72,
+     "gpuBusy": 0.163,
+     "waitMs": 7.33,
+     "captureMs": 0.17,
+     "slotWaits": 0
+    }
+   ],
+   "change": [
+    {
+     "mode": "compatibility",
+     "presentedFps": 56.94,
+     "medianLagMs": 123.8,
+     "p95LagMs": 144.5,
+     "meanInterpolationMs": 6.95,
+     "gpuMs": 5.7,
+     "gpuBusy": 0.164,
+     "waitMs": 6.73,
+     "captureMs": 0.17,
+     "slotWaits": 0
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 57.29,
+     "medianLagMs": 84.4,
+     "p95LagMs": 92.6,
+     "meanInterpolationMs": 7.52,
+     "gpuMs": 5.96,
+     "gpuBusy": 0.169,
+     "waitMs": 7.31,
+     "captureMs": 0.17,
+     "slotWaits": 0
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 58.09,
+     "medianLagMs": 76.2,
+     "p95LagMs": 82.2,
+     "meanInterpolationMs": 7.64,
+     "gpuMs": 5.93,
+     "gpuBusy": 0.171,
+     "waitMs": 7.4,
+     "captureMs": 0.17,
+     "slotWaits": 0
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 58.28,
+     "medianLagMs": 72.7,
+     "p95LagMs": 79.8,
+     "meanInterpolationMs": 7.37,
+     "gpuMs": 5.65,
+     "gpuBusy": 0.163,
+     "waitMs": 7.14,
+     "captureMs": 0.17,
+     "slotWaits": 0
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 58.02,
+     "medianLagMs": 83.4,
+     "p95LagMs": 92.6,
+     "meanInterpolationMs": 7.54,
+     "gpuMs": 5.99,
+     "gpuBusy": 0.171,
+     "waitMs": 7.32,
+     "captureMs": 0.17,
+     "slotWaits": 0
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 56.76,
+     "medianLagMs": 123.9,
+     "p95LagMs": 142.4,
+     "meanInterpolationMs": 6.84,
+     "gpuMs": 5.62,
+     "gpuBusy": 0.161,
+     "waitMs": 6.62,
+     "captureMs": 0.17,
+     "slotWaits": 0
+    }
+   ]
+  },
+  {
+   "config": "1080 rife 120",
+   "baseline": [
+    {
+     "mode": "compatibility",
+     "presentedFps": 90.01,
+     "medianLagMs": 137.9,
+     "p95LagMs": 152.9,
+     "meanInterpolationMs": 6.1,
+     "gpuMs": 4.39,
+     "gpuBusy": 0.379,
+     "waitMs": 5.96,
+     "captureMs": 0.18,
+     "slotWaits": 0
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 111.86,
+     "medianLagMs": 91.1,
+     "p95LagMs": 98.1,
+     "meanInterpolationMs": 6.06,
+     "gpuMs": 4.6,
+     "gpuBusy": 0.393,
+     "waitMs": 5.92,
+     "captureMs": 0.17,
+     "slotWaits": 3
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 113.96,
+     "medianLagMs": 90.1,
+     "p95LagMs": 95.6,
+     "meanInterpolationMs": 6.02,
+     "gpuMs": 4.57,
+     "gpuBusy": 0.392,
+     "waitMs": 5.87,
+     "captureMs": 0.17,
+     "slotWaits": 0
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 87.39,
+     "medianLagMs": 136.9,
+     "p95LagMs": 157.5,
+     "meanInterpolationMs": 6.07,
+     "gpuMs": 4.36,
+     "gpuBusy": 0.378,
+     "waitMs": 5.92,
+     "captureMs": 0.18,
+     "slotWaits": 0
+    }
+   ],
+   "change": [
+    {
+     "mode": "compatibility",
+     "presentedFps": 88.85,
+     "medianLagMs": 147.1,
+     "p95LagMs": 166.7,
+     "meanInterpolationMs": 8.04,
+     "gpuMs": 4.2,
+     "gpuBusy": 0.357,
+     "waitMs": 7.92,
+     "captureMs": 0.18,
+     "slotWaits": 0
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 111.55,
+     "medianLagMs": 82.3,
+     "p95LagMs": 91.4,
+     "meanInterpolationMs": 8.32,
+     "gpuMs": 4.36,
+     "gpuBusy": 0.366,
+     "waitMs": 8.19,
+     "captureMs": 0.16,
+     "slotWaits": 19
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 113.79,
+     "medianLagMs": 80.2,
+     "p95LagMs": 87.1,
+     "meanInterpolationMs": 8.03,
+     "gpuMs": 3.96,
+     "gpuBusy": 0.337,
+     "waitMs": 7.9,
+     "captureMs": 0.17,
+     "slotWaits": 17
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 111.79,
+     "medianLagMs": 83.3,
+     "p95LagMs": 87.6,
+     "meanInterpolationMs": 7.91,
+     "gpuMs": 3.92,
+     "gpuBusy": 0.337,
+     "waitMs": 7.79,
+     "captureMs": 0.17,
+     "slotWaits": 15
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 107.57,
+     "medianLagMs": 83.8,
+     "p95LagMs": 91.9,
+     "meanInterpolationMs": 8.36,
+     "gpuMs": 4.35,
+     "gpuBusy": 0.355,
+     "waitMs": 8.22,
+     "captureMs": 0.17,
+     "slotWaits": 30
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 89.22,
+     "medianLagMs": 136,
+     "p95LagMs": 148.9,
+     "meanInterpolationMs": 7.97,
+     "gpuMs": 4.16,
+     "gpuBusy": 0.358,
+     "waitMs": 7.85,
+     "captureMs": 0.18,
+     "slotWaits": 0
+    }
+   ]
+  },
+  {
+   "config": "1080 small 120",
+   "baseline": [
+    {
+     "mode": "compatibility",
+     "presentedFps": 93.56,
+     "medianLagMs": 137.6,
+     "p95LagMs": 149.6,
+     "meanInterpolationMs": 5.08,
+     "gpuMs": 3.24,
+     "gpuBusy": 0.279,
+     "waitMs": 4.92,
+     "captureMs": 0.19,
+     "slotWaits": 0
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 110.2,
+     "medianLagMs": 89.1,
+     "p95LagMs": 95.9,
+     "meanInterpolationMs": 4.91,
+     "gpuMs": 3.32,
+     "gpuBusy": 0.282,
+     "waitMs": 4.76,
+     "captureMs": 0.17,
+     "slotWaits": 8
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 112,
+     "medianLagMs": 87.5,
+     "p95LagMs": 93.9,
+     "meanInterpolationMs": 4.99,
+     "gpuMs": 3.37,
+     "gpuBusy": 0.288,
+     "waitMs": 4.83,
+     "captureMs": 0.17,
+     "slotWaits": 7
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 87.33,
+     "medianLagMs": 128.7,
+     "p95LagMs": 153,
+     "meanInterpolationMs": 4.95,
+     "gpuMs": 3.15,
+     "gpuBusy": 0.271,
+     "waitMs": 4.81,
+     "captureMs": 0.18,
+     "slotWaits": 0
+    }
+   ],
+   "change": [
+    {
+     "mode": "compatibility",
+     "presentedFps": 88.43,
+     "medianLagMs": 136,
+     "p95LagMs": 149.3,
+     "meanInterpolationMs": 6.45,
+     "gpuMs": 3.06,
+     "gpuBusy": 0.263,
+     "waitMs": 6.31,
+     "captureMs": 0.17,
+     "slotWaits": 0
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 114.07,
+     "medianLagMs": 80.5,
+     "p95LagMs": 90.4,
+     "meanInterpolationMs": 6.49,
+     "gpuMs": 3.03,
+     "gpuBusy": 0.259,
+     "waitMs": 6.36,
+     "captureMs": 0.16,
+     "slotWaits": 3
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 115.77,
+     "medianLagMs": 86,
+     "p95LagMs": 89.5,
+     "meanInterpolationMs": 6.48,
+     "gpuMs": 2.93,
+     "gpuBusy": 0.254,
+     "waitMs": 6.34,
+     "captureMs": 0.17,
+     "slotWaits": 9
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 115.22,
+     "medianLagMs": 79.9,
+     "p95LagMs": 88.7,
+     "meanInterpolationMs": 6.45,
+     "gpuMs": 2.94,
+     "gpuBusy": 0.255,
+     "waitMs": 6.31,
+     "captureMs": 0.17,
+     "slotWaits": 4
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 115.16,
+     "medianLagMs": 85.8,
+     "p95LagMs": 92.4,
+     "meanInterpolationMs": 6.53,
+     "gpuMs": 3.04,
+     "gpuBusy": 0.262,
+     "waitMs": 6.4,
+     "captureMs": 0.17,
+     "slotWaits": 3
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 88.47,
+     "medianLagMs": 134,
+     "p95LagMs": 146.1,
+     "meanInterpolationMs": 6.44,
+     "gpuMs": 3.03,
+     "gpuBusy": 0.259,
+     "waitMs": 6.3,
+     "captureMs": 0.17,
+     "slotWaits": 0
+    }
+   ]
+  },
+  {
+   "config": "2160 rife 60",
+   "baseline": [
+    {
+     "mode": "compatibility",
+     "presentedFps": 52.16,
+     "medianLagMs": 295,
+     "p95LagMs": 313.5,
+     "meanInterpolationMs": 7.74,
+     "gpuMs": 6,
+     "gpuBusy": 0.173,
+     "waitMs": 7.49,
+     "captureMs": 0.18,
+     "slotWaits": 0
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 57.4,
+     "medianLagMs": 94.1,
+     "p95LagMs": 101.9,
+     "meanInterpolationMs": 8.92,
+     "gpuMs": 7.25,
+     "gpuBusy": 0.208,
+     "waitMs": 8.69,
+     "captureMs": 0.17,
+     "slotWaits": 186
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 57.1,
+     "medianLagMs": 97.6,
+     "p95LagMs": 106.7,
+     "meanInterpolationMs": 9.01,
+     "gpuMs": 7.37,
+     "gpuBusy": 0.212,
+     "waitMs": 8.78,
+     "captureMs": 0.18,
+     "slotWaits": 263
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 52.59,
+     "medianLagMs": 291,
+     "p95LagMs": 314.2,
+     "meanInterpolationMs": 8.03,
+     "gpuMs": 6.16,
+     "gpuBusy": 0.176,
+     "waitMs": 7.78,
+     "captureMs": 0.18,
+     "slotWaits": 0
+    }
+   ],
+   "change": [
+    {
+     "mode": "compatibility",
+     "presentedFps": 53.24,
+     "medianLagMs": 290.2,
+     "p95LagMs": 306.8,
+     "meanInterpolationMs": 7.82,
+     "gpuMs": 6.22,
+     "gpuBusy": 0.178,
+     "waitMs": 7.59,
+     "captureMs": 0.18,
+     "slotWaits": 0
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 58,
+     "medianLagMs": 87,
+     "p95LagMs": 95,
+     "meanInterpolationMs": 8.89,
+     "gpuMs": 7.27,
+     "gpuBusy": 0.209,
+     "waitMs": 8.68,
+     "captureMs": 0.17,
+     "slotWaits": 212
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 58.24,
+     "medianLagMs": 75.1,
+     "p95LagMs": 78.6,
+     "meanInterpolationMs": 8.13,
+     "gpuMs": 6.19,
+     "gpuBusy": 0.179,
+     "waitMs": 7.89,
+     "captureMs": 0.17,
+     "slotWaits": 148
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 58.06,
+     "medianLagMs": 72.6,
+     "p95LagMs": 77.1,
+     "meanInterpolationMs": 7.92,
+     "gpuMs": 6.1,
+     "gpuBusy": 0.175,
+     "waitMs": 7.69,
+     "captureMs": 0.17,
+     "slotWaits": 147
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 57.95,
+     "medianLagMs": 87.3,
+     "p95LagMs": 95.6,
+     "meanInterpolationMs": 9.04,
+     "gpuMs": 7.36,
+     "gpuBusy": 0.212,
+     "waitMs": 8.81,
+     "captureMs": 0.17,
+     "slotWaits": 222
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 53.31,
+     "medianLagMs": 293.5,
+     "p95LagMs": 309.5,
+     "meanInterpolationMs": 7.77,
+     "gpuMs": 6.18,
+     "gpuBusy": 0.177,
+     "waitMs": 7.53,
+     "captureMs": 0.19,
+     "slotWaits": 0
+    }
+   ]
+  },
+  {
+   "config": "1080 high 60",
+   "baseline": [
+    {
+     "mode": "compatibility",
+     "presentedFps": 53.59,
+     "medianLagMs": 309.9,
+     "p95LagMs": 345,
+     "meanInterpolationMs": 22.84,
+     "gpuMs": 21.01,
+     "gpuBusy": 0.604,
+     "waitMs": 11.62,
+     "captureMs": 0.16,
+     "slotWaits": 0
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 57.36,
+     "medianLagMs": 108.5,
+     "p95LagMs": 124.2,
+     "meanInterpolationMs": 24.06,
+     "gpuMs": 22.19,
+     "gpuBusy": 0.641,
+     "waitMs": 12.87,
+     "captureMs": 0.15,
+     "slotWaits": 0
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 56.19,
+     "medianLagMs": 111.7,
+     "p95LagMs": 126.5,
+     "meanInterpolationMs": 23.75,
+     "gpuMs": 21.95,
+     "gpuBusy": 0.636,
+     "waitMs": 12.55,
+     "captureMs": 0.16,
+     "slotWaits": 0
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 52.52,
+     "medianLagMs": 308.1,
+     "p95LagMs": 347.7,
+     "meanInterpolationMs": 22.8,
+     "gpuMs": 21.08,
+     "gpuBusy": 0.609,
+     "waitMs": 11.57,
+     "captureMs": 0.16,
+     "slotWaits": 0
+    }
+   ],
+   "change": [
+    {
+     "mode": "compatibility",
+     "presentedFps": 53.05,
+     "medianLagMs": 300.9,
+     "p95LagMs": 332.1,
+     "meanInterpolationMs": 22.04,
+     "gpuMs": 20.82,
+     "gpuBusy": 0.605,
+     "waitMs": 10.74,
+     "captureMs": 0.17,
+     "slotWaits": 0
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 56.79,
+     "medianLagMs": 102,
+     "p95LagMs": 111.3,
+     "meanInterpolationMs": 23.66,
+     "gpuMs": 21.89,
+     "gpuBusy": 0.63,
+     "waitMs": 12.42,
+     "captureMs": 0.16,
+     "slotWaits": 0
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 57.98,
+     "medianLagMs": 84.3,
+     "p95LagMs": 88,
+     "meanInterpolationMs": 22.39,
+     "gpuMs": 20.42,
+     "gpuBusy": 0.59,
+     "waitMs": 11.4,
+     "captureMs": 0.16,
+     "slotWaits": 0
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 58.53,
+     "medianLagMs": 87.7,
+     "p95LagMs": 91.2,
+     "meanInterpolationMs": 22.23,
+     "gpuMs": 20.41,
+     "gpuBusy": 0.594,
+     "waitMs": 11.15,
+     "captureMs": 0.17,
+     "slotWaits": 0
+    },
+    {
+     "mode": "lowLatency",
+     "presentedFps": 57.49,
+     "medianLagMs": 99.6,
+     "p95LagMs": 109.2,
+     "meanInterpolationMs": 23.66,
+     "gpuMs": 21.98,
+     "gpuBusy": 0.632,
+     "waitMs": 12.36,
+     "captureMs": 0.16,
+     "slotWaits": 0
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 53.48,
+     "medianLagMs": 301.9,
+     "p95LagMs": 341.1,
+     "meanInterpolationMs": 22.16,
+     "gpuMs": 20.71,
+     "gpuBusy": 0.598,
+     "waitMs": 11.02,
+     "captureMs": 0.17,
+     "slotWaits": 0
+    }
+   ]
+  }
+ ],
+ "verifyCorrectedTiming": {
+  "config": "1080 rife 120",
+  "change": [
+   {
+    "mode": "lowLatency",
+    "presentedFps": 108.63,
+    "medianLagMs": 80.2,
+    "p95LagMs": 89.4,
+    "meanInterpolationMs": 4.95,
+    "gpuMs": 4.42,
+    "gpuBusy": 0.366,
+    "waitMs": 8.24,
+    "captureMs": 0.17,
+    "slotWaits": 28
+   },
+   {
+    "mode": "canvas",
+    "presentedFps": 114.28,
+    "medianLagMs": 85.5,
+    "p95LagMs": 89.5,
+    "meanInterpolationMs": 4.65,
+    "gpuMs": 3.97,
+    "gpuBusy": 0.34,
+    "waitMs": 7.85,
+    "captureMs": 0.17,
+    "slotWaits": 11
+   },
+   {
+    "mode": "canvas",
+    "presentedFps": 114.7,
+    "medianLagMs": 84.8,
+    "p95LagMs": 88.4,
+    "meanInterpolationMs": 4.6,
+    "gpuMs": 3.95,
+    "gpuBusy": 0.343,
+    "waitMs": 7.77,
+    "captureMs": 0.2,
+    "slotWaits": 7
+   },
+   {
+    "mode": "lowLatency",
+    "presentedFps": 116.44,
+    "medianLagMs": 84.4,
+    "p95LagMs": 92.3,
+    "meanInterpolationMs": 4.92,
+    "gpuMs": 4.39,
+    "gpuBusy": 0.382,
+    "waitMs": 8.27,
+    "captureMs": 0.17,
+    "slotWaits": 0
+   }
+  ]
+ }
+}

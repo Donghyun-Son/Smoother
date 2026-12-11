@@ -69,14 +69,17 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
         onChanged: {addListener(fn) { storageListener = fn; }}}
     },
     NativeRifeSites: {findVideo() { searches++; return source; }, isAdVideo: () => false, disconnect() { disconnects++; }},
+    NativeRifeCanvasOutput: {supported: () => true},
     YTRifeNativeOutput: {supportsDirect: () => true, create: async options => {
       outputs.push(options);
       let firstTimestampUs = null;
+      // A canvas output that cannot start falls back to the encoder, as native-output.js does.
+      const mode = options.outputMode === 'canvas' && faults.canvasFallback ? 'compatibility' : options.outputMode;
       return {
         canWrite: () => !pressure,
         setInputFps(fps) { options.measuredFps = fps; },
-        stats: () => ({outputMode: options.outputMode, presented: presented ?? writes.length,
-          ...(options.outputMode === 'lowLatency' ? {lagMs: 20} : {firstTimestampUs})}),
+        stats: () => ({outputMode: mode, presented: presented ?? writes.length,
+          ...(mode === 'lowLatency' || mode === 'canvas' ? {lagMs: 20} : {firstTimestampUs})}),
         close() {},
         write(frame, time, duration) {
           assert(!frame.closed);
@@ -127,9 +130,10 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
   context.window.top = ancestors?.length ? {} : context.window;
   // Exercise the source's real pointer listeners; only the rendered overlay is a double.
   runInNewContext(presentation, context);
-  context.NativeRifePresentation = {...context.NativeRifePresentation, create(_, onAvailable, controls) {
+  context.NativeRifePresentation = {...context.NativeRifePresentation, create(_, onAvailable, controls, options) {
     let covered = false;
     const view = {
+      ...(options?.surface === 'canvas' && {canvas: {}, surface: 'canvas', setSurface(name) { this.surface = name; }}),
       video: {
         readyState: 2, probe: null,
         requestVideoFrameCallback(fn) { this.probe = fn; return 1; },
@@ -889,6 +893,37 @@ test('the automatic target plays the original where the display has no room for 
   const fixed = await play({hz: 60, fps: 60, target: 120});
   assert(Math.abs(fixed.status().targetFps - 120) < .01);
   assert(fixed.inferences.length > 0);
+});
+
+test('canvas output draws into the view\'s canvas and appears once frames are drawn', async () => {
+  const p = await player(60, {outputMode: 'canvas'}, true, {hz: 120});
+  for (let i = 0; i < 15; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  const view = p.views.at(-1), options = p.outputs[0];
+  assert.equal(options.outputMode, 'canvas');
+  assert.equal(options.canvas, view.canvas);
+  assert.equal(view.surface, 'canvas');
+  assert.equal(p.status().outputMode, 'canvas');
+  assert.equal(p.status().lagMs, 20);
+  assert.equal(p.status().kind, 'warming');
+  // The output <video> plays nothing here, so an animation frame checks the count of drawn frames.
+  assert.equal(options.video.probe, null);
+  p.refresh();
+  assert.equal(p.status().kind, 'running');
+  assert(view.shown);
+
+  // Where the canvas output falls back to the encoder, the <video> is displayed and watched instead.
+  const fallback = await player(60, {outputMode: 'canvas'}, true, {hz: 120});
+  fallback.faults.canvasFallback = true;
+  for (let i = 0; i < 15; i++) { fallback.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  assert.equal(fallback.status().outputMode, 'compatibility');
+  assert.equal(fallback.views.at(-1).surface, 'video');
+  assert.equal(typeof fallback.outputs[0].video.probe, 'function');
+
+  // Other modes never make a canvas.
+  const plain = await player(60, {outputMode: 'lowLatency'});
+  for (let i = 0; i < 15; i++) { plain.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  assert.equal(plain.views.at(-1).canvas, undefined);
+  assert.equal(plain.outputs[0].canvas, undefined);
 });
 
 test('the first rate waits for the refresh measurement, but not for long', async () => {

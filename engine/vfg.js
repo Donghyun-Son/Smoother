@@ -34,8 +34,10 @@
     const model = await SmootherModelClient.load(id);
     const shared = id === 'vfg-high';
     let pipeline = shared ? await SmootherVfgHigh.create(adapter, width, height, model) : null;
-    const device = shared ? pipeline.device : await adapter.requestDevice({requiredFeatures: ['shader-f16']});
+    const device = shared ? pipeline.device : await adapter.requestDevice({
+      requiredFeatures: globalThis.SmootherGpuTimer?.features(adapter, ['shader-f16']) ?? ['shader-f16']});
     const state = deviceState(device);
+    const timer = globalThis.SmootherGpuTimer?.create(device) ?? null;
     let closed = false, busy = false, failed = false, context, result, scoped = false;
     const slots = [];
     const failedGpu = () => { failed = true; };
@@ -89,6 +91,13 @@
         device.queue.copyExternalImageToTexture({source: frame}, {texture: slot.texture, colorSpace: 'srgb'}, size);
         slot.frame = frame;
       }
+      // As in the RIFE adapter: the caller gets each frame once its work is submitted, and the
+      // GPU runs at most two at a time. The queue keeps uploads, the shared result texture and
+      // the canvas snapshots in submission order.
+      const maxInFlight = 2;
+      const inFlight = [];
+      const completed = {count: 0, totalMs: 0};
+      let lastDone = -Infinity;
       async function interpolate(previous, current, timestamp, fraction) {
         if (unavailable()) throw Error(t('engineClosed'));
         if (busy) throw Error(t('engineBusy'));
@@ -97,8 +106,12 @@
           throw Error(t('resolutionChanged'));
         }
         busy = true;
-        let frame;
+        let frame, call;
         try {
+          while (inFlight.length >= maxInFlight) await inFlight[0];
+          if (unavailable()) throw Error(t('engineClosed'));
+          const started = performance.now();
+          call = timer?.start();
           const i = slots[1].frame === previous ? 1 : 0;
           const a = slots[i], b = slots[1 - i];
           const samePair = a.frame === previous && b.frame === current;
@@ -117,19 +130,32 @@
           render.setBindGroup(0, bind);
           render.draw(3);
           render.end();
+          if (call) timer.stop(call, encoder);
           device.queue.submit([encoder.finish()]);
+          timer?.submitted(call);
           frame = new VideoFrame(canvas, {timestamp, alpha: 'discard'});
-          await device.queue.onSubmittedWorkDone();
-          if (unavailable()) throw Error(t('gpuLost'));
+          const submitted = call;
+          const work = device.queue.onSubmittedWorkDone().then(() => {
+            timer?.done(submitted);
+            // Count from the end of the frame before, as in the RIFE adapter.
+            const now = performance.now();
+            completed.count++;
+            completed.totalMs += now - Math.max(started, lastDone);
+            lastDone = now;
+          }, () => timer?.failed(submitted)).finally(() => inFlight.splice(inFlight.indexOf(work), 1));
+          inFlight.push(work);
           return frame;
         } catch (error) {
+          timer?.failed(call);
           frame?.close();
           resetInputs();
           throw error;
         } finally { busy = false; }
       }
       return {modelId: id, modelName: nameFor(id), backend: 'WebGPU', precision: 'FP16', isVfg: true,
-        get reusable() { return !unavailable() && !busy; }, interpolate, resetInputs, close};
+        get reusable() { return !unavailable() && !busy; }, interpolate, resetInputs, close,
+        // Interpolations whose GPU work has finished, and the time each took without the queue wait.
+        timing: () => ({...completed}), profile: timer ? timer.totals : undefined};
     } catch (error) {
       if (scoped) await Promise.allSettled([device.popErrorScope(), device.popErrorScope()]);
       close();

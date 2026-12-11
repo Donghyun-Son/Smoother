@@ -2,6 +2,8 @@
 // accepted source timestamps without drawing or copying any additional pixels.
 (() => {
   'use strict';
+  // Engines and playback keep stage timings while this is set. Pages never set it.
+  globalThis.SmootherProfiling = true;
   // On startup a registered script and the repair pass for already-open tabs
   // can both load this file. Bind a single listener to the actual output.
   if (globalThis.SmootherBenchmarkProbe) {
@@ -14,14 +16,12 @@
   globalThis.NativeRifePresentation = {...presentation, create(...args) {
     const view = presentation.create(...args);
     const mark = running => { document.documentElement.dataset.ytRifeState = running ? 'running' : 'original'; };
-    return {
-      video: view.video, position: view.position, refresh: view.refresh,
-      get visible() { return view.visible; },
-      get blockedSince() { return view.blockedSince; },
-      show() { view.show(); mark(true); },
-      hide() { view.hide(); mark(false); },
-      close() { view.close(); mark(false); }
-    };
+    // Everything else, the canvas surface included, comes from the view itself.
+    return Object.create(view, {
+      show: {value() { view.show(); mark(true); }},
+      hide: {value() { view.hide(); mark(false); }},
+      close: {value() { view.close(); mark(false); }}
+    });
   }};
   let samples = [];
   let counters;
@@ -30,13 +30,17 @@
     if (message?.type === 'rife-benchmark-counters') reply(counters?.());
   });
   globalThis.YTRifeNativeOutput = {...original, async create(options) {
-    const output = await original.create(options);
+    // A canvas reports each frame it draws; the other outputs are observed through their video.
+    let drawn = null;
+    const output = await original.create({...options, onPresented: info => drawn?.(info)});
     const {video, signal} = options;
     const source = options.sourceVideo || document.querySelector('video');
-    const direct = output.stats().outputMode === 'lowLatency';
+    const mode = output.stats().outputMode;
+    const direct = mode === 'lowLatency', canvas = mode === 'canvas';
     counters = () => {
       const stats = output.stats();
-      const sourceQuality = source.getVideoPlaybackQuality(), outputQuality = video.getVideoPlaybackQuality();
+      const sourceQuality = source.getVideoPlaybackQuality();
+      const outputQuality = canvas ? {totalVideoFrames: stats.presented, droppedVideoFrames: 0} : video.getVideoPlaybackQuality();
       return {time: performance.now(), sourceDropped: sourceQuality.droppedVideoFrames,
         submitted: stats.submitted, sinkDropped: stats.dropped, outputTotal: outputQuality.totalVideoFrames, outputDropped: outputQuality.droppedVideoFrames};
     };
@@ -58,7 +62,18 @@
       if (samples.length < 3000) samples.push(row);
       video.requestVideoFrameCallback(sample);
     }
-    video.requestVideoFrameCallback(sample);
+    if (canvas) {
+      drawn = ({pts, now, expectedDisplayTime, presented}) => {
+        if (signal.aborted) return;
+        const row = {time: source.currentTime, expected: expectedDisplayTime, presented};
+        if (accepted.some(time => Math.abs(time - pts) <= 1)) {
+          row.lag = row.time * 1000 + (expectedDisplayTime - now) * source.playbackRate - pts / 1000;
+        }
+        if (samples.length < 3000) samples.push(row);
+      };
+    } else {
+      video.requestVideoFrameCallback(sample);
+    }
     return {...output, write(image, time, duration) {
       if (!output.write(image, time, duration)) return false;
       firstTimestamp ??= time;

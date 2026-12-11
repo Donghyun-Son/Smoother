@@ -10,16 +10,18 @@
       typeof MediaStream === 'function' && typeof VideoFrame === 'function';
   }
 
-  function create({video, sourceVideo, width, height, fps, inputFps, playbackRate = 1, signal, onError}) {
-    signal?.throwIfAborted();
-    if (!supported() || !sourceVideo || !(playbackRate > 0)) {
-      throw Error(t('directUnavailable'));
-    }
-
+  // The queue and the pacing that the live outputs share: the video track here and the page
+  // canvas in canvas-output.js. Each output only puts a due frame on screen. deliver(frame,
+  // timing) does that, and may return a promise: until it settles, the frame still counts
+  // against the queue. timing.refreshTime is the fitted time of the animation frame that the
+  // frame goes out at, or null for a timer, and timing.refreshMs the fitted refresh period.
+  // The frames that the core accepts are its own, and it closes each one, shown or not.
+  // release() frees what the output holds once the core has closed.
+  function createPaced({sourceVideo, width, height, fps, inputFps, playbackRate = 1, signal, onError, deliver, release,
+    tooLargeMessage}) {
     // Limit retained GPU surfaces by both frame count and approximate RGBA size.
     const capacity = Math.min(24, Math.floor(96 * 1024 * 1024 / (width * height * 4)));
-    if (capacity < 1) throw Error(t('directFrameTooLarge'));
-    const track = new MediaStreamTrackGenerator({kind: 'video'});
+    if (capacity < 1) throw Error(tooLargeMessage);
     const frames = [];
     // The next original has to arrive before the intermediate frames can be
     // produced. Re-evaluate this delay on sustained changes of source cadence,
@@ -28,61 +30,29 @@
     let slowest = [], slowestNow = -Infinity, intervalEnd = -Infinity, secondEnd = null;
     let levelNow = -Infinity, levelBefore = -Infinity, levelSince = -Infinity;
     let started = null, leadSettled = 0;
-    const issued = [];
-    let writer, stream, timer = null, animation = null, callback;
+    let timer = null, animation = null;
     let refreshMs = 1000 / 60, lastRefresh = -Infinity, grid = null, consecutive = false;
     const intervals = [];
     let clockOffset = null, clockAverage = 0, clockRecent = 0, clockReadings = 0, clockTime = -Infinity;
     let stalled = false;
     let wakeProducer = null;
     let closed = false, writing = false, lastAccepted = -Infinity;
-    let submitted = 0, dropped = 0, presented = 0, lagMs = null;
-    let firstIssued = null, sourceClockVerified;
+    let submitted = 0, dropped = 0;
 
     function close() {
       if (closed) return;
       closed = true;
       wakeProducer?.();
       signal?.removeEventListener('abort', close);
-      video.removeEventListener('error', mediaError);
       unschedule();
-      if (callback != null) video.cancelVideoFrameCallback(callback);
       for (const frame of frames) frame.close();
-      frames.length = issued.length = 0;
-      if (writer) writer.abort().catch(() => {}).finally(() => writer.releaseLock());
-      track.stop();
-      if (stream && video.srcObject === stream) {
-        video.pause();
-        video.srcObject = null;
-      }
+      frames.length = 0;
+      release?.();
     }
     function fail(error) {
       if (closed) return;
       close();
       onError?.(error);
-    }
-    function mediaError() {
-      fail(new Error(video.error?.message || t('directPlaybackError')));
-    }
-    function onPresented(_, meta) {
-      if (closed) return;
-      presented = meta.presentedFrames;
-      callback = video.requestVideoFrameCallback(onPresented);
-      if (sourceClockVerified === false) return;
-      // Establish the clock origin once. A rebased timestamp can later equal
-      // an older submitted source PTS, so a per-frame membership test alone
-      // would turn an unrelated clock into a plausible but incorrect delay.
-      const pts = Math.round(meta.mediaTime * 1e6);
-      const known = issued.includes(pts);
-      if (sourceClockVerified === undefined && firstIssued !== null) {
-        // If the first callback was delayed, a time starting at zero cannot
-        // exceed the entire span submitted to the track. An overlap is
-        // ambiguous; leave lag unavailable for this output session.
-        const span = issued[issued.length - 1] - firstIssued;
-        sourceClockVerified = known && (pts > span || (pts === firstIssued && issued.length === 1));
-      }
-      lagMs = sourceClockVerified && known ? Math.max(0, (sourceVideo.currentTime - meta.mediaTime) * 1000 +
-        (meta.expectedDisplayTime - performance.now()) * playbackRate) : null;
     }
     function dueInMs(timestampUs, sourceMs = sourceVideo.currentTime * 1000) {
       return leadMs + (timestampUs / 1000 - sourceMs) / playbackRate;
@@ -141,7 +111,7 @@
       if (writing || !frames.length) return pump();
       // Show each frame from the refresh that falls closest to its due time.
       const sourceMs = refreshClock(time);
-      if (dueInMs(frames[0].timestamp, sourceMs) <= refreshMs / 2) writeDue(sourceMs, refreshMs / 2);
+      if (dueInMs(frames[0].timestamp, sourceMs) <= refreshMs / 2) writeDue(sourceMs, refreshMs / 2, time);
       else pump();
     }
     // Animation frame timestamps are refresh times give or take a millisecond
@@ -216,7 +186,7 @@
       const now = performance.now();
       return now - clockTime < 1000 ? clockOffset + now * playbackRate : sourceVideo.currentTime * 1000;
     }
-    function writeDue(sourceMs, toleranceMs = 0) {
+    function writeDue(sourceMs, toleranceMs = 0, refreshTime = null) {
       // Only the newest frame due on this timer tick or refresh can be shown.
       while (frames.length > 1 && dueInMs(frames[1].timestamp, sourceMs) <= toleranceMs) {
         frames.shift().close();
@@ -231,23 +201,30 @@
         return;
       }
       writing = true;
-      if (sourceClockVerified !== false) {
-        firstIssued ??= frame.timestamp;
-        issued.push(frame.timestamp);
-        if (issued.length > 64) issued.shift();
+      let pending;
+      try {
+        pending = deliver(frame, {refreshTime, refreshMs});
+      } catch (error) {
+        fail(error);
+        return delivered(frame);
       }
+      // An output that shows the frame at once, as a canvas does, is ready for the next one.
+      if (typeof pending?.then !== 'function') return delivered(frame);
       (async () => {
         try {
-          await writer.write(frame);
+          await pending;
         } catch (error) {
           fail(error);
         } finally {
-          frame.close();
-          writing = false;
-          wakeProducer?.();
-          pump();
+          delivered(frame);
         }
       })();
+    }
+    function delivered(frame) {
+      frame.close();
+      writing = false;
+      wakeProducer?.();
+      pump();
     }
     const framePeriodMs = 1000 / (fps * playbackRate);
     function canWrite(timestampUs) {
@@ -362,8 +339,74 @@
         return true;
       } catch (error) { fail(error); return false; }
     }
+    setInputFps(inputFps);
+    signal?.addEventListener('abort', close, {once: true});
+    return {
+      canWrite, write, close, fail, setInputFps, waitForSlot,
+      get closed() { return closed; },
+      stats: () => ({submitted, dropped, queue: frames.length})
+    };
+  }
+
+  function create({video, sourceVideo, width, height, fps, inputFps, playbackRate = 1, signal, onError}) {
+    signal?.throwIfAborted();
+    if (!supported() || !sourceVideo || !(playbackRate > 0)) {
+      throw Error(t('directUnavailable'));
+    }
+
+    // The core checks the surface budget before the track exists.
+    let track, writer, stream, callback;
+    const issued = [];
+    let presented = 0, lagMs = null;
+    let firstIssued = null, sourceClockVerified;
+    const paced = createPaced({sourceVideo, width, height, fps, inputFps, playbackRate, signal, onError,
+      deliver, release, tooLargeMessage: t('directFrameTooLarge')});
+    const fail = paced.fail;
+
+    function release() {
+      video.removeEventListener('error', mediaError);
+      if (callback != null) video.cancelVideoFrameCallback(callback);
+      issued.length = 0;
+      if (writer) writer.abort().catch(() => {}).finally(() => writer.releaseLock());
+      track?.stop();
+      if (stream && video.srcObject === stream) {
+        video.pause();
+        video.srcObject = null;
+      }
+    }
+    function mediaError() {
+      fail(new Error(video.error?.message || t('directPlaybackError')));
+    }
+    function deliver(frame) {
+      if (sourceClockVerified !== false) {
+        firstIssued ??= frame.timestamp;
+        issued.push(frame.timestamp);
+        if (issued.length > 64) issued.shift();
+      }
+      return writer.write(frame);
+    }
+    function onPresented(_, meta) {
+      if (paced.closed) return;
+      presented = meta.presentedFrames;
+      callback = video.requestVideoFrameCallback(onPresented);
+      if (sourceClockVerified === false) return;
+      // Establish the clock origin once. A rebased timestamp can later equal
+      // an older submitted source PTS, so a per-frame membership test alone
+      // would turn an unrelated clock into a plausible but incorrect delay.
+      const pts = Math.round(meta.mediaTime * 1e6);
+      const known = issued.includes(pts);
+      if (sourceClockVerified === undefined && firstIssued !== null) {
+        // If the first callback was delayed, a time starting at zero cannot
+        // exceed the entire span submitted to the track. An overlap is
+        // ambiguous; leave lag unavailable for this output session.
+        const span = issued[issued.length - 1] - firstIssued;
+        sourceClockVerified = known && (pts > span || (pts === firstIssued && issued.length === 1));
+      }
+      lagMs = sourceClockVerified && known ? Math.max(0, (sourceVideo.currentTime - meta.mediaTime) * 1000 +
+        (meta.expectedDisplayTime - performance.now()) * playbackRate) : null;
+    }
     try {
-      setInputFps(inputFps);
+      track = new MediaStreamTrackGenerator({kind: 'video'});
       writer = track.writable.getWriter();
       // WritableStream rejects closed as well as write() on track failures.
       writer.closed.catch(fail);
@@ -373,17 +416,17 @@
       video.srcObject = stream;
       video.defaultPlaybackRate = video.playbackRate = 1;
       video.addEventListener('error', mediaError);
-      signal?.addEventListener('abort', close, {once: true});
       callback = video.requestVideoFrameCallback(onPresented);
       // A live stream needs its first frame before play() can resolve.
       video.play().catch(fail);
-    } catch (error) { close(); throw error; }
+    } catch (error) { paced.close(); throw error; }
     function stats() {
       return {outputMode: 'lowLatency', outputFallback: null, codec: 'MediaStreamTrackGenerator',
-        submitted, dropped, queue: frames.length, presented, lagMs};
+        ...paced.stats(), presented, lagMs};
     }
+    const {canWrite, write, close, setInputFps, waitForSlot} = paced;
     return {canWrite, write, close, stats, setInputFps, waitForSlot};
   }
 
-  globalThis.NativeRifeDirectOutput = Object.freeze({supported, create});
+  globalThis.NativeRifeDirectOutput = Object.freeze({supported, create, createPaced});
 })();

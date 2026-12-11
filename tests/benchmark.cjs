@@ -1,6 +1,8 @@
 'use strict';
 
 // node tests/benchmark.cjs <MP4> <Chrome for Testing> [before-extension-dir | --vfg-small file.bin file.json | --vfg-high backbone.onnx flow.onnx]
+// SMOOTHER_BENCH_TARGET sets the target FPS (default 60). SMOOTHER_BENCH_MODES lists the output modes to run,
+// comma-separated (default compatibility,lowLatency).
 const {chromium} = require(process.env.RIFE_PLAYWRIGHT || 'playwright-core');
 const fs = require('node:fs');
 const {createReadStream, statSync} = fs;
@@ -20,6 +22,9 @@ if ((before?.startsWith('--')) || weights.length !== (engine === 'rife' ? 0 : 2)
 const extension = resolve(__dirname, '..');
 const size = statSync(file).size;
 const warmup = 4, duration = 8;
+const targetFps = Number(process.env.SMOOTHER_BENCH_TARGET || 60);
+const modes = (process.env.SMOOTHER_BENCH_MODES || 'compatibility,lowLatency').split(',').map(mode => mode.trim()).filter(Boolean);
+if (!(targetFps >= 1 && targetFps <= 240)) throw new Error('SMOOTHER_BENCH_TARGET must be between 1 and 240.');
 const server = createServer((req, res) => {
   if (req.url !== '/clip.mp4') {
     res.writeHead(200, {'Content-Type': 'text/html'});
@@ -79,6 +84,28 @@ function manifestUsesStaticScripts(dir) {
     .content_scripts?.some(entry => entry.js?.includes('playback.js'));
 }
 
+// Means per call between two cumulative snapshots, and the share of wall time the GPU spent on interpolation.
+function profileBetween(a, b, elapsedMs) {
+  if (!a || !b) return null;
+  const mean = (total, count) => count > 0 ? total / count : null;
+  const delta = (x, y, key) => (y?.[key] ?? 0) - (x?.[key] ?? 0);
+  const engine = a.engine && b.engine ? {
+    calls: delta(a.engine, b.engine, 'count'),
+    encodeMs: mean(delta(a.engine, b.engine, 'encodeMs'), delta(a.engine, b.engine, 'count')),
+    waitMs: mean(delta(a.engine, b.engine, 'waitMs'), delta(a.engine, b.engine, 'count')),
+    gpuSamples: delta(a.engine, b.engine, 'gpuCount'),
+    gpuMs: mean(delta(a.engine, b.engine, 'gpuMs'), delta(a.engine, b.engine, 'gpuCount')),
+    gpuBusy: delta(a.engine, b.engine, 'gpuCount') > 0 ? delta(a.engine, b.engine, 'gpuMs') /
+      delta(a.engine, b.engine, 'gpuCount') * delta(a.engine, b.engine, 'count') / elapsedMs : null
+  } : null;
+  return {
+    captureMs: mean(delta(a, b, 'captureMs'), delta(a, b, 'captures')), captures: delta(a, b, 'captures'),
+    writeMs: mean(delta(a, b, 'writeMs'), delta(a, b, 'writes')), writes: delta(a, b, 'writes'),
+    slotWaitMs: mean(delta(a, b, 'slotWaitMs'), delta(a, b, 'slotWaits')), slotWaits: delta(a, b, 'slotWaits'),
+    engine
+  };
+}
+
 function percentile(values, q) {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.floor((sorted.length - 1) * q)];
@@ -113,9 +140,9 @@ async function trial(label, dir, mode) {
     } else {
       await ctl.goto('chrome-extension://' + id + '/probe-controller.html');
     }
-    await ctl.evaluate(([outputMode, interpolationEngine]) => chrome.storage.local.set({
-      interpolationEnabled: true, targetFps: 60, alignFps: true, outputMode, interpolationEngine
-    }), [mode, engine]);
+    await ctl.evaluate(([outputMode, interpolationEngine, targetFps]) => chrome.storage.local.set({
+      interpolationEnabled: true, targetFps, alignFps: true, outputMode, interpolationEngine
+    }), [mode, engine, targetFps]);
     // Before a page loads, the background script has to register the scripts for it.
     await ctl.waitForFunction(async () => !chrome.scripting || (await chrome.scripting.getRegisteredContentScripts()).length > 0);
     if (!manifestUsesStaticScripts(dir)) await ctl.evaluate(() => chrome.runtime.sendMessage({type: 'rife-benchmark-ready'}));
@@ -176,7 +203,7 @@ async function trial(label, dir, mode) {
       sourceDrops: cb.sourceDropped - ca.sourceDropped, outputSubmitted: cb.submitted - ca.submitted,
       sinkDrops: cb.sinkDropped - ca.sinkDropped, medianLagMs: percentile(lag, 0.5),
       p95LagMs: percentile(lag, 0.95), p95FrameIntervalMs: percentile(gaps, 0.95),
-      lagSamples: lag.length, resumeToRunningMs: resumes
+      lagSamples: lag.length, resumeToRunningMs: resumes, profile: profileBetween(a.profile, b.profile, cb.time - ca.time)
     };
   } finally { await ctx.close(); }
 }
@@ -188,17 +215,21 @@ async function main() {
   const temp = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'rife-benchmark-')));
   try {
     const after = prepare(extension, temp, 'after');
-    const cases = [{label:'compatibility',dir:after,mode:'compatibility'}, {label:'lowLatency',dir:after,mode:'lowLatency'}];
+    const cases = modes.map(mode => ({label: mode, dir: after, mode}));
     if (before) cases.unshift({label:'before',dir:prepare(before,temp,'before'),mode:'compatibility'});
     await new Promise(done => server.listen(0,'127.0.0.1',done));
     const runs = [];
     for (const entry of [...cases, ...[...cases].reverse()]) {
       const row = await trial(entry.label, entry.dir, entry.mode);
       runs.push(row);
-      console.error(row.label, row.presentedFps.toFixed(2) + ' fps,', row.medianLagMs.toFixed(1) + ' ms');
+      const p = row.profile, e = p?.engine, ms = value => value == null ? '-' : value.toFixed(2);
+      console.error(row.label, row.presentedFps.toFixed(2) + ' fps,', row.medianLagMs.toFixed(1) + ' ms lag,',
+        'interp', ms(row.meanInterpolationMs), '= encode', ms(e?.encodeMs), '+ wait', ms(e?.waitMs), '| gpu', ms(e?.gpuMs),
+        'busy', e?.gpuBusy == null ? '-' : (100 * e.gpuBusy).toFixed(1) + '%', '| capture', ms(p?.captureMs),
+        'write', ms(p?.writeMs), 'slot wait', ms(p?.slotWaitMs) + ' x' + (p?.slotWaits ?? '-'));
     }
     console.log(JSON.stringify({clipSHA256:hash.digest('hex'), sourceSegmentSeconds:[warmup,warmup+duration],
-      requestedFps:60, model, headless:true, runs},null,2));
+      requestedFps:targetFps, model, headless:true, runs},null,2));
   } finally {
     if (server.listening) server.close();
     if (dirname(temp) === fs.realpathSync(tmpdir())) fs.rmSync(temp, {recursive:true, force:true});

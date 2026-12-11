@@ -361,6 +361,9 @@
       this.shown = false;
       this.created = performance.now();
       this.callback = (_, meta) => this.onFrame(meta);
+      // Cumulative CPU timings for the benchmark only. tests/benchmark-probe.js turns them on.
+      this.profile = globalThis.SmootherProfiling === true
+        ? {captures: 0, captureMs: 0, writes: 0, writeMs: 0, slotWaits: 0, slotWaitMs: 0} : null;
     }
 
     start() {
@@ -486,8 +489,13 @@
       if (timestamp <= this.lastCapture) return;
       this.lastCapture = timestamp;
       try {
+        const started = this.profile && performance.now();
         this.rgbContext.drawImage(this.source, 0, 0, this.rgbSurface.width, this.rgbSurface.height);
         const frame = new VideoFrame(this.rgbSurface, {timestamp, alpha: 'discard'});
+        if (this.profile) {
+          this.profile.captures++;
+          this.profile.captureMs += performance.now() - started;
+        }
         this.pendingFrame?.close();
         this.pendingFrame = frame;
         this.pendingSequence = meta.presentedFrames;
@@ -544,10 +552,13 @@
       const engine = await this.engineReady;
       if (this.disposed) return;
       this.engine = engine;
-      this.view = NativeRifePresentation.create(this.source, resumeIfUncovered, controls);
+      this.timingBase = engine.timing?.() ?? null;
+      // A canvas output draws into a canvas next to the output <video>, which stays for its fallback.
+      this.view = NativeRifePresentation.create(this.source, resumeIfUncovered, controls,
+        outputMode === 'canvas' ? {surface: 'canvas'} : undefined);
       this.video = this.view.video;
       const out = await YTRifeNativeOutput.create({
-        video: this.video, sourceVideo: this.source, outputMode, width, height,
+        video: this.video, canvas: this.view.canvas, sourceVideo: this.source, outputMode, width, height,
         fps: this.targetFps, inputFps: this.inputFps, playbackRate: this.source.playbackRate,
         onError: error => fail(this, error), signal: this.abort.signal
       });
@@ -557,6 +568,7 @@
       const outputInfo = out.stats();
       this.outputMode = outputInfo.outputMode || 'compatibility';
       this.outputFallback = outputInfo.outputFallback;
+      if (this.view.canvas) this.view.setSurface(this.outputMode === 'canvas' ? 'canvas' : 'video');
       if (this.outputMode === 'compatibility') this.video.playbackRate = this.source.playbackRate;
       this.outputStarted = performance.now();
       this.lastPresentation = this.outputStarted;
@@ -590,7 +602,7 @@
 
     async writeIntermediate(previous, current, time, duration) {
       if (this.disposed) return;
-      if (!this.out.canWrite(time) && (!this.out.waitForSlot || !await this.out.waitForSlot(time))) return;
+      if (!this.out.canWrite(time) && (!this.out.waitForSlot || !await this.waitForSlot(time))) return;
       if (this.disposed) return;
       const fraction = (time - previous.timestamp) / (current.timestamp - previous.timestamp);
       const start = performance.now();
@@ -600,18 +612,39 @@
         if (this.retryWithRife(t('vfgFailed'))) return;
         throw error;
       }
-      this.interpolationTotalMs += performance.now() - start;
-      this.interpolationCount++;
+      // An engine that hands over frames before their GPU work ends times that work itself.
+      if (!this.timingBase) {
+        this.interpolationTotalMs += performance.now() - start;
+        this.interpolationCount++;
+      }
       try {
-        if (!this.disposed && this.out.write(frame, time, duration)) this.generated++;
+        if (!this.disposed && this.write(frame, time, duration)) this.generated++;
       } finally { frame.close(); }
+    }
+
+    async waitForSlot(time) {
+      if (!this.profile) return this.out.waitForSlot(time);
+      const started = performance.now();
+      try { return await this.out.waitForSlot(time); } finally {
+        this.profile.slotWaits++;
+        this.profile.slotWaitMs += performance.now() - started;
+      }
+    }
+
+    write(frame, time, duration) {
+      if (!this.profile) return this.out.write(frame, time, duration);
+      const started = performance.now();
+      try { return this.out.write(frame, time, duration); } finally {
+        this.profile.writes++;
+        this.profile.writeMs += performance.now() - started;
+      }
     }
 
     async writeOriginal(frame, time, duration) {
       if (this.disposed) return;
       const out = this.out;
-      if (out.waitForSlot && !out.canWrite(time) && !await out.waitForSlot(time)) return;
-      if (!this.disposed) out.write(frame, time, duration);
+      if (out.waitForSlot && !out.canWrite(time) && !await this.waitForSlot(time)) return;
+      if (!this.disposed) this.write(frame, time, duration);
     }
 
     async processFrame(current, sequence) {
@@ -667,17 +700,26 @@
     }
 
     watchForPresentation() {
-      if (this.disposed || this.shown || this.showRequest != null || !this.video.requestVideoFrameCallback) return;
-      this.showRequest = this.video.requestVideoFrameCallback(() => {
+      if (this.disposed || this.shown || this.showRequest != null) return;
+      const observe = () => {
         this.showRequest = null;
         if (this.disposed) return;
         this.observePresentation(performance.now(), this.out.stats().presented);
         this.watchForPresentation();
-      });
+      };
+      // The canvas output counts the frames it draws; the output <video> reports its own.
+      if (this.outputMode === 'canvas') {
+        if (typeof requestAnimationFrame === 'function') this.showRequest = requestAnimationFrame(observe);
+      } else if (this.video.requestVideoFrameCallback) {
+        this.showRequest = this.video.requestVideoFrameCallback(observe);
+      }
     }
 
     cancelShowRequest() {
-      if (this.showRequest != null) this.video.cancelVideoFrameCallback(this.showRequest);
+      if (this.showRequest != null) {
+        if (this.outputMode === 'canvas') cancelAnimationFrame(this.showRequest);
+        else this.video.cancelVideoFrameCallback(this.showRequest);
+      }
       this.showRequest = null;
     }
 
@@ -685,7 +727,7 @@
       if (!(total > (this.observed || 0))) return;
       this.lastPresentation = now;
       this.observed = total;
-      if (!this.shown && total >= 3 && this.generated > 0 && this.video.readyState >= 2) {
+      if (!this.shown && total >= 3 && this.generated > 0 && (this.outputMode === 'canvas' || this.video.readyState >= 2)) {
         this.view.show();
         this.shown = true;
         this.cancelShowRequest();
@@ -711,10 +753,11 @@
       this.observePresentation(now, total);
       if (now - this.sampleAt >= 1000) {
         this.outputFps = (total - this.lastTotal) * 1000 / (now - this.sampleAt);
-        const count = this.interpolationCount - this.sampledCount;
-        this.interpolationMs = count ? (this.interpolationTotalMs - this.sampledTotalMs) / count : null;
-        this.sampledCount = this.interpolationCount;
-        this.sampledTotalMs = this.interpolationTotalMs;
+        const totals = this.interpolationTotals();
+        const count = totals.count - this.sampledCount;
+        this.interpolationMs = count ? (totals.totalMs - this.sampledTotalMs) / count : null;
+        this.sampledCount = totals.count;
+        this.sampledTotalMs = totals.totalMs;
         // Fewer frames on screen than the source presents, or source frames that the pipeline
         // never got to, look worse than the original does.
         const presented = this.lastSequence - this.sampledSequence;
@@ -747,6 +790,13 @@
       }
     }
 
+    // Interpolations of this session that finished, and their time from the call to the end of their work.
+    interpolationTotals() {
+      const timing = this.timingBase && this.engine?.timing?.();
+      if (!timing) return {count: this.interpolationCount, totalMs: this.interpolationTotalMs};
+      return {count: timing.count - this.timingBase.count, totalMs: timing.totalMs - this.timingBase.totalMs};
+    }
+
     stats() {
       const playback = {inputFps: this.inputFps, targetFps: this.targetFps, requestedFps: targetPreference,
         requestedOutputMode: outputMode, outputMode: this.outputMode, outputFallback: this.outputFallback,
@@ -754,12 +804,14 @@
         modelName: this.engine?.modelName, backendName: this.engine?.backend, precision: this.engine?.precision};
       if (!this.out) return playback;
       const stats = this.out.stats();
-      const lagMs = this.outputMode === 'lowLatency' ? stats.lagMs : stats.firstTimestampUs == null ? null
+      const lagMs = this.outputMode !== 'compatibility' ? stats.lagMs : stats.firstTimestampUs == null ? null
         : Math.max(0, (this.source.currentTime - stats.firstTimestampUs / 1e6 - this.video.currentTime) * 1000);
+      const totals = this.interpolationTotals();
       return {...playback, outputFps: this.outputFps, presented: stats.presented,
-        interpolationMs: this.interpolationMs, interpolationCount: this.interpolationCount,
-        interpolationTotalMs: this.interpolationTotalMs,
-        generated: this.generated, codec: stats.codec, lagMs};
+        interpolationMs: this.interpolationMs, interpolationCount: totals.count,
+        interpolationTotalMs: totals.totalMs,
+        generated: this.generated, codec: stats.codec, lagMs,
+        ...(this.profile ? {profile: {...this.profile, engine: this.engine?.profile?.() ?? null}} : {})};
     }
 
     close() {
@@ -847,9 +899,10 @@
     }
     if (session) stop();
     if (controls.blocked) return report('original', t('presentationBlocked'));
-    if (!globalThis.VideoFrame || !navigator.gpu || !source.requestVideoFrameCallback ||
-        ((outputMode !== 'lowLatency' || !YTRifeNativeOutput.supportsDirect()) &&
-          (!globalThis.VideoEncoder || !globalThis.MediaSource))) {
+    const outputAvailable = (outputMode === 'lowLatency' && YTRifeNativeOutput.supportsDirect()) ||
+      (outputMode === 'canvas' && globalThis.NativeRifeCanvasOutput?.supported() === true) ||
+      (globalThis.VideoEncoder && globalThis.MediaSource);
+    if (!globalThis.VideoFrame || !navigator.gpu || !source.requestVideoFrameCallback || !outputAvailable) {
       return report('error', t(isSecureContext ? 'apiUnavailable' : 'insecureContext'));
     }
     session = new Playback(source, key);
@@ -909,7 +962,9 @@
     if ('interpolationEnabled' in prefs) enabled = prefs.interpolationEnabled === true;
     if ('targetFps' in prefs) targetPreference = validTarget(prefs.targetFps);
     if ('alignFps' in prefs) alignFps = prefs.alignFps !== false;
-    if ('outputMode' in prefs) outputMode = prefs.outputMode === 'lowLatency' ? 'lowLatency' : 'compatibility';
+    if ('outputMode' in prefs) {
+      outputMode = ['lowLatency', 'canvas'].includes(prefs.outputMode) ? prefs.outputMode : 'compatibility';
+    }
     const nextEngine = 'interpolationEngine' in prefs
       ? (['vfg-small', 'vfg-high'].includes(prefs.interpolationEngine) ? prefs.interpolationEngine : 'rife')
       : interpolationEngine;

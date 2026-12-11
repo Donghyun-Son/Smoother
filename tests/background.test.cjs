@@ -167,6 +167,21 @@ test('turning the effect on registers the page scripts and adds them to the fram
   assert.equal(b.added.length, 3);
 });
 
+test('the page scripts load each after what it needs, and the package holds every one of them', async () => {
+  const b = await background({granted: true});
+  await b.fire('installed');
+  await b.store({interpolationEnabled: true});
+  const files = Array.from(b.browser.scripts[0].js);
+  const follows = (later, earlier) => files.indexOf(later) === files.indexOf(earlier) + 1;
+  // Engines may time their GPU work. Canvas output paces frames with the core of direct output,
+  // and the output chooser needs both.
+  assert(follows('engine/rife.js', 'engine/gpu-timer.js'));
+  assert(follows('canvas-output.js', 'direct-output.js'));
+  assert(follows('native-output.js', 'canvas-output.js'));
+  const packaged = readFileSync(join(__dirname, '..', 'tools', 'package.sh'), 'utf8').match(/\nfiles=\(([^)]*)\)/)[1];
+  assert.deepEqual(files.filter(file => !packaged.split(/\s+/).includes(file)), []);
+});
+
 test('only visible interpolated video shows measured FPS, independently for each tab', async () => {
   const b = await background({enabled: true, granted: true, locale: 'ko'});
   await b.fire('startup');

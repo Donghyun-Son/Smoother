@@ -155,7 +155,9 @@
   }
 
   async function createOnAdapter(adapter, requiredFeatures, width, height, weights, index) {
-    const device = await adapter.requestDevice({ requiredFeatures });
+    const device = await adapter.requestDevice({
+      requiredFeatures: globalThis.SmootherGpuTimer?.features(adapter, requiredFeatures) ?? requiredFeatures,
+    });
     try {
       device.pushErrorScope("validation");
       device.pushErrorScope("out-of-memory");
@@ -222,6 +224,7 @@
     let pending = false;
     let closed = false;
     let gpuError = null;
+    const timer = globalThis.SmootherGpuTimer?.create(device) ?? null;
     device.addEventListener("uncapturederror", (event) => { gpuError = event.error.message; });
     device.lost.then((info) => { gpuError = info.message || t("gpuLost"); });
     function prepareFrame(pass, slot, frame) {
@@ -231,7 +234,14 @@
       pass.dispatchWorkgroups(modelWidth / 8, modelHeight / 8);
       network.run(pass, slot.encode);
     }
-    // Caller owns both inputs and the returned frame; await each output before the next.
+    // The GPU runs at most this many frames at once. The caller gets each frame as soon as its
+    // work is submitted: the queue runs in order, so the next frame's uploads and the shared
+    // scratch buffers wait for it, and the snapshot of the canvas is taken in submission order.
+    const maxInFlight = 2;
+    const inFlight = [];
+    const completed = { count: 0, totalMs: 0 };
+    let lastDone = -Infinity;
+    // Caller owns both inputs and the returned frame; await each call before the next.
     async function interpolate(previous, current, timestamp, fraction) {
       if (closed || gpuError) throw new Error(gpuError || t("engineClosed"));
       if (pending) throw new Error(t("engineBusy"));
@@ -242,8 +252,12 @@
         throw new Error(t("resolutionChanged"));
       }
       pending = true;
-      let frame;
+      let frame, call;
       try {
+        while (inFlight.length >= maxInFlight) await inFlight[0];
+        if (closed || gpuError) throw new Error(gpuError || t("engineClosed"));
+        const started = performance.now();
+        call = timer?.start();
         const encoder = device.createCommandEncoder();
         const pass = encoder.beginComputePass();
         // Keep the same pairing for another output time, or swap roles when playback advances.
@@ -268,15 +282,27 @@
         render.setBindGroup(0, pair.draw);
         render.draw(3);
         render.end();
+        if (call) timer.stop(call, encoder);
         device.queue.submit([encoder.finish()]);
+        timer?.submitted(call);
         // Snapshot while this task still owns the current canvas texture.
         frame = new VideoFrame(canvas, { timestamp, alpha: "discard" });
-        await device.queue.onSubmittedWorkDone();
-        if (closed || gpuError) throw new Error(gpuError || t("engineClosed"));
+        const submitted = call;
+        const work = device.queue.onSubmittedWorkDone().then(() => {
+          timer?.done(submitted);
+          // A frame queued behind another starts on the GPU when that one ends: count the
+          // time from there, so that the total is the work and not the wait in the queue.
+          const now = performance.now();
+          completed.count++;
+          completed.totalMs += now - Math.max(started, lastDone);
+          lastDone = now;
+        }, () => timer?.failed(submitted)).finally(() => inFlight.splice(inFlight.indexOf(work), 1));
+        inFlight.push(work);
         a.input = previous;
         b.input = current;
         return frame;
       } catch (error) {
+        timer?.failed(call);
         for (const slot of slots) slot.input = null;
         frame?.close();
         throw error;
@@ -289,6 +315,9 @@
       precision: device.features.has("shader-f16") ? "FP16 / FP32" : "FP32",
       get reusable() { return !closed && !gpuError && !pending; },
       interpolate,
+      // Interpolations whose GPU work has finished, and the time each took without the queue wait.
+      timing: () => ({ ...completed }),
+      profile: timer ? timer.totals : undefined,
       resetInputs() {
         for (const slot of slots) slot.input = null;
       },

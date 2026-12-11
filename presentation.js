@@ -67,7 +67,10 @@
     };
   }
 
-  function create(source, onAvailable, controls) {
+  // With surface 'canvas', the shadow root also holds a <canvas> for canvas
+  // output, and shows it in place of the <video> until setSurface('video'), as
+  // when canvas output falls back to the <video>.
+  function create(source, onAvailable, controls, {surface} = {}) {
     const doc = source.ownerDocument;
     const win = doc.defaultView;
     const host = doc.createElement('span');
@@ -76,15 +79,30 @@
     host.setAttribute('aria-hidden', 'true');
     host.style.cssText = 'all:initial!important;display:block!important;position:absolute!important;box-sizing:border-box!important;pointer-events:none!important;overflow:hidden!important;opacity:0!important;margin:0!important;min-width:0!important;min-height:0!important;max-width:none!important;max-height:none!important;';
     const shadow = host.attachShadow({mode: 'open'});
+    const surfaceStyle = 'all:initial;display:block;width:100%;height:100%;margin:0;pointer-events:none;';
     const video = doc.createElement('video');
     video.setAttribute('data-native-rife-output', '');
-    video.style.cssText = 'all:initial;display:block;width:100%;height:100%;margin:0;pointer-events:none;';
+    video.style.cssText = surfaceStyle;
     video.muted = video.defaultMuted = true;
     video.playsInline = true;
     video.disablePictureInPicture = true;
     video.disableRemotePlayback = true;
     video.tabIndex = -1;
     shadow.append(video);
+    let canvas = null, displayed = 'video';
+    if (surface === 'canvas') {
+      canvas = doc.createElement('canvas');
+      canvas.setAttribute('data-native-rife-output', '');
+      canvas.style.cssText = surfaceStyle;
+      shadow.append(canvas);
+      showSurface('canvas');
+    }
+    // The surface that is not displayed takes no room and draws nothing.
+    function showSurface(name) {
+      displayed = name;
+      set(video.style, 'display', name === 'video' ? 'block' : 'none');
+      set(canvas.style, 'display', name === 'canvas' ? 'block' : 'none');
+    }
 
     let requested = false, visible = false, closed = false, layoutOK = false;
     let blockedSince = null, blockedBy;
@@ -103,10 +121,11 @@
     // the current text onto the new native element, or leave the original visible
     // for an unsupported track. Page-drawn caption elements stay in place.
     let watchedTracks = new Set();
-    let outputTrack, previousCues = [], captionsReadable = true;
+    let outputTrack, previousCues = [], captionsReadable = true, captionsShowing = false;
     function updateCaptions() {
       const active = [];
       captionsReadable = true;
+      captionsShowing = false;
       try {
         for (const track of source.textTracks) {
           if (track.mode !== 'showing') continue;
@@ -116,6 +135,7 @@
             else active.push(cue);
           }
         }
+        captionsShowing = active.length > 0;
         if (active.length !== previousCues.length || active.some((cue, i) => previousCues[i] !== cue)) {
           if (!outputTrack) outputTrack = video.addTextTrack('captions', 'Original captions');
           outputTrack.mode = 'showing';
@@ -168,7 +188,8 @@
 
     function coverBlocker() {
       if (closed || !layoutOK) return 'layout';
-      if (!captionsReadable) return 'captions';
+      // Cues are mirrored onto the <video> only. Over a canvas, the original shows them.
+      if (!captionsReadable || (displayed === 'canvas' && captionsShowing)) return 'captions';
       const root = source.getRootNode();
       if (doc.pictureInPictureElement === source || root.pictureInPictureElement === source) return 'pip';
       if (isNativeFullscreen(source, root) && !(host.popover === 'manual' && host.matches(':popover-open'))) return 'fullscreen';
@@ -248,8 +269,10 @@
         'border-top', 'border-right', 'border-bottom', 'border-left']) {
         set(style, name, css.getPropertyValue(name));
       }
-      set(video.style, 'object-fit', css.objectFit);
-      set(video.style, 'object-position', css.objectPosition);
+      for (const surface of canvas ? [video, canvas] : [video]) {
+        set(surface.style, 'object-fit', css.objectFit);
+        set(surface.style, 'object-position', css.objectPosition);
+      }
       // Siblings usually share an offset parent, even inside a scrolling or
       // transformed player. Offsets use its pre-transform, padding-box units.
       let left = source.offsetLeft, top = source.offsetTop;
@@ -307,7 +330,14 @@
     position();
     watchTracks();
     return {
-      video, position, refresh, close,
+      video, canvas, position, refresh, close,
+      // Choose the <video> or, in a view made with a canvas, the <canvas>.
+      setSurface(name) {
+        if (!canvas || (name !== 'video' && name !== 'canvas') || name === displayed) return;
+        showSurface(name);
+        refresh();
+      },
+      get surface() { return displayed; },
       show() { requested = true; refresh(); },
       hide() { requested = false; refresh(); },
       get visible() { return visible; },

@@ -240,6 +240,9 @@
   "outputLowLatencyOption": {
     "message": "Low latency"
   },
+  "outputCanvasOption": {
+    "message": "Canvas (experimental)"
+  },
   "targetFps": {
     "message": "Target FPS"
   },
@@ -326,6 +329,9 @@
   "outputCompatibility": {
     "message": "Compatibility · $1",
     "description": "$1 is a codec, such as avc1.42e02a."
+  },
+  "outputCanvas": {
+    "message": "Canvas · 2D"
   },
   "backendPreparing": {
     "message": "Preparing"
@@ -504,6 +510,13 @@
   "fallbackDirectUnsupported": {
     "message": "This browser does not support the low-latency track, so compatibility output is used."
   },
+  "fallbackCanvasFailed": {
+    "message": "The canvas output could not be opened, so compatibility output is used. $1",
+    "description": "$1 is the message of the failure."
+  },
+  "fallbackCanvasUnsupported": {
+    "message": "Canvas output is unavailable in this browser or player, so compatibility output is used."
+  },
   "webcodecsUnavailable": {
     "message": "WebCodecs or Media Source Extensions is unavailable in this browser."
   },
@@ -536,6 +549,15 @@
   },
   "directPlaybackError": {
     "message": "Low-latency video track playback error"
+  },
+  "canvasUnavailable": {
+    "message": "The canvas output cannot be opened in this environment."
+  },
+  "canvasFrameTooLarge": {
+    "message": "A frame at this resolution exceeds the canvas output queue's 96 MiB limit."
+  },
+  "canvasContextFailed": {
+    "message": "Cannot create a 2D drawing context on the output canvas."
   },
   "effectOff": {
     "message": "Interpolation off"

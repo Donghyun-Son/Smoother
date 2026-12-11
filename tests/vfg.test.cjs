@@ -9,9 +9,9 @@ const source = readFileSync(join(__dirname, '../engine/vfg.js'), 'utf8');
 
 function setup({supported = true, validationError = null, delayedRelease = false} = {}) {
   const copies = [], calls = [], captures = [], releases = [], loads = [];
-  let lost, uncaptured, complete, waiting, release;
+  let lost, uncaptured, complete, waiting, release, clock = 0;
   const scope = {
-    SmootherText: text(), Float16Array, GPUTextureUsage: {TEXTURE_BINDING: 1, COPY_DST: 2, RENDER_ATTACHMENT: 4, STORAGE_BINDING: 8},
+    SmootherText: text(), Float16Array, performance: {now: () => clock}, GPUTextureUsage: {TEXTURE_BINDING: 1, COPY_DST: 2, RENDER_ATTACHMENT: 4, STORAGE_BINDING: 8},
     SmootherModelClient: {async load(id) { loads.push(id); return {id}; }},
     OffscreenCanvas: class {
       getContext(type) {
@@ -46,7 +46,7 @@ function setup({supported = true, validationError = null, delayedRelease = false
     },
     queue: {
       copyExternalImageToTexture({source}) { copies.push(source); }, submit() {},
-      onSubmittedWorkDone() { return waiting; }
+      onSubmittedWorkDone() { return waiting ?? Promise.resolve(); }
     },
     destroy() { releases.push('device'); }
   };
@@ -75,7 +75,7 @@ function setup({supported = true, validationError = null, delayedRelease = false
   scope.SmootherVfgHigh = backend('vfg-high');
   runInNewContext(source, scope);
   return {create: id => scope.SmootherVfgEngine.create(1920, 1080, id), copies, calls, captures, loads, releases,
-    error() { uncaptured(); }, lose() { lost(); }, release() { release(); },
+    error() { uncaptured(); }, lose() { lost(); }, release() { release(); }, at(ms) { clock = ms; },
     stall() { waiting = new Promise(resolve => { complete = resolve; }); }, complete() { complete(); }};
 }
 const frame = () => ({displayWidth: 1920, displayHeight: 1080});
@@ -116,20 +116,45 @@ test('unsupported hardware never reads the model and setup failures dispose part
   assert.deepEqual(fail.releases, ['context', 'pipeline', 'device']);
 });
 
-test('VFG checks sizes, fractions and in-flight work, and closes undelivered frames on loss', async () => {
+test('VFG checks sizes and fractions, keeps two frames on the GPU, and stops after a loss', async () => {
   const env = setup(), e = await env.create('vfg-small');
   const a = frame(), b = frame();
   for (const value of [0, 1, NaN]) await assert.rejects(e.interpolate(a, b, 1, value));
   await assert.rejects(e.interpolate(a, {...b, displayWidth: 960}, 1, .5));
   env.stall();
-  const work = e.interpolate(a, b, 1, .5);
-  await assert.rejects(e.interpolate(a, b, 2, .6));
+  // Frames come back once submitted; a third waits until the GPU has finished the first.
+  const first = await e.interpolate(a, b, 1, .5);
+  const second = await e.interpolate(a, b, 2, .6);
+  let waited = false;
+  const third = e.interpolate(a, b, 3, .7).finally(() => { waited = true; });
+  await new Promise(setImmediate);
+  assert.equal(waited, false);
   assert.equal(e.reusable, false);
+  await assert.rejects(e.interpolate(a, b, 4, .8), {message: text()('engineBusy')});
+  assert.equal(e.timing().count, 0);
   env.lose();
   env.complete();
-  await assert.rejects(work);
-  assert(env.captures[0].closed);
+  await assert.rejects(third);
+  assert(!first.closed && !second.closed);
+  assert(env.captures[2]?.closed !== false);
   assert.equal(e.reusable, false);
+  e.close();
+});
+
+test('VFG times the GPU work of each frame, not its wait behind the frame before', async () => {
+  const env = setup(), e = await env.create('vfg-small');
+  const a = frame(), b = frame();
+  env.stall();
+  env.at(0);
+  await e.interpolate(a, b, 1, .5);
+  env.at(1);
+  await e.interpolate(a, b, 2, .6);
+  assert.deepEqual({...e.timing()}, {count: 0, totalMs: 0});
+  // Both finish at 10 ms: the second ran on the GPU only after the first.
+  env.at(10);
+  env.complete();
+  await new Promise(setImmediate);
+  assert.deepEqual({...e.timing()}, {count: 2, totalMs: 10});
   e.close();
 });
 

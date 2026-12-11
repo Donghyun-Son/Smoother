@@ -71,7 +71,7 @@
       el.value = String(selected[key]);
       showResolutionWarning(selected[key]);
     } else {
-      selected[key] = el.value = value === 'lowLatency' ? value : 'compatibility';
+      selected[key] = el.value = value === 'lowLatency' || value === 'canvas' ? value : 'compatibility';
     }
     el.disabled = false;
   }

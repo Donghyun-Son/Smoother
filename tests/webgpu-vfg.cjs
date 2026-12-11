@@ -92,6 +92,18 @@ async function checkVfg(id, synthetic) {
     const fresh = await interpolate(b, c, .5);
     result.reuseMaxError = maxError(reused, fresh);
     result.reusedMatchesFresh = result.reuseMaxError === 0;
+    // Frames come back before their GPU work ends: three asked for in a row, with two allowed
+    // on the GPU, must match the same frames asked for one at a time.
+    const alone = [];
+    for (const t of fractions) alone.push(await interpolate(b, c, t));
+    const queued = [];
+    for (const t of fractions) queued.push(await engine.interpolate(b, c, b.timestamp + t * (c.timestamp - b.timestamp), t));
+    result.queueMaxError = 0;
+    for (let i = 0; i < queued.length; i++) {
+      try { result.queueMaxError = Math.max(result.queueMaxError, maxError(await pixels(queued[i]), alone[i])); }
+      finally { queued[i].close(); }
+    }
+    result.timedCalls = engine.timing().count;
     fill('#fafff2');
     engine.resetInputs();
     const transition = capture(80000);
@@ -206,6 +218,8 @@ async function main() {
     assert.equal(result.centers.length, 3);
     assert(result.centers.every(Number.isFinite), 'Moving object missing');
     assert(result.reusable && result.reusedMatchesFresh, 'Reusing an input changed the pixels');
+    assert.equal(result.queueMaxError, 0, 'Frames asked for while earlier ones run changed the pixels');
+    assert(result.timedCalls >= 9, 'The engine should time every interpolation whose GPU work finished');
     assert(result.cutMaxError <= 1, 'A hard cut should hold the preceding original');
     if (synthetic) {
       assert(result.midpointBlendMaxError <= 1, 'Expected a 50/50 blend with zero motion');

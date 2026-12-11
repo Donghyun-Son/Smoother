@@ -41,6 +41,8 @@ node tests/benchmark.cjs <MP4 file> <Chrome for Testing executable> --vfg-high <
 
 VFG benchmarks import the supplied files into a temporary profile and fail if playback falls back to RIFE.
 
+Set `SMOOTHER_BENCH_TARGET` to change the target FPS from 60, and `SMOOTHER_BENCH_MODES` to choose the output modes, for example `compatibility,lowLatency,canvas`. Each run also reports where an interpolated frame spends its time: CPU work before the GPU submit, the wait until the GPU finishes, the GPU time measured with timestamp queries, and the share of time the GPU spends on interpolation. Only the benchmark's probe turns these measurements on.
+
 The text of the interface is in `_locales`, in English and Korean. When you add or change a message, change it in both languages.
 
 </details>

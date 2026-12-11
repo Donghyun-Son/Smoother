@@ -163,6 +163,10 @@
     return globalThis.NativeRifeDirectOutput?.supported() === true;
   }
 
+  function supportsCanvas() {
+    return globalThis.NativeRifeCanvasOutput?.supported() === true;
+  }
+
   async function create(options) {
     const {video, width, height, fps, outputMode, signal} = options;
     signal?.throwIfAborted();
@@ -180,6 +184,17 @@
         }
       } else {
         outputFallback = t("fallbackDirectUnsupported");
+      }
+    } else if (outputMode === "canvas") {
+      // The <video> stays for this fallback, so a missing canvas falls back as well.
+      if (supportsCanvas() && options.canvas) {
+        try { return NativeRifeCanvasOutput.create(options); }
+        catch (error) {
+          signal?.throwIfAborted();
+          outputFallback = t("fallbackCanvasFailed", error.message);
+        }
+      } else {
+        outputFallback = t("fallbackCanvasUnsupported");
       }
     }
     return createMse(options, outputFallback);
@@ -403,5 +418,5 @@
     return { canWrite, write, stats, close };
   }
 
-  globalThis.YTRifeNativeOutput = Object.freeze({create, supportsDirect});
+  globalThis.YTRifeNativeOutput = Object.freeze({create, supportsDirect, supportsCanvas});
 })();
