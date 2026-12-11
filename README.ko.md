@@ -12,7 +12,7 @@ Smoother는 Chrome과 Edge에서 웹 동영상을 재생할 때 중간 프레임
 1. 이 저장소를 복제하거나 ZIP으로 내려받아 압축을 풉니다.
 2. Chrome에서 `chrome://extensions`를 열고 **개발자 모드**를 켭니다. Edge에서는 `edge://extensions`를 엽니다.
 3. **압축해제된 확장 프로그램을 로드**를 누르고 `manifest.json`이 있는 폴더를 선택합니다.
-4. 확장 프로그램을 다시 로드한 뒤에는 열려 있던 동영상 탭을 새로고침합니다.
+4. 같은 폴더에 새 버전을 덮어썼다면 확장 프로그램 관리 화면에서 Smoother의 **새로고침** 버튼을 누른 뒤 열려 있던 동영상 탭을 새로고침합니다. 브라우저만 재시작하면 이전 버전의 백그라운드 코드가 남을 수 있습니다.
 
 `manifest.json`의 버전을 올려 `main`에 푸시하면 GitHub Actions가 테스트를 실행하고 웹 스토어용 ZIP을 만들어 해당 버전의 [릴리스](https://github.com/Donghyun-Son/Smoother/releases)에 올립니다. 로컬에서는 `tools/package.sh`로 같은 ZIP을 만들 수 있습니다.
 
@@ -22,9 +22,10 @@ Smoother는 Chrome과 Edge에서 웹 동영상을 재생할 때 중간 프레임
 node --test tests/*.test.cjs
 ```
 
-GPU에서 모델을 실행하는 테스트와 재생 벤치마크에는 `playwright-core`와 Chrome for Testing이 필요합니다. `RIFE_PLAYWRIGHT`에 `playwright-core` 경로를 지정하세요. 벤치마크에는 15초가 넘는 MP4 파일을 사용합니다.
+재시작 테스트와 GPU 모델 테스트, 재생 벤치마크에는 `playwright-core`와 Chrome for Testing이 필요합니다. `RIFE_PLAYWRIGHT`에 `playwright-core` 경로를 지정하세요. 재시작 테스트는 임시 프로필에서 구버전의 스크립트 목록을 등록한 뒤 확장을 업데이트하고 복원된 탭의 응답을 확인합니다. 벤치마크에는 15초가 넘는 MP4 파일을 사용합니다.
 
 ```bash
+node tests/restart.cjs <Chrome for Testing 실행 파일>
 node tests/webgpu-models.cjs <Chrome for Testing 실행 파일>
 ```
 

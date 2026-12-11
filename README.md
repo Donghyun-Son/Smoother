@@ -12,7 +12,7 @@ Smoother makes motion in web video smoother in Chrome and Edge by generating in-
 1. Clone this repository, or download it as a ZIP and extract it.
 2. Open `chrome://extensions` in Chrome and turn on **Developer mode**. In Edge, open `edge://extensions`.
 3. Click **Load unpacked** and select the folder that contains `manifest.json`.
-4. After you reload the extension, reload the video tabs that were open.
+4. After updating the files in place, click **Reload** on Smoother’s card on the extensions page, then refresh any open video tabs. Restarting the browser alone can leave the previous background worker in use.
 
 When a push to `main` raises the version in `manifest.json`, GitHub Actions runs the tests, builds the ZIP for the Web Store and attaches it to the [release](https://github.com/Donghyun-Son/Smoother/releases) of that version. `tools/package.sh` builds the same ZIP locally.
 
@@ -22,9 +22,10 @@ The unit tests need only Node.js. GitHub Actions also runs them on every push to
 node --test tests/*.test.cjs
 ```
 
-The tests that run the model on a GPU and the playback benchmark need `playwright-core` and Chrome for Testing. Set `RIFE_PLAYWRIGHT` to the path of `playwright-core`. The benchmark takes an MP4 file longer than 15 seconds.
+The restart test, GPU model test and playback benchmark need `playwright-core` and Chrome for Testing. Set `RIFE_PLAYWRIGHT` to the path of `playwright-core`. The restart test registers the old script list in a temporary profile, updates the extension in place and checks that the restored tab responds. The benchmark takes an MP4 file longer than 15 seconds.
 
 ```bash
+node tests/restart.cjs <Chrome for Testing executable>
 node tests/webgpu-models.cjs <Chrome for Testing executable>
 ```
 

@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 files=(
-  manifest.json LICENSE background.js messages.js resolution.js saved-sites.js _locales/en/messages.json _locales/ko/messages.json
+  manifest.json LICENSE service-worker.js background.js messages.js resolution.js saved-sites.js _locales/en/messages.json _locales/ko/messages.json
   engine/rife.js engine/adapter.js engine/SOURCES.txt engine/LICENSE-FrameBoost.txt
   engine/models/rife425.bin engine/models/rife425.json engine/models/LICENSE
   direct-output.js native-output.js media-sites.js presentation.js playback.js
@@ -22,8 +22,9 @@ node -e '
   const uiPages = [manifest.action.default_popup, manifest.options_ui.page];
   const referenced = [
     manifest.background?.service_worker,
-    // The scripts that the background script adds to pages.
-    ...[...read("background.js").matchAll(/\x27([\w\/.-]+\.js)\x27/g)].map(match => match[1]),
+    // The worker imports and the scripts that the background script adds to pages.
+    ...[manifest.background.service_worker, "background.js"].flatMap(file =>
+      [...read(file).matchAll(/\x27([\w\/.-]+\.js)\x27/g)].map(match => match[1])),
     ...Object.values(manifest.icons || {}),
     ...uiPages,
     ...uiPages.flatMap(page => [...read(page).matchAll(/<(?:script|link)\b[^>]*?\s(?:src|href)="([^"]+)"/g)].map(match => match[1])),

@@ -14,7 +14,7 @@ const manifest = JSON.parse(read('manifest.json'));
 const pageScripts = [...read('background.js').matchAll(/'([\w\/.-]+\.js)'/g)].map(match => match[1]);
 const uiPages = [manifest.action.default_popup, manifest.options_ui.page];
 const uiScripts = uiPages.flatMap(page => [...read(page).matchAll(/<script[^>]* src="([^"]+)"/g)].map(match => match[1]));
-const scripts = [...new Set(['background.js', ...uiScripts, ...pageScripts])];
+const scripts = [...new Set([manifest.background.service_worker, 'background.js', ...uiScripts, ...pageScripts])];
 
 test('both languages have the same messages with the same substitutions', () => {
   const en = locale('en'), ko = locale('ko');

@@ -8,7 +8,8 @@ const {test} = require('node:test');
 const {runInNewContext} = require('node:vm');
 const {text} = require('./text.cjs');
 
-const code = readFileSync(join(__dirname, '..', 'background.js'), 'utf8');
+const manifest = JSON.parse(readFileSync(join(__dirname, '..', 'manifest.json'), 'utf8'));
+const code = readFileSync(join(__dirname, '..', manifest.background.service_worker), 'utf8');
 const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
 const extensionId = 'test-extension';
 const extensionUrl = path => 'chrome-extension://' + extensionId + '/' + path;
@@ -74,6 +75,10 @@ async function background({enabled = false, granted = false, registered = false,
     tabs: {async query(filter) { browser.query = filter; return tabs; }}
   };
   const context = {chrome, URL, crypto: {randomUUID}, console: {warn() {}}, Date: {now: () => browser.now},
+    self: {
+      addEventListener(name, listener) { events[name] = listener; },
+      async skipWaiting() { browser.skippedWaiting = true; }
+    },
     importScripts(...files) {
       for (const file of files) runInNewContext(readFileSync(join(__dirname, '..', file), 'utf8'), context);
     }};
@@ -86,6 +91,12 @@ async function background({enabled = false, granted = false, registered = false,
       });
     },
     async fire(name, ...args) { await events[name](...args); await settle(); },
+    async workerEvent(name) {
+      let ready;
+      events[name]({waitUntil(promise) { ready = promise; }});
+      assert(ready, name + ' must wait for its asynchronous work');
+      await ready;
+    },
     async store(values) { await chrome.storage.local.set(values); await settle(); }
   };
 }
@@ -298,18 +309,55 @@ test('an update that dropped the registration gets it back', async () => {
   assert.deepEqual(b.added, []);
 });
 
-test('an update refreshes a saved script list before adding it to missing frames', async () => {
+test('a replacement worker repairs a pre-resolution registration even if it missed startup', async () => {
   const b = await background({enabled: true, granted: true, tabs: [{id: 1, frames: [true, false]}]});
-  b.browser.scripts = [{id: 'smoother', js: ['messages.js', 'playback.js'], allFrames: true}];
-  await b.fire('installed', {reason: 'update'});
+  b.browser.scripts = [{id: 'smoother', js: ['messages.js', 'engine/rife.js', 'engine/adapter.js',
+    'direct-output.js', 'native-output.js', 'media-sites.js', 'presentation.js', 'playback.js']}];
+  await b.workerEvent('install');
+  assert(b.browser.skippedWaiting);
+  await b.workerEvent('activate');
   const [registration] = b.browser.scripts;
   const files = Array.from(registration.js);
-  assert(registration.allFrames);
+  assert(registration.allFrames && registration.persistAcrossSessions);
   assert(files.includes('resolution.js') && files.indexOf('resolution.js') < files.indexOf('playback.js'));
   assert.deepEqual(b.added, [{tab: 1, frames: [1], files}]);
-  delete b.browser.query;
+  assert.equal(b.toolbar.text, 'ON');
+});
+
+test('startup repairs only missing frames even when the saved script list is current', async () => {
+  const first = await background({enabled: true, granted: true});
+  await first.fire('installed');
+  const b = await background({enabled: true, granted: true, tabs: [
+    {id: 1, restricted: true, frames: [false]}, {id: 2, frames: [true, false]}, {id: 3, frames: [true]}]});
+  b.browser.scripts = first.browser.scripts;
   await b.fire('startup');
+  assert.equal(b.browser.query.discarded, false);
+  assert.deepEqual(b.added, [{tab: 2, frames: [1], files: Array.from(first.browser.scripts[0].js)}]);
+  await b.workerEvent('activate');
+  assert.equal(b.added.length, 1);
+  assert.deepEqual(b.writes, []);
+});
+
+test('startup and activation never inject without both power and site access', async () => {
+  for (const [enabled, granted] of [[false, true], [true, false]]) {
+    const b = await background({enabled, granted, registered: true, tabs: [{id: 1, frames: [false]}]});
+    await b.workerEvent('activate');
+    await b.fire('startup');
+    assert.equal(b.browser.query, undefined);
+    assert.deepEqual(b.browser.scripts, []);
+    assert.equal(b.toolbar.text, 'OFF');
+  }
+});
+
+test('an update that kept an older script list refreshes it before the next startup', async () => {
+  const b = await background({enabled: true, granted: true, registered: true});
+  await b.fire('installed', {reason: 'update'});
+  assert(b.browser.scripts[0].js.includes('resolution.js'));
+  delete b.browser.query;
+  await b.fire('added', {origins: ['https://example.test/*']});
   assert.equal(b.browser.query, undefined);
+  await b.fire('startup');
+  assert.equal(b.browser.query.discarded, false);
 });
 
 test('an update replaces a registration that already lists the current scripts', async () => {
@@ -372,7 +420,6 @@ test('access that the popup asked for turns the effect on, other access does not
 });
 
 test('pages reach the model files only through a per-session address, not the extension ID', () => {
-  const manifest = JSON.parse(readFileSync(join(__dirname, '..', 'manifest.json'), 'utf8'));
   assert.notEqual(manifest.web_accessible_resources.length, 0);
   for (const entry of manifest.web_accessible_resources) assert.equal(entry.use_dynamic_url, true);
 });

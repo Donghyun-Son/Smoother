@@ -72,7 +72,9 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 
 // Pages that are already open get the scripts now, in the frames that do not have them.
 async function addToOpenTabs() {
-  for (const tab of await chrome.tabs.query({url: sites.origins, discarded: false})) {
+  const tabs = await chrome.tabs.query({url: sites.origins, discarded: false});
+  // A restored tab may still be waiting for document_idle. Let the others start independently.
+  await Promise.all(tabs.map(async tab => {
     try {
       const frames = await chrome.scripting.executeScript({target: {tabId: tab.id, allFrames: true},
         func: () => globalThis.SmootherLoaded === true});
@@ -81,10 +83,10 @@ async function addToOpenTabs() {
         await chrome.scripting.executeScript({target: {tabId: tab.id, frameIds: missing}, files: scripts});
       }
     } catch { /* A page that extensions may not touch, or a frame that has gone. */ }
-  }
+  }));
 }
 
-async function apply(renew = false) {
+async function apply({renew = false, checkTabs = false} = {}) {
   const [{interpolationEnabled}, granted, registered] = await Promise.all([
     chrome.storage.local.get({interpolationEnabled: false}),
     chrome.permissions.contains(sites),
@@ -105,23 +107,21 @@ async function apply(renew = false) {
     await chrome.storage.session.set({accessLost: true});
     await chrome.storage.local.set({interpolationEnabled: false});
   }
-  if (wanted) await chrome.storage.session.remove('accessLost');
-  // After an update, register anew rather than trust what the earlier version left. A
-  // registration that lists the same files but no longer reaches pages would otherwise stay,
-  // with the toolbar showing ON.
-  let present = registered.length > 0;
-  if (wanted && renew && present) {
-    await chrome.scripting.unregisterContentScripts({ids: [id]});
-    present = false;
-  }
-  if (wanted && !present) {
-    await chrome.scripting.registerContentScripts([{id, matches: sites.origins, js: scripts, allFrames: true,
-      matchOriginAsFallback: true, runAt: 'document_idle'}]);
-    await addToOpenTabs();
-  } else if (wanted && registered[0].js?.join() !== scripts.join()) {
-    await chrome.scripting.updateContentScripts([{id, js: scripts}]);
-    await addToOpenTabs();
-  } else if (!wanted && present) {
+  if (wanted) {
+    await chrome.storage.session.remove('accessLost');
+    // On update, replace even a matching registration that may no longer reach pages.
+    const changed = renew || registered[0]?.js?.join() !== scripts.join();
+    if (changed) {
+      const registration = {id, matches: sites.origins, js: scripts, allFrames: true,
+        matchOriginAsFallback: true, runAt: 'document_idle', persistAcrossSessions: true};
+      if (renew && registered.length) await chrome.scripting.unregisterContentScripts({ids: [id]});
+      if (renew || !registered.length) await chrome.scripting.registerContentScripts([registration]);
+      else await chrome.scripting.updateContentScripts([registration]);
+    }
+    // A saved registration covers future navigations. Restored pages can already have
+    // loaded with the previous script list, or before registration finished.
+    if (changed || checkTabs) await addToOpenTabs();
+  } else if (registered.length) {
     await chrome.scripting.unregisterContentScripts({ids: [id]});
   }
   await toolbarUpdate;
@@ -129,15 +129,14 @@ async function apply(renew = false) {
 
 // One change at a time: events can follow each other faster than a change completes.
 let pending = Promise.resolve();
-function sync(renew = false) {
-  pending = pending.then(() => apply(renew)).catch(error => console.warn('Smoother could not update its page scripts.', error));
+function sync(options) {
+  pending = pending.then(() => apply(options))
+    .catch(error => console.warn('Smoother could not update its page scripts.', error));
   return pending;
 }
 
-// An update can drop the registration or leave the earlier version's, which is replaced.
-// A restart can find access withdrawn.
-chrome.runtime.onInstalled.addListener(() => sync(true));
-chrome.runtime.onStartup.addListener(() => sync());
+chrome.runtime.onInstalled.addListener(() => sync({renew: true}));
+chrome.runtime.onStartup.addListener(() => sync({checkTabs: true}));
 chrome.permissions.onRemoved.addListener(() => sync());
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.interpolationEnabled) sync();
