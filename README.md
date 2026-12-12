@@ -22,7 +22,7 @@ The unit tests need only Node.js. GitHub Actions also runs them on every push to
 node --test tests/*.test.cjs
 ```
 
-The restart test, GPU model test and playback benchmark need `playwright-core` and Chrome for Testing. Set `RIFE_PLAYWRIGHT` to the path of `playwright-core`. The restart test registers the old script list in a temporary profile, updates the extension in place and checks that the restored tab responds. The back/forward cache test leaves a page and returns to it with the effect on and off, and checks that nothing logs an error meanwhile. The caption test shows a native caption track over the canvas output and compares the drawn cues with Chrome's own. The benchmark takes an MP4 file longer than 15 seconds.
+The restart test, GPU model test and playback benchmark need `playwright-core` and Chrome for Testing. Set `RIFE_PLAYWRIGHT` to the path of `playwright-core`. The restart test registers the old script list in a temporary profile, updates the extension in place and checks that the restored tab responds. The back/forward cache test leaves a page and returns to it with the effect on and off, and checks that nothing logs an error meanwhile. The benchmark takes an MP4 file longer than 15 seconds.
 
 ```bash
 node tests/restart.cjs <Chrome for Testing executable>
@@ -31,7 +31,6 @@ node tests/webgpu-vfg.cjs <Chrome for Testing executable> --vfg-small <bin file>
 node tests/webgpu-vfg.cjs <Chrome for Testing executable> --vfg-high <backbone file> <flow file>
 node tests/toolbar.cjs <SDR MP4 below 60 fps> <Chrome for Testing executable>
 node tests/bfcache.cjs <Chrome for Testing executable>
-node tests/captions.cjs <Chrome for Testing executable>
 ```
 
 ```bash
@@ -42,7 +41,7 @@ node tests/benchmark.cjs <MP4 file> <Chrome for Testing executable> --vfg-high <
 
 VFG benchmarks import the supplied files into a temporary profile and fail if playback falls back to RIFE.
 
-Set `SMOOTHER_BENCH_TARGET` to change the target FPS from 60, and `SMOOTHER_BENCH_MODES` to choose the output modes, for example `compatibility,lowLatency,canvas`. Each run also reports where an interpolated frame spends its time: CPU work before the GPU submit, the wait until the GPU finishes, the GPU time measured with timestamp queries, and the share of time the GPU spends on interpolation. For the canvas it reports the GPU time of each capture and render instead. `SMOOTHER_BENCH_HEADED=1` runs a visible full-screen window on the primary display instead of a headless one, and counts from a trace how often Chrome turns on NVIDIA super resolution and RTX HDR for the video on screen. Besides the lag behind the media clock, it measures how far the page's own video trails that clock, and reports the difference as the lag that the output adds. Only the benchmark's probe turns these measurements on.
+Set `SMOOTHER_BENCH_TARGET` to change the target FPS from 60, and `SMOOTHER_BENCH_MODES` to choose the output modes, for example `canvasVideo,lowLatency,compatibility`. Each run also reports where an interpolated frame spends its time: CPU work before the GPU submit, the wait until the GPU finishes, the GPU time measured with timestamp queries, and the share of time the GPU spends on interpolation. For the GPU stream it reports the GPU time of each capture and render instead. `SMOOTHER_BENCH_HEADED=1` runs a visible full-screen window on the primary display instead of a headless one, and counts from a trace how often Chrome turns on NVIDIA super resolution and RTX HDR for the video on screen. Besides the lag behind the media clock, it measures how far the page's own video trails that clock, and reports the difference as the lag that the output adds. Only the benchmark's probe turns these measurements on.
 
 The text of the interface is in `_locales`, in English and Korean. When you add or change a message, change it in both languages.
 
@@ -52,8 +51,7 @@ The text of the interface is in `_locales`, in English and Korean. When you add 
 
 - Interpolation starts off. Read the data notice in the popup, then press the power button. When Chrome asks, allow access to all sites so Smoother can find playing videos on pages and in embedded players. Press the button again to stop video detection and interpolation.
 - The default target is twice the original FPS. Where the display's refresh rate is no higher than the original FPS, the display cannot show more frames, and the original plays. At a playback speed other than 1×, the original FPS multiplied by the speed is what counts. A value that you set under **Target FPS** in the popup is followed whatever the refresh rate.
-- **Playback settings → Output method** is **Canvas** by default. Smoother draws each video frame once on the GPU and shows the originals and the in-between frames on a WebGPU canvas over the video, rendering each in-between frame at the size it is shown at, just before it is due. **Low latency** and **Compatibility** play the interpolated video in a second video element instead; Compatibility encodes it, which adds about 50 to 220 ms more. Where the canvas cannot be used, Compatibility plays it and the popup says why. Captions that the browser draws for the video appear over the canvas.
-- The canvas is not video to the graphics driver, so NVIDIA RTX Video Super Resolution and RTX Video HDR do not apply to it. **Canvas as video (experimental)** renders the same frames at the source size and plays them in a video element through `captureStream()`, without encoding; Chrome then turns on both for it as it does for the page's own video. It adds 0 to 20 ms over the canvas in our tests.
+- **Playback settings → Output method** is **GPU stream** by default. Smoother draws each video frame once on the GPU, renders each in-between frame there just before it is due, and plays the originals and in-between frames in a video element over the page's video, through a canvas's `captureStream()` and without encoding. Because the browser presents the result as video, NVIDIA RTX Video Super Resolution and RTX Video HDR apply to it as they do to the page's own video, and captions that the browser draws for the video appear on it. **Low latency** and **Compatibility** instead copy each frame through a 2D canvas into a VideoFrame; Compatibility encodes them, which adds about 50 to 230 ms more. Where the GPU stream cannot be used, Compatibility plays it and the popup says why.
 - When frames miss the display, Smoother first estimates motion at a lower resolution if the GPU is busy, then makes fewer frames per original, and only then plays the original.
 - Find the source resolution under **Playback details**. In **Playback settings → Maximum interpolation resolution**, 1080p allows up to 2,073,600 pixels per frame, including 1920×1080 and 1080×1920. A 2560×900 video exceeds that limit and plays as the original. The limit follows quality changes during playback and defaults to **2160p**. Above 4K, errors may occur, and the popup says so.
 - When the current tab shows interpolated video, the toolbar icon displays the measured output FPS in green, rounded to the nearest whole number. It shows **…** until the first measurement. Hover over the icon to compare the source and output FPS or see why interpolation is inactive.
@@ -76,7 +74,7 @@ If a model is missing, incompatible, fails to run or falls behind, Smoother trie
 
 In the [RTX 5090 playback test](benchmarks/rtx5090-vfg-playback.json) at 1080p, 29.97 to 59.94 fps, interpolation averaged 5.38 ms for Small, 6.74 ms for RIFE and 23.96 ms for High with a 640×384 graph. The 960×544 graph could not keep up on the same clip and playback switched to RIFE.
 
-In the [canvas output test](benchmarks/rtx5090-gpu-pipeline.json) on the same GPU at 29.97 to 59.94 fps, the canvas showed the picture 50 to 51 ms behind the page's own video for RIFE at 1080p and 4K, 55 ms for Small and 65 ms for High. The previous default, Compatibility output, added 100 to 120 ms at 1080p and about 270 ms at 4K or with High.
+In the [GPU stream test](benchmarks/rtx5090-canvas-video.json) on the same GPU with RIFE at 29.97 to 59.94 fps, the GPU stream showed the picture 37 ms behind the page's own video at 1080p and 42 ms at 4K; Compatibility output added 97 and 270 ms. A trace of a full-screen window showed Chrome turning on RTX Video Super Resolution and HDR for each of its 60 frames a second.
 
 ## Supported hardware
 

@@ -13,9 +13,10 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const near = (actual, expected, message) =>
   assert(Math.abs(actual - expected) < 1e-6, `${message}: ${actual} ≠ ${expected}`);
 
-// The page as canvas output sees it: a canvas with a WebGPU context on a device that records
-// what each draw samples, GPU frame handles of the kind gpu-frames.js makes, animation frames
-// that run when the test says so, and a source clock that runs with the system clock.
+// The page as the GPU stream sees it: a canvas with a WebGPU context on a device that records
+// what each draw samples, and whose captureStream() counts the frames asked for; GPU frame
+// handles of the kind gpu-frames.js makes; animation frames that run when the test says so;
+// and a source clock that runs with the system clock.
 function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playbackRate = 1, sourceStart = 10,
   visibility = 'visible', webgpu = true, aheadMs = 8, costMs = 0, capture = true} = {}) {
   let now = 0, timerId = 0, refreshes = 0, streamSource, current = 0;
@@ -123,7 +124,7 @@ function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playback
     get draws() {
       return submits.filter(s => s.views.length).map(s => ({at: s.at, pts: s.views[0].original ?? s.views[0].interpolated}));
     },
-    create: (outputMode = 'canvas', extra = {}) =>
+    create: (outputMode = 'canvasVideo', extra = {}) =>
       scope.YTRifeNativeOutput.create({...options, outputMode, ...extra}),
     get now() { return now; },
     tick(ms) {
@@ -142,16 +143,15 @@ function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playback
   };
 }
 
-test('canvas output configures a WebGPU canvas on the frames\' device and draws each frame by its source time', async () => {
+test('the GPU stream configures a WebGPU canvas on the frames\' device and draws each frame by its source time', async () => {
   const f = fixture(), sink = await f.create();
-  assert.equal(sink.stats().outputMode, 'canvas');
+  assert.equal(sink.stats().outputMode, 'canvasVideo');
   assert.equal(sink.stats().codec, 'WebGPU');
+  // The source size, which the <video> scales as the page's video would be.
   assert.deepEqual([f.canvas.width, f.canvas.height], [1920, 1080]);
   assert.deepEqual(f.canvas.contexts, ['webgpu']);
   assert.equal(f.context.configured.device, f.device);
   assert.equal(f.context.configured.format, 'bgra8unorm');
-  sink.resize(1280, 720);
-  assert.deepEqual([f.canvas.width, f.canvas.height], [1280, 720]);
   const pts = [10000000, 10016667, 10033333, 10050000];
   for (const time of pts) {
     const own = f.frames.original(time);
@@ -166,7 +166,7 @@ test('canvas output configures a WebGPU canvas on the frames\' device and draws 
   for (let n = 2; n <= 8; n++) f.refresh();
   assert.deepEqual(f.draws.map(draw => draw.pts), pts);
   f.draws.forEach((draw, i) => near(draw.at, (2 + i) * 1000 / 60, `frame ${i} drawn`));
-  assert.equal(sink.stats().presented, 4);
+  assert.equal(f.track.requests.length, 4);
   assert.equal(sink.stats().baseLeadMs, Math.max(30, 1000 / 30 - 1000 / 60 + 10));
 });
 
@@ -258,21 +258,9 @@ test('the time an interpolated frame takes to render lengthens the wait; an orig
   assert.equal(plain.stats().leadMs, plain.stats().baseLeadMs);
 });
 
-test('onPresented reports each drawn frame with the refresh it is expected to reach the screen at', async () => {
-  const f = fixture(), sink = await f.create();
-  sink.write(f.frames.original(10000000), 10000000, 16667);
-  f.refresh(); f.refresh();
-  assert.equal(f.presentations.length, 1);
-  const [shown] = f.presentations;
-  assert.equal(shown.pts, 10000000);
-  near(shown.expectedDisplayTime, 3 * 1000 / 60, 'the refresh after the draw');
-  assert.equal(shown.presented, 1);
-  assert(sink.stats().lagMs > 0);
-});
-
-test('canvas output falls back to compatibility without GPU frames, a canvas or WebGPU', async () => {
+test('the GPU stream falls back to compatibility without GPU frames, a canvas or WebGPU', async () => {
   for (const extra of [{frames: null}, {canvas: null}]) {
-    const f = fixture(), sink = await f.create('canvas', extra);
+    const f = fixture(), sink = await f.create('canvasVideo', extra);
     assert.equal(sink.stats().outputMode, 'compatibility');
     assert.equal(sink.stats().outputFallback, text()('fallbackCanvasUnsupported'));
     sink.close();
@@ -295,6 +283,8 @@ test('close and abort release queued frames, timers and animation frames', async
   assert(!f.animationPending);
   assert.equal(f.timers.size, 0);
   assert(f.context.unconfigured);
+  assert(f.track.stopped);
+  assert.equal(f.video.srcObject, null);
 });
 
 test('streamed to a video, each drawing asks the canvas stream for a frame, and the video says what was shown', async () => {

@@ -62,8 +62,6 @@
       fragment: {module, entryPoint: 'fs', targets: [{format: 'rgba8unorm'}]}});
     const sampler = device.createSampler({magFilter: 'linear', minFilter: 'linear'});
     const slots = gpu.createRing(ringSize).map(({view}, index) => ({index, view, refs: 0}));
-    // Interpolated frames render at the size they are shown at, up to the source size.
-    let outWidth = width, outHeight = height;
     const pool = [];
     let closed = false, captured = 0, skipped = 0;
     // Settles once the last asynchronous render was submitted; null while none is pending.
@@ -117,18 +115,18 @@
     }
 
     function acquireOutput() {
-      const free = pool.find(entry => !entry.busy && entry.width === outWidth && entry.height === outHeight);
+      const free = pool.find(entry => !entry.busy);
       if (free) { free.busy = true; return free; }
-      const texture = device.createTexture({size: [outWidth, outHeight], format,
+      // Interpolated frames render at the source size, as the originals in the ring are.
+      const texture = device.createTexture({size: [width, height], format,
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING});
-      const entry = {texture, view: texture.createView(), width: outWidth, height: outHeight, busy: true};
+      const entry = {texture, view: texture.createView(), busy: true};
       pool.push(entry);
       return entry;
     }
-    // A texture of another size, after a resize, is not kept.
     function releaseOutput(entry) {
       entry.busy = false;
-      if (closed || entry.width !== outWidth || entry.height !== outHeight || pool.length > 8) {
+      if (closed || pool.length > 8) {
         pool.splice(pool.indexOf(entry), 1);
         entry.texture.destroy();
       }
@@ -220,7 +218,6 @@
         const gap = steps >= 1 && Math.abs(ratio - steps) < 0.01 ? inputPeriodMs - framePeriodMs : inputPeriodMs;
         return Math.max(30, gap + cost.high() + 10);
       },
-      resize(w, h) { outWidth = w; outHeight = h; },
       // Rendered interpolated frames and their GPU time, for the interpolation time readout.
       timing: cost.totals,
       stats: () => ({captured, skipped, ring: slots.length, inUse: slots.filter(slot => slot.refs).length,

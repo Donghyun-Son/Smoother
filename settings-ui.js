@@ -71,7 +71,7 @@
       el.value = String(selected[key]);
       showResolutionWarning(selected[key]);
     } else {
-      selected[key] = el.value = ['lowLatency', 'compatibility', 'canvasVideo'].includes(value) ? value : 'canvas';
+      selected[key] = el.value = ['lowLatency', 'compatibility'].includes(value) ? value : 'canvasVideo';
     }
     el.disabled = false;
   }
@@ -134,7 +134,7 @@
       if (changes[key]) showSetting(key, changes[key].newValue);
     }
   });
-  chrome.storage.local.get({targetFps: 'auto', interpolationEngine: 'rife', outputMode: 'canvas', alignFps: true,
+  chrome.storage.local.get({targetFps: 'auto', interpolationEngine: 'rife', outputMode: 'canvasVideo', alignFps: true,
     skipResolution: SmootherResolution.defaultLimit}).then(prefs => {
     if (saved === undefined) show(prefs.targetFps);
     for (const key of Object.keys(controls)) {

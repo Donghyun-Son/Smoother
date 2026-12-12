@@ -236,7 +236,6 @@ function render(state) {
   byId('interpolation').textContent = state.interpolationMs == null ? t('measuring') : t('msPerFrame', state.interpolationMs.toFixed(1));
   byId('generated').textContent = t('frameCount', state.generated.toLocaleString());
   byId('codec').textContent = state.outputMode === 'lowLatency' ? t('outputLowLatency')
-    : state.outputMode === 'canvas' ? t('outputCanvas') : state.outputMode === 'canvasVideo' ? t('outputCanvasVideo')
-    : t('outputCompatibility', state.codec);
+    : state.outputMode === 'canvasVideo' ? t('outputCanvasVideo') : t('outputCompatibility', state.codec);
   byId('delay').textContent = Number.isFinite(state.lagMs) ? Math.round(state.lagMs) + ' ms' : t('measuring');
 }

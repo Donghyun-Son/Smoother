@@ -241,13 +241,10 @@
     "message": "Low latency"
   },
   "outputCanvasVideoOption": {
-    "message": "Canvas as video (experimental)"
+    "message": "GPU stream (default)"
   },
   "outputCanvasVideo": {
-    "message": "Canvas · stream to video"
-  },
-  "outputCanvasOption": {
-    "message": "Canvas (default)"
+    "message": "GPU stream"
   },
   "targetFps": {
     "message": "Target FPS"
@@ -335,9 +332,6 @@
   "outputCompatibility": {
     "message": "Compatibility · $1",
     "description": "$1 is a codec, such as avc1.42e02a."
-  },
-  "outputCanvas": {
-    "message": "Canvas · WebGPU"
   },
   "backendPreparing": {
     "message": "Preparing"
@@ -517,11 +511,11 @@
     "message": "This browser does not support the low-latency track, so compatibility output is used."
   },
   "fallbackCanvasFailed": {
-    "message": "The canvas output could not be opened, so compatibility output is used. $1",
+    "message": "The GPU stream could not be opened, so compatibility output is used. $1",
     "description": "$1 is the message of the failure."
   },
   "fallbackCanvasUnsupported": {
-    "message": "Canvas output is unavailable in this browser or player, so compatibility output is used."
+    "message": "The GPU stream is unavailable in this browser or with this model, so compatibility output is used."
   },
   "webcodecsUnavailable": {
     "message": "WebCodecs or Media Source Extensions is unavailable in this browser."
@@ -557,13 +551,13 @@
     "message": "Low-latency video track playback error"
   },
   "canvasUnavailable": {
-    "message": "The canvas output cannot be opened in this environment."
+    "message": "The GPU stream cannot be opened in this environment."
   },
   "canvasFrameTooLarge": {
-    "message": "A frame at this resolution exceeds the canvas output queue's 96 MiB limit."
+    "message": "A frame at this resolution exceeds the GPU stream queue's limit."
   },
   "canvasContextFailed": {
-    "message": "Cannot create a 2D drawing context on the output canvas."
+    "message": "Cannot create a WebGPU context on the output canvas."
   },
   "effectOff": {
     "message": "Interpolation off"

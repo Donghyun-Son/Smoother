@@ -559,13 +559,13 @@
       if (this.disposed) return;
       this.engine = engine;
       this.timingBase = engine.timing?.() ?? null;
-      // A canvas output draws into a canvas next to the output <video>, which stays for its fallback.
-      const gpuOutput = outputMode === 'canvas' || outputMode === 'canvasVideo';
+      // The GPU output draws on a hidden canvas, which the output <video> plays as a stream.
+      const gpuOutput = outputMode === 'canvasVideo';
       this.view = NativeRifePresentation.create(this.source, resumeIfUncovered, controls,
-        gpuOutput ? {surface: 'canvas'} : undefined);
+        gpuOutput ? {canvas: true} : undefined);
       this.video = this.view.video;
-      // The canvas shows GPU-resident frames: originals drawn once into a ring of textures, and
-      // interpolated frames rendered there just before they are due.
+      // GPU-resident frames: originals drawn once into a ring of textures, and interpolated
+      // frames rendered there just before they are due.
       if (gpuOutput && engine.gpu && globalThis.SmootherGpuFrames) {
         try {
           this.frames = SmootherGpuFrames.create({engine, video: this.source, width, height});
@@ -582,9 +582,7 @@
       const outputInfo = out.stats();
       this.outputMode = outputInfo.outputMode || 'compatibility';
       this.outputFallback = outputInfo.outputFallback;
-      // canvasVideo draws on the hidden canvas and shows the <video> that plays its stream.
-      if (this.view.canvas) this.view.setSurface(this.outputMode === 'canvas' ? 'canvas' : 'video');
-      if (this.outputMode !== 'canvas' && this.outputMode !== 'canvasVideo') {
+      if (this.outputMode !== 'canvasVideo') {
         this.frames?.close();
         this.frames = null;
       }
@@ -595,8 +593,6 @@
         this.rgbSurface = new OffscreenCanvas(width, height);
         this.rgbContext = this.rgbSurface.getContext('2d', {alpha: false, colorSpace: 'srgb'});
         if (!this.rgbContext) throw Error(t('colorConversionFailed'));
-      } else {
-        this.fitPresentation();
       }
       if (this.outputMode === 'compatibility') this.video.playbackRate = this.source.playbackRate;
       this.outputStarted = performance.now();
@@ -744,19 +740,11 @@
         this.observePresentation(performance.now(), this.out.stats().presented);
         this.watchForPresentation();
       };
-      // The canvas output counts the frames it draws; the output <video> reports its own.
-      if (this.outputMode === 'canvas') {
-        if (typeof requestAnimationFrame === 'function') this.showRequest = requestAnimationFrame(observe);
-      } else if (this.video.requestVideoFrameCallback) {
-        this.showRequest = this.video.requestVideoFrameCallback(observe);
-      }
+      if (this.video.requestVideoFrameCallback) this.showRequest = this.video.requestVideoFrameCallback(observe);
     }
 
     cancelShowRequest() {
-      if (this.showRequest != null) {
-        if (this.outputMode === 'canvas') cancelAnimationFrame(this.showRequest);
-        else this.video.cancelVideoFrameCallback(this.showRequest);
-      }
+      if (this.showRequest != null) this.video.cancelVideoFrameCallback(this.showRequest);
       this.showRequest = null;
     }
 
@@ -764,7 +752,7 @@
       if (!(total > (this.observed || 0))) return;
       this.lastPresentation = now;
       this.observed = total;
-      if (!this.shown && total >= 3 && this.generated > 0 && (this.outputMode === 'canvas' || this.video.readyState >= 2)) {
+      if (!this.shown && total >= 3 && this.generated > 0 && this.video.readyState >= 2) {
         this.view.show();
         this.shown = true;
         this.cancelShowRequest();
@@ -777,7 +765,6 @@
       probeRefresh(performance.now());
       if (!this.out) return;
       this.view.position();
-      this.fitPresentation();
       const now = performance.now();
       // A single interaction can reveal the controls for 3.2 seconds. Only stop
       // producing output when the original stays in front beyond that interval.
@@ -827,23 +814,6 @@
         if (this.retryWithRife(t('vfgOverloaded'))) return;
         conclude(this, 'original', t('originalTooSlow'));
       }
-    }
-
-    // Interpolated frames render at the size they are shown at, never above the source's.
-    fitPresentation() {
-      // A stream keeps the source size, so that the <video> scales it up as the page's video
-      // would be, and the driver's video processing sees the same picture.
-      if (!this.frames || !this.out?.resize || this.outputMode !== 'canvas') return;
-      const w = this.source.videoWidth, h = this.source.videoHeight;
-      const rect = this.source.getBoundingClientRect();
-      const dpr = globalThis.devicePixelRatio || 1;
-      const scale = Math.min(1, Math.max(rect.width * dpr / w, rect.height * dpr / h)) || 1;
-      const size = [Math.max(2, Math.round(w * scale)), Math.max(2, Math.round(h * scale))];
-      const [shownWidth, shownHeight] = this.presentationSize ?? [0, 0];
-      if (Math.abs(size[0] - shownWidth) <= shownWidth * 0.02 && Math.abs(size[1] - shownHeight) <= shownHeight * 0.02) return;
-      this.presentationSize = size;
-      this.frames.resize(...size);
-      this.out.resize(...size);
     }
 
     // Frames that miss their refresh, or falling behind the source, call for less work. Where
@@ -1006,7 +976,7 @@
     if (session) stop();
     if (controls.blocked) return report('original', t('presentationBlocked'));
     const outputAvailable = (outputMode === 'lowLatency' && YTRifeNativeOutput.supportsDirect()) ||
-      ((outputMode === 'canvas' || outputMode === 'canvasVideo') && globalThis.NativeRifeCanvasOutput?.supported() === true) ||
+      (outputMode === 'canvasVideo' && globalThis.NativeRifeCanvasOutput?.supported() === true) ||
       (globalThis.VideoEncoder && globalThis.MediaSource);
     if (!globalThis.VideoFrame || !navigator.gpu || !source.requestVideoFrameCallback || !outputAvailable) {
       return report('error', t(isSecureContext ? 'apiUnavailable' : 'insecureContext'));
@@ -1055,7 +1025,7 @@
       reply(true);
     }
   });
-  const defaults = {interpolationEnabled: false, targetFps: 'auto', alignFps: true, outputMode: 'canvas',
+  const defaults = {interpolationEnabled: false, targetFps: 'auto', alignFps: true, outputMode: 'canvasVideo',
     interpolationEngine: 'rife', vfgRevision: null, skipResolution: SmootherResolution.defaultLimit, disabledSites: []};
   function applySettings(prefs) {
     if ('disabledSites' in prefs) {
@@ -1069,7 +1039,7 @@
     if ('targetFps' in prefs) targetPreference = validTarget(prefs.targetFps);
     if ('alignFps' in prefs) alignFps = prefs.alignFps !== false;
     if ('outputMode' in prefs) {
-      outputMode = ['lowLatency', 'compatibility', 'canvasVideo'].includes(prefs.outputMode) ? prefs.outputMode : 'canvas';
+      outputMode = ['lowLatency', 'compatibility'].includes(prefs.outputMode) ? prefs.outputMode : 'canvasVideo';
     }
     const nextEngine = 'interpolationEngine' in prefs
       ? (['vfg-small', 'vfg-high'].includes(prefs.interpolationEngine) ? prefs.interpolationEngine : 'rife')

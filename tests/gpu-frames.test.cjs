@@ -112,23 +112,6 @@ test('an interpolated frame keeps its inputs until it renders, renders once, and
   assert(!output.destroyed);
 });
 
-test('interpolated frames render at the size they are shown at, and textures of an old size are not kept', () => {
-  const s = setup({ringSize: 4});
-  const a = s.frames.capture(1000), b = s.frames.capture(2000);
-  const first = s.frames.interpolated(a, b, 1500, 0.5);
-  first.prepare();
-  assert.deepEqual([...s.textures.find(t => t.format === 'bgra8unorm').size], [1920, 1080]);
-  s.frames.resize(1280, 720);
-  const second = s.frames.interpolated(a, b, 1750, 0.75);
-  second.prepare();
-  const outputs = s.textures.filter(t => t.format === 'bgra8unorm');
-  assert.deepEqual(outputs.map(t => [...t.size]), [[1920, 1080], [1280, 720]]);
-  first.close();
-  assert(outputs[0].destroyed);
-  second.close();
-  assert(!outputs[1].destroyed);
-});
-
 test('an engine that submits asynchronously gets its renders one at a time, in order', async () => {
   const s = setup({async: true, ringSize: 4});
   const a = s.frames.capture(1000), b = s.frames.capture(2000);

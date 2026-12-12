@@ -75,7 +75,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
       const handle = (timestamp, extra = {}) => ({timestamp, closed: false, ...extra,
         retain(ts) { return handle(ts, extra); },
         close() { assert(!this.closed, 'handle closed twice'); this.closed = true; }});
-      const state = {options, captures: [], mids: [], resized: [], closed: false, device: {},
+      const state = {options, captures: [], mids: [], closed: false, device: {},
         capture(ts) { const h = handle(ts); this.captures.push(h); return h; },
         interpolated(a, b, ts, fraction) {
           assert(!a.closed && !b.closed);
@@ -83,7 +83,6 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
           this.mids.push(h);
           return h;
         },
-        resize(w, h) { this.resized.push([w, h]); },
         timing() { return {count: this.mids.length, totalMs: this.mids.length * 2}; },
         // faults.renderMs: the GPU time each render takes, which tells a busy GPU from a slow display.
         stats() {
@@ -161,7 +160,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
   context.NativeRifePresentation = {...context.NativeRifePresentation, create(_, onAvailable, controls, options) {
     let covered = false;
     const view = {
-      ...(options?.surface === 'canvas' && {canvas: {}, surface: 'canvas', setSurface(name) { this.surface = name; }}),
+      ...(options?.canvas && {canvas: {}}),
       video: {
         readyState: 2, probe: null,
         requestVideoFrameCallback(fn) { this.probe = fn; return 1; },
@@ -209,6 +208,12 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
       assert.equal(animations.size, 0, 'the refresh measurement should finish');
     },
     advance(ms) { clock += ms; },
+    // The output <video> presents a frame: its frame callback runs once.
+    reveal() {
+      const video = outputs.at(-1)?.video, probe = video?.probe;
+      if (video) video.probe = null;
+      probe?.();
+    },
     frame(us, count = 1) {
       source.currentTime = us / 1e6;
       frameNumber += count;
@@ -923,41 +928,46 @@ test('the automatic target plays the original where the display has no room for 
   assert(fixed.inferences.length > 0);
 });
 
-test('canvas output draws into the view\'s canvas and appears once frames are drawn', async () => {
-  const p = await player(60, {outputMode: 'canvas'}, true, {hz: 120});
+test('the GPU stream draws on the view\'s hidden canvas and appears once its <video> presents frames', async () => {
+  const p = await player(60, {}, true, {hz: 120});
   p.faults.gpu = true;
   for (let i = 0; i < 15; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
   const view = p.views.at(-1), options = p.outputs[0];
-  assert.equal(options.outputMode, 'canvas');
+  // The GPU stream is the default.
+  assert.equal(options.outputMode, 'canvasVideo');
   assert.equal(options.canvas, view.canvas);
-  assert.equal(view.surface, 'canvas');
-  assert.equal(p.status().outputMode, 'canvas');
+  assert.equal(p.status().outputMode, 'canvasVideo');
   assert.equal(p.status().lagMs, 20);
   assert.equal(p.status().kind, 'warming');
-  // The output <video> plays nothing here, so an animation frame checks the count of drawn frames.
-  assert.equal(options.video.probe, null);
-  p.refresh();
+  // The <video> plays the stream, so its own frame callback shows when output begins.
+  const probe = options.video.probe;
+  options.video.probe = null;
+  probe();
   assert.equal(p.status().kind, 'running');
   assert(view.shown);
 
-  // Where the canvas output falls back to the encoder, the <video> is displayed and watched instead.
-  const fallback = await player(60, {outputMode: 'canvas'}, true, {hz: 120});
+  // Where the stream cannot start, compatibility output plays in the same <video>.
+  const fallback = await player(60, {}, true, {hz: 120});
   fallback.faults.gpu = true;
   fallback.faults.canvasFallback = true;
   for (let i = 0; i < 15; i++) { fallback.frame(Math.round(i * 1e6 / 30)); await settle(); }
   assert.equal(fallback.status().outputMode, 'compatibility');
-  assert.equal(fallback.views.at(-1).surface, 'video');
+  assert.equal(fallback.gpuFrames[0].closed, true);
   assert.equal(typeof fallback.outputs[0].video.probe, 'function');
 
-  // Other modes never make a canvas.
+  // Other modes never make a canvas, and the removed canvas method plays the GPU stream.
   const plain = await player(60, {outputMode: 'lowLatency'});
   for (let i = 0; i < 15; i++) { plain.frame(Math.round(i * 1e6 / 30)); await settle(); }
   assert.equal(plain.views.at(-1).canvas, undefined);
   assert.equal(plain.outputs[0].canvas, undefined);
+  const old = await player(60, {outputMode: 'canvas'}, true, {hz: 120});
+  old.faults.gpu = true;
+  for (let i = 0; i < 15; i++) { old.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  assert.equal(old.outputs[0].outputMode, 'canvasVideo');
 });
 
 test('a GPU engine captures each frame into the ring once and leaves interpolation to the output', async () => {
-  const p = await player(60, {outputMode: 'canvas'}, true, {hz: 120});
+  const p = await player(60, {}, true, {hz: 120});
   p.faults.gpu = true;
   for (let i = 0; i < 15; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
   const gpu = p.gpuFrames[0];
@@ -970,30 +980,12 @@ test('a GPU engine captures each frame into the ring once and leaves interpolati
   assert(gpu.mids.length > 0 && gpu.mids.every(mid => mid.fraction > 0 && mid.fraction < 1));
   // Playback closes what it made once written; the output keeps its own references.
   assert(gpu.mids.every(mid => mid.closed));
-  assert.deepEqual(gpu.resized[0], [64, 64]);
-  assert.equal(p.status().outputMode, 'canvas');
   p.change('interpolationEnabled', false);
   assert(gpu.closed);
 });
 
-test('the canvas streamed to a video renders GPU frames at the source size and shows the <video>', async () => {
-  const p = await player(60, {outputMode: 'canvasVideo'}, true, {hz: 120});
-  p.faults.gpu = true;
-  for (let i = 0; i < 15; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
-  const view = p.views.at(-1), gpu = p.gpuFrames[0];
-  assert.equal(p.outputs[0].outputMode, 'canvasVideo');
-  assert.equal(p.outputs[0].canvas, view.canvas);
-  assert.equal(view.surface, 'video');
-  assert.equal(p.status().outputMode, 'canvasVideo');
-  assert(gpu.mids.length > 0);
-  // Nothing scales the frames down: the <video> scales the stream as the page's video would be.
-  assert.deepEqual(gpu.resized, []);
-  // The <video> plays the stream, so its own frame callback shows when output begins.
-  assert.equal(typeof p.outputs[0].video.probe, 'function');
-});
-
 test('an overloaded GPU lowers the flow resolution, then the multiple', async () => {
-  const p = await player(120, {outputMode: 'canvas'}, true, {hz: 240});
+  const p = await player(120, {}, true, {hz: 240});
   p.faults.gpu = true;
   p.faults.renderMs = 40;
   let us = 0;
@@ -1001,7 +993,7 @@ test('an overloaded GPU lowers the flow resolution, then the multiple', async ()
     for (let i = 0; i < count; i++) { us += 1e6 / 30; p.frame(Math.round(us)); await settle(); }
   };
   await feed(20);
-  p.refresh();
+  p.reveal();
   assert.equal(p.status().kind, 'running');
   const engine = p.engines[0];
   // Frames that miss their refresh: the output drops far more than a tenth of what it was given.
@@ -1021,7 +1013,7 @@ test('an overloaded GPU lowers the flow resolution, then the multiple', async ()
 });
 
 test('frames missed with an idle GPU make fewer frames per original without lowering the flow resolution', async () => {
-  const p = await player(120, {outputMode: 'canvas'}, true, {hz: 240});
+  const p = await player(120, {}, true, {hz: 240});
   p.faults.gpu = true;
   p.faults.renderMs = 1;
   let us = 0;
@@ -1029,7 +1021,7 @@ test('frames missed with an idle GPU make fewer frames per original without lowe
     for (let i = 0; i < count; i++) { us += 1e6 / 30; p.frame(Math.round(us)); await settle(); }
   };
   await feed(20);
-  p.refresh();
+  p.reveal();
   const engine = p.engines[0];
   for (let i = 0; i < 2; i++) {
     p.faults.dropped = (p.faults.dropped ?? 0) + 1000;
@@ -1042,7 +1034,7 @@ test('frames missed with an idle GPU make fewer frames per original without lowe
 });
 
 test('missed refreshes at 2x with nothing cheaper left do not end interpolation by themselves', async () => {
-  const p = await player(60, {outputMode: 'canvas'}, true, {hz: 240});
+  const p = await player(60, {}, true, {hz: 240});
   p.faults.gpu = true;
   p.faults.renderMs = 1;
   let us = 0;
@@ -1050,7 +1042,7 @@ test('missed refreshes at 2x with nothing cheaper left do not end interpolation 
     for (let i = 0; i < count; i++) { us += 1e6 / 30; p.frame(Math.round(us)); await settle(); }
   };
   await feed(20);
-  p.refresh();
+  p.reveal();
   for (let i = 0; i < 4; i++) {
     p.faults.dropped = (p.faults.dropped ?? 0) + 1000;
     p.advance(1001);

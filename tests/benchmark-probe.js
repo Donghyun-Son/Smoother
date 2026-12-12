@@ -16,7 +16,7 @@
   globalThis.NativeRifePresentation = {...presentation, create(...args) {
     const view = presentation.create(...args);
     const mark = running => { document.documentElement.dataset.ytRifeState = running ? 'running' : 'original'; };
-    // Everything else, the canvas surface included, comes from the view itself.
+    // Everything else, the hidden canvas included, comes from the view itself.
     return Object.create(view, {
       show: {value() { view.show(); mark(true); }},
       hide: {value() { view.hide(); mark(false); }},
@@ -31,18 +31,17 @@
     if (message?.type === 'rife-benchmark-counters') reply(counters?.());
   });
   globalThis.YTRifeNativeOutput = {...original, async create(options) {
-    // A canvas reports each frame it draws; the other outputs are observed through their video.
+    // The GPU stream reports which drawing each frame of its video showed.
     let drawn = null;
     const output = await original.create({...options, onPresented: info => drawn?.(info)});
     const {video, signal} = options;
     const source = options.sourceVideo || document.querySelector('video');
     const mode = output.stats().outputMode;
-    // The canvas streamed to a video also reports the drawing each video frame showed.
-    const direct = mode === 'lowLatency', canvas = mode === 'canvas', drawing = canvas || mode === 'canvasVideo';
+    const direct = mode === 'lowLatency', drawing = mode === 'canvasVideo';
     counters = () => {
       const stats = output.stats();
       const sourceQuality = source.getVideoPlaybackQuality();
-      const outputQuality = canvas ? {totalVideoFrames: stats.presented, droppedVideoFrames: 0} : video.getVideoPlaybackQuality();
+      const outputQuality = video.getVideoPlaybackQuality();
       return {time: performance.now(), sourceDropped: sourceQuality.droppedVideoFrames,
         submitted: stats.submitted, sinkDropped: stats.dropped, outputTotal: outputQuality.totalVideoFrames, outputDropped: outputQuality.droppedVideoFrames};
     };

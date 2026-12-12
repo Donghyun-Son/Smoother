@@ -2,7 +2,7 @@
 
 // node tests/benchmark.cjs <MP4> <Chrome for Testing> [before-extension-dir | --vfg-small file.bin file.json | --vfg-high backbone.onnx flow.onnx]
 // SMOOTHER_BENCH_TARGET sets the target FPS (default 60). SMOOTHER_BENCH_MODES lists the output modes to run,
-// comma-separated (default canvas,lowLatency,compatibility). SMOOTHER_BENCH_HEADED=1 runs a visible
+// comma-separated (default canvasVideo,lowLatency,compatibility). SMOOTHER_BENCH_HEADED=1 runs a visible
 // full-screen window on the primary display, where the browser presents video through the GPU's video
 // processor and its own color profile (so RTX Video Super Resolution and HDR can apply), and counts
 // how often Chrome turns them on for the picture on screen.
@@ -27,7 +27,7 @@ const size = statSync(file).size;
 const warmup = 4, duration = 8;
 const headed = process.env.SMOOTHER_BENCH_HEADED === '1';
 const targetFps = Number(process.env.SMOOTHER_BENCH_TARGET || 60);
-const modes = (process.env.SMOOTHER_BENCH_MODES || 'canvas,lowLatency,compatibility').split(',').map(mode => mode.trim()).filter(Boolean);
+const modes = (process.env.SMOOTHER_BENCH_MODES || 'canvasVideo,lowLatency,compatibility').split(',').map(mode => mode.trim()).filter(Boolean);
 if (!(targetFps >= 1 && targetFps <= 240)) throw new Error('SMOOTHER_BENCH_TARGET must be between 1 and 240.');
 const server = createServer((req, res) => {
   if (req.url !== '/clip.mp4') {

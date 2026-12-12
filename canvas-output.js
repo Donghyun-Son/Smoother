@@ -1,8 +1,10 @@
-// Present GPU-resident frames on a WebGPU canvas in the presentation host. Originals are ring
-// textures that each video frame was drawn into once; interpolated frames are rendered into
-// textures just before they are due (gpu-frames.js). The queue and refresh timing are the
-// low-latency track's, so nothing is encoded or decoded, and no media element stands between
-// a frame and the screen: a frame drawn in an animation frame shows at the next refresh.
+// Play GPU-resident frames as video. Originals are ring textures that each video frame was
+// drawn into once; interpolated frames are rendered into textures just before they are due
+// (gpu-frames.js). Each due frame is drawn on a hidden WebGPU canvas, and the canvas's
+// captureStream() plays in the output <video>, one frame per drawing and with no encoder. The
+// queue and refresh timing are the low-latency track's. Because the browser presents the
+// result as video, the graphics driver's video processing, such as NVIDIA RTX Video Super
+// Resolution and RTX Video HDR, applies as it does to the page's own video.
 (() => {
   'use strict';
   const t = SmootherText;
@@ -25,21 +27,17 @@
   }
 
   // frames: the session's GPU frames (gpu-frames.js), whose device the canvas uses and whose
-  // handles are what playback writes here.
-  //
-  // With stream: 'capture', the canvas is not shown itself: every drawing becomes a frame of
-  // canvas.captureStream() on `video`, so that the browser and the graphics driver present it
-  // as video, which lets them apply video processing such as RTX Video Super Resolution and HDR.
-  function create({canvas, frames, sourceVideo, width, height, fps, inputFps, playbackRate = 1, signal, onError,
-    onPresented, stream = null, video = null}) {
+  // handles are what playback writes here. The canvas keeps the source size, so that the
+  // <video> scales the picture as the page's video would be, and the driver sees the same.
+  function create({canvas, video, frames, sourceVideo, width, height, fps, inputFps, playbackRate = 1, signal, onError,
+    onPresented}) {
     signal?.throwIfAborted();
-    if (!supported() || !canvas || !frames?.device || !sourceVideo || !(playbackRate > 0) ||
-        (stream && (!video || typeof canvas.captureStream !== 'function'))) {
+    if (!supported() || !canvas || !video || typeof canvas.captureStream !== 'function' || !frames?.device ||
+        !sourceVideo || !(playbackRate > 0)) {
       throw Error(t('canvasUnavailable'));
     }
     const device = frames.device;
-    let context, pipeline, sampler, presented = 0, lagMs = null;
-    let captured = null, track = null, shownCallback = null;
+    let context, pipeline, sampler, captured = null, track = null, shownCallback = null, presented = 0, lagMs = null;
     // Recent drawings, to tell which one a frame of the video showed.
     const drawn = [];
     const groups = new WeakMap();
@@ -67,10 +65,8 @@
       return bound;
     }
     // The core hands over a frame at the refresh, or from a timer while animation frames have
-    // stopped, after its work was submitted. The queue runs that work before this draw. A
-    // drawing in an animation frame reaches the screen with the next refresh; a timer has no
-    // refresh to go by, so assume the one after a full period from now.
-    function draw(frame, {refreshTime, refreshMs}) {
+    // stopped, after its work was submitted; the queue runs that work before this drawing.
+    function draw(frame) {
       const encoder = device.createCommandEncoder();
       const pass = encoder.beginRenderPass({colorAttachments: [{
         view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1]
@@ -80,22 +76,12 @@
       pass.draw(3);
       pass.end();
       device.queue.submit([encoder.finish()]);
-      const now = performance.now();
-      if (track) {
-        track.requestFrame();
-        drawn.push({now, pts: frame.timestamp, sourceMs: sourceVideo.currentTime * 1000});
-        if (drawn.length > 32) drawn.shift();
-        return;
-      }
-      presented++;
-      const expectedDisplayTime = (refreshTime ?? now) + refreshMs;
-      // The same estimate as the track's: how far the picture trails the audio when it
-      // reaches the screen, in milliseconds of the system clock.
-      lagMs = Math.max(0, sourceVideo.currentTime * 1000 - frame.timestamp / 1000 +
-        (expectedDisplayTime - now) * playbackRate);
-      onPresented?.({pts: frame.timestamp, now, expectedDisplayTime, presented});
+      track.requestFrame();
+      drawn.push({now: performance.now(), pts: frame.timestamp, sourceMs: sourceVideo.currentTime * 1000});
+      if (drawn.length > 32) drawn.shift();
     }
-    // A frame of the captured stream on screen: the latest drawing before it was presented.
+    // A frame of the stream on screen: the latest drawing before it was presented. The lag is
+    // how far the picture trails the audio when it reaches the screen, as the track's is.
     function shown(now, meta) {
       shownCallback = video.requestVideoFrameCallback(shown);
       presented = meta.presentedFrames;
@@ -104,12 +90,9 @@
       lagMs = Math.max(0, source.sourceMs - source.pts / 1000 + (meta.expectedDisplayTime - source.now) * playbackRate);
       onPresented?.({pts: source.pts, now, expectedDisplayTime: meta.expectedDisplayTime, presented});
     }
-    function resize(w, h) {
-      if (canvas.width !== w) canvas.width = w;
-      if (canvas.height !== h) canvas.height = h;
-    }
     try {
-      resize(width, height);
+      canvas.width = width;
+      canvas.height = height;
       context = canvas.getContext('webgpu');
       // A canvas that already has a context of another kind has no WebGPU context.
       if (!context) throw Error(t('canvasContextFailed'));
@@ -119,25 +102,22 @@
       pipeline = device.createRenderPipeline({layout: 'auto', vertex: {module, entryPoint: 'vs'},
         fragment: {module, entryPoint: 'fs', targets: [{format}]}});
       sampler = device.createSampler({magFilter: 'linear', minFilter: 'linear'});
-      if (stream) {
-        // Frames only when a drawing asks for one, so the stream follows the pacing here.
-        captured = canvas.captureStream(0);
-        [track] = captured.getVideoTracks();
-        if (!track?.requestFrame) throw Error(t('canvasUnavailable'));
-        video.muted = true;
-        video.playsInline = true;
-        video.srcObject = captured;
-        video.defaultPlaybackRate = video.playbackRate = 1;
-        shownCallback = video.requestVideoFrameCallback(shown);
-        video.play().catch(error => paced.fail(error));
-      }
+      // Frames only when a drawing asks for one, so the stream follows the pacing here.
+      captured = canvas.captureStream(0);
+      [track] = captured.getVideoTracks();
+      if (!track?.requestFrame) throw Error(t('canvasUnavailable'));
+      video.muted = true;
+      video.playsInline = true;
+      video.srcObject = captured;
+      video.defaultPlaybackRate = video.playbackRate = 1;
+      shownCallback = video.requestVideoFrameCallback(shown);
+      video.play().catch(error => paced.fail(error));
     } catch (error) { paced.close(); throw error; }
     function stats() {
-      return {outputMode: stream ? 'canvasVideo' : 'canvas', outputFallback: null,
-        codec: stream ? 'WebGPU → video' : 'WebGPU', ...paced.stats(), presented, lagMs};
+      return {outputMode: 'canvasVideo', outputFallback: null, codec: 'WebGPU', ...paced.stats(), presented, lagMs};
     }
     const {canWrite, write, close, setInputFps, waitForSlot} = paced;
-    return {canWrite, write, close, stats, setInputFps, waitForSlot, resize};
+    return {canWrite, write, close, stats, setInputFps, waitForSlot};
   }
 
   globalThis.NativeRifeCanvasOutput = Object.freeze({supported, create});

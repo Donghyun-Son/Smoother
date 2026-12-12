@@ -303,17 +303,17 @@ test('the popup shows playback figures in the language of the browser', async ()
   assert.equal(ko.element('status-title').textContent, '보간 적용 중');
   assert.deepEqual(shown(ko), {rate: '29.97 → 59.94 fps', actual: '59.9 fps', interpolation: '측정 중',
     generated: (1234).toLocaleString() + '장', codec: '저지연 · 동영상 트랙', delay: '95 ms'});
-  for (const [locale, label] of [['en', 'Canvas · WebGPU'], ['ko', '캔버스 · WebGPU']]) {
-    const canvas = await popup({interpolationEnabled: true}, {...state, outputMode: 'canvas', codec: 'canvas'}, locale);
+  for (const [locale, label] of [['en', 'GPU stream'], ['ko', 'GPU 스트림']]) {
+    const canvas = await popup({interpolationEnabled: true}, {...state, outputMode: 'canvasVideo', codec: 'WebGPU'}, locale);
     assert.equal(canvas.element('codec').textContent, label);
   }
 });
 
-test('the output method keeps each choice the popup offers, and an unknown one returns to the canvas', async () => {
+test('the output method keeps each choice the popup offers, and an unknown one returns to the GPU stream', async () => {
   const html = readFileSync(join(__dirname, '..', 'popup.html'), 'utf8');
   const choices = html.match(/<select id="output-mode"[\s\S]*?<\/select>/)[0];
   const values = [...choices.matchAll(/<option value="(\w+)"/g)].map(match => match[1]);
-  assert.deepEqual(values, ['canvas', 'lowLatency', 'compatibility', 'canvasVideo']);
+  assert.deepEqual(values, ['canvasVideo', 'lowLatency', 'compatibility']);
   const p = await popup({outputMode: 'compatibility'}, null);
   const select = p.element('output-mode');
   assert.equal(select.value, 'compatibility');
@@ -321,8 +321,9 @@ test('the output method keeps each choice the popup offers, and an unknown one r
     await p.setPrefs({outputMode: value});
     assert.equal(select.value, value);
   }
-  await p.setPrefs({outputMode: 'unknown'});
-  assert.equal(select.value, 'canvas');
+  // The removed canvas method, like any unknown one, returns to the GPU stream.
+  await p.setPrefs({outputMode: 'canvas'});
+  assert.equal(select.value, 'canvasVideo');
   select.value = 'compatibility';
   select.dispatchEvent(new Event('change'));
   await settle();
