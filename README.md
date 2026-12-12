@@ -41,6 +41,13 @@ node tests/benchmark.cjs <MP4 file> <Chrome for Testing executable> --vfg-high <
 
 VFG benchmarks import the supplied files into a temporary profile and fail if playback falls back to RIFE.
 
+The parity test runs VFG Small and High on the same frames as the official NVIDIA SDK in its Low, Medium and High modes and prints the PSNR between every pair of results. The first step needs an NVIDIA GPU, ffmpeg and NVIDIA's `nvidia-vfx` package, which is covered by NVIDIA's license. Use a 960×544 High graph pair. The test fails if High falls below 50 dB against the SDK's High mode, or if Small is no longer closest to the Low mode.
+
+```bash
+uv run tools/vfg_sdk_reference.py <empty work directory>
+node tests/vfg-parity.cjs <Chrome for Testing executable> <work directory> --vfg-small <bin file> <json file> --vfg-high <backbone file> <flow file>
+```
+
 Set `SMOOTHER_BENCH_TARGET` to change the target FPS from 60, and `SMOOTHER_BENCH_MODES` to choose the output modes, for example `canvasVideo,lowLatency,compatibility`. Each run also reports where an interpolated frame spends its time: CPU work before the GPU submit, the wait until the GPU finishes, the GPU time measured with timestamp queries, and the share of time the GPU spends on interpolation. For the GPU stream it reports the GPU time of each capture and render instead. `SMOOTHER_BENCH_HEADED=1` runs a visible full-screen window on the primary display instead of a headless one, and counts from a trace how often Chrome turns on NVIDIA super resolution and RTX HDR for the video on screen. Besides the lag behind the media clock, it measures how far the page's own video trails that clock, and reports the difference as the lag that the output adds. Only the benchmark's probe turns these measurements on.
 
 ```bash
@@ -79,6 +86,8 @@ Smoother runs VFG Small and VFG High in the browser using WebGPU. Both require `
 If a model is missing, incompatible, fails to run or falls behind, Smoother tries RIFE and shows the reason in the popup. Under **Manage VFG models**, **Replace** and **Remove** affect only the copy saved in this browser profile. Smoother never uploads your files.
 
 In the [RTX 5090 playback test](benchmarks/rtx5090-vfg-playback.json) at 1080p, 29.97 to 59.94 fps, interpolation averaged 5.38 ms for Small, 6.74 ms for RIFE and 23.96 ms for High with a 640×384 graph. The 960×544 graph could not keep up on the same clip and playback switched to RIFE.
+
+In the [SDK comparison](benchmarks/rtx5090-vfg-sdk-parity.json), the same frames went through Smoother and the official NVIDIA SDK 1.3. VFG High matched the SDK's High mode at 57.6 dB on average. VFG Small came closest to the Low mode at 39.8 dB, but differed from it about as much as the SDK's Medium and High modes differ from each other (39.7 dB), so it is not shown to be the same model. Smoother has no counterpart to the Medium mode.
 
 In the [GPU stream test](benchmarks/rtx5090-canvas-video.json) on the same GPU with RIFE at 29.97 to 59.94 fps, the GPU stream showed the picture 37 ms behind the page's own video at 1080p and 42 ms at 4K; Compatibility output added 97 and 270 ms. A trace of a full-screen window showed Chrome turning on RTX Video Super Resolution and HDR for each of its 60 frames a second.
 

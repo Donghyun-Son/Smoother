@@ -41,6 +41,13 @@ node tests/benchmark.cjs <MP4 파일> <Chrome for Testing 실행 파일> --vfg-h
 
 VFG 벤치마크는 임시 프로필에서 지정한 파일을 가져옵니다. RIFE로 전환되면 측정에 실패한 것으로 처리합니다.
 
+비교 테스트는 공식 NVIDIA SDK의 Low, Medium, High 모드와 같은 프레임으로 VFG Small과 High를 실행하고, 모든 결과 쌍 사이의 PSNR을 출력합니다. 첫 단계에는 NVIDIA GPU와 ffmpeg, 그리고 NVIDIA 라이선스가 적용되는 NVIDIA의 `nvidia-vfx` 패키지가 필요합니다. High는 960×544 그래프 쌍을 사용하세요. High가 SDK의 High 모드와 비교해 50dB 아래로 떨어지거나, Small이 더 이상 Low 모드와 가장 가깝지 않으면 테스트가 실패합니다.
+
+```bash
+uv run tools/vfg_sdk_reference.py <비어 있는 작업 폴더>
+node tests/vfg-parity.cjs <Chrome for Testing 실행 파일> <작업 폴더> --vfg-small <bin 파일> <json 파일> --vfg-high <backbone 파일> <flow 파일>
+```
+
 `SMOOTHER_BENCH_TARGET`으로 목표 FPS를 60이 아닌 값으로 바꾸고, `SMOOTHER_BENCH_MODES`로 측정할 출력 방식을 고릅니다. 예를 들면 `canvasVideo,lowLatency,compatibility`입니다. 각 측정은 보간 프레임 하나가 어디에 시간을 쓰는지도 기록합니다. GPU 제출 전 CPU 작업, GPU가 끝날 때까지의 대기, 타임스탬프 쿼리로 잰 GPU 시간, GPU가 보간에 쓰는 시간의 비율입니다. GPU 스트림은 대신 캡처와 렌더 하나씩의 GPU 시간을 기록합니다. `SMOOTHER_BENCH_HEADED=1`을 지정하면 헤드리스 대신 주 모니터에 전체 화면 창을 띄우고, 트레이스로 Chrome이 화면의 영상에 NVIDIA 초해상도와 RTX HDR을 켜는 횟수를 셉니다. 미디어 시계보다 늦은 정도와 함께, 페이지의 원래 영상이 그 시계보다 늦는 정도를 재서 그 차이를 출력이 더한 지연으로 기록합니다. 이 측정은 벤치마크용 프로브에서만 켜집니다.
 
 ```bash
@@ -79,6 +86,8 @@ VFG Small과 VFG High는 브라우저에서 WebGPU로 실행되며, 두 모델 �
 선택한 모델이 없거나 영상이나 기기와 호환되지 않는 경우, 실행에 실패하거나 재생 속도를 따라가지 못하는 경우에는 RIFE로 다시 시도하고 팝업에 이유를 표시합니다. **VFG 모델 관리**에서 **교체**하거나 **삭제**하면 이 브라우저 프로필에 저장된 사본에만 적용됩니다. Smoother는 가져온 파일을 업로드하지 않습니다.
 
 [RTX 5090 재생 측정 결과](benchmarks/rtx5090-vfg-playback.json)에서 1080p 29.97→59.94fps 영상의 평균 보간 시간은 Small 5.38ms, RIFE 6.74ms, High 23.96ms였습니다. High는 640×384 그래프로 측정했습니다. 960×544 그래프는 같은 영상에서 재생 속도를 따라가지 못해 RIFE로 전환됐습니다.
+
+[SDK 비교 결과](benchmarks/rtx5090-vfg-sdk-parity.json)에서는 같은 프레임을 Smoother와 공식 NVIDIA SDK 1.3으로 보간했습니다. VFG High는 SDK의 High 모드와 평균 57.6dB로 일치했습니다. VFG Small은 Low 모드와 가장 가까웠지만(39.8dB), 그 차이가 SDK의 Medium 모드와 High 모드 사이의 차이(39.7dB)와 비슷해서 같은 모델이라고 확인되지는 않았습니다. Medium 모드에 해당하는 모델은 Smoother에 없습니다.
 
 같은 GPU의 [GPU 스트림 측정](benchmarks/rtx5090-canvas-video.json)에서 RIFE로 29.97→59.94fps 영상을 재생하면 GPU 스트림은 페이지의 원래 영상보다 1080p에서 37ms, 4K에서 42ms 늦게 표시됐고, 호환 출력은 97ms와 270ms를 더했습니다. 전체 화면 창의 트레이스에서 Chrome은 GPU 스트림의 초당 60프레임 모두에 RTX Video Super Resolution과 HDR을 켰습니다.
 
