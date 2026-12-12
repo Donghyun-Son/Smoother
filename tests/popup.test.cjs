@@ -12,10 +12,12 @@ const scripts = ['messages.js', 'saved-sites.js', 'resolution.js', 'settings-ui.
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // The popup with stored settings, in front of a tab whose page reports the given state.
-async function popup(stored, state, locale = 'en', grant = true, session = {}, siteReply = {ok: true}) {
+// Chrome lists the extension's commands with the shortcut that is assigned to each.
+async function popup(stored, state, locale = 'en', grant = true, session = {}, siteReply = {ok: true},
+  commands = [{name: 'toggle-stats', shortcut: 'Alt+Shift+S'}]) {
   const elements = new Map(), changed = [], requests = [], siteRequests = [];
   const t = text(locale);
-  let onMessage, refreshTick, accessAdded, accessRemoved, serial = 0;
+  let onMessage, refreshTick, accessAdded, accessRemoved, serial = 0, failNextSave = false;
   let hasAccess = stored.interpolationEnabled === true;
   const element = id => {
     if (!elements.has(id)) elements.set(id, Object.assign(new EventTarget(), {
@@ -55,6 +57,10 @@ async function popup(stored, state, locale = 'en', grant = true, session = {}, s
         local: {
           async get(defaults) { return {...defaults, ...stored}; },
           async set(values) {
+            if (failNextSave) {
+              failNextSave = false;
+              throw Error('Storage unavailable');
+            }
             Object.assign(stored, values);
             const changes = Object.fromEntries(Object.entries(values).map(([key, newValue]) => [key, {newValue}]));
             for (const listener of changed) listener(changes, 'local');
@@ -62,6 +68,7 @@ async function popup(stored, state, locale = 'en', grant = true, session = {}, s
         },
         onChanged: {addListener(listener) { changed.push(listener); }}
       },
+      commands: {async getAll() { return commands; }},
       tabs: {
         async query() { return [{id: 7}]; },
         async sendMessage(tabId, message) {
@@ -88,6 +95,7 @@ async function popup(stored, state, locale = 'en', grant = true, session = {}, s
   return {
     element, requests, siteRequests, session, stored, options, models,
     setPrefs: context.chrome.storage.local.set,
+    failNextSave() { failNextSave = true; },
     async poll(next) { state = next; await refreshTick(); await settle(); },
     async revokeAccess() { hasAccess = false; await accessRemoved(); },
     // The list as the popup saved it.
@@ -421,4 +429,38 @@ test('power stays off during the permission prompt and ignores repeated activati
   await settle();
   assert.equal(power.ariaChecked, 'true');
   assert.equal(power.ariaDisabled, 'false');
+});
+
+test('the stats switch follows the stored setting, wherever it changes, and says which shortcut toggles it', async () => {
+  const p = await popup({}, null);
+  const toggle = p.element('stats-overlay'), hint = p.element('stats-shortcut');
+  // It works without a video in the tab.
+  assert.equal(toggle.checked, false);
+  assert.equal(toggle.disabled, false);
+  assert.equal(hint.hidden, false);
+  assert.equal(hint.textContent, text()('statsOverlayShortcut', 'Alt+Shift+S'));
+  await p.toggle('stats-overlay', true);
+  assert.equal(p.stored.statsOverlay, true);
+  // The panel's close button or the shortcut changes it in a page.
+  await p.setPrefs({statsOverlay: false});
+  assert.equal(toggle.checked, false);
+  await p.setPrefs({statsOverlay: true});
+  assert.equal(toggle.checked, true);
+
+  p.failNextSave();
+  await p.toggle('stats-overlay', false);
+  assert.equal(toggle.checked, true);
+  assert.equal(toggle.disabled, false);
+  assert.equal(p.stored.statsOverlay, true);
+  assert.equal(p.element('fps-error').hidden, false);
+  assert.equal(p.element('fps-error').textContent, text()('saveSettingsFailed'));
+
+  const on = await popup({statsOverlay: true}, null, 'ko', true, {}, {ok: true}, [{name: 'toggle-stats', shortcut: 'Ctrl+Shift+Y'}]);
+  assert.equal(on.element('stats-overlay').checked, true);
+  assert.equal(on.element('stats-shortcut').textContent, text('ko')('statsOverlayShortcut', 'Ctrl+Shift+Y'));
+  // Chrome leaves the shortcut empty when none is set, or when the suggested one was taken.
+  for (const commands of [[{name: '_execute_action', shortcut: 'Alt+S'}, {name: 'toggle-stats', shortcut: ''}], []]) {
+    const none = await popup({}, null, 'en', true, {}, {ok: true}, commands);
+    assert.equal(none.element('stats-shortcut').textContent, text()('statsOverlayNoShortcut'));
+  }
 });

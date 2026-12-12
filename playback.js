@@ -43,6 +43,10 @@
   let timer;
   let pageEvents;
   let state = {kind: 'off', detail: t('stateOff')};
+  // The source last found to be HDR, which plays as the original.
+  let hdrSource = null;
+  // The stats panel, on request: kept across sessions, and updated twice a second while shown.
+  let statsEnabled = false, statsPanel = null, statsVideo = null, statsTimer;
 
   // Keep the action current with the popup closed. Send only the changing playback
   // fields, never the page address, video URL or a per-frame stream of statistics.
@@ -55,11 +59,13 @@
     pageAway = true;
     resumeToolbar = lastToolbar !== undefined;
     releaseToolbar();
+    syncStats();
   });
   window.addEventListener('pageshow', () => {
     pageAway = false;
     if (resumeToolbar) updateToolbar();
     resumeToolbar = false;
+    syncStats();
   });
   function releaseToolbar() {
     // If the worker went to sleep, it can no longer observe this frame disconnecting.
@@ -70,15 +76,19 @@
     try { toolbarPort?.disconnect(); } catch { /* The extension was reloaded. */ }
     toolbarPort = undefined;
   }
-  function displayReason() {
+  // What keeps the output from covering the source, or '' where nothing does.
+  function blockerText() {
     switch ((session?.view || blockedView)?.blockedBy) {
       case 'layout': return t('toolbarLayout');
       case 'captions': return t('toolbarCaptions');
       case 'fullscreen': return t('toolbarFullscreen');
       case 'pip': return t('pictureInPicture');
       case 'controls': return t('toolbarControls');
-      default: return controls?.blocked ? t('toolbarControls') : t('originalControlsShown');
+      default: return controls?.blocked ? t('toolbarControls') : '';
     }
+  }
+  function displayReason() {
+    return blockerText() || t('originalControlsShown');
   }
   function publishToolbar() {
     toolbarQueued = false;
@@ -124,8 +134,70 @@
 
   // The popup asks for the full state. Nothing about it is written into the page.
   function report(kind, detail) {
+    const changed = kind !== state.kind || detail !== state.detail;
     state = {kind, detail};
     updateToolbar();
+    if (changed && statsVideo) updateStats();
+  }
+
+  // The stats panel sits over the session's video, or over the video last considered, to say
+  // why nothing is interpolated. It never takes part in playback: any failure of it is ignored.
+  // It looks for no video of its own, so a site turned off, which watches none, shows no panel.
+  function statsTarget() {
+    if (!statsEnabled || !enabled || pageAway || document.hidden || !chrome.runtime?.id) return null;
+    // A session always plays the video watched.
+    return watched;
+  }
+  function syncStats() {
+    const video = statsTarget();
+    if (!video) {
+      clearTimeout(statsTimer);
+      statsTimer = undefined;
+      if (statsVideo) {
+        statsVideo = null;
+        try { statsPanel.hide(); } catch { /* The panel is optional. */ }
+      }
+      return;
+    }
+    if (!statsPanel) {
+      try {
+        statsPanel = globalThis.SmootherStatsOverlay?.create({document, window, text: t, onClose: closeStats}) || null;
+      } catch { statsPanel = null; }
+      if (!statsPanel) return;
+    }
+    if (statsVideo !== video) {
+      statsVideo = video;
+      try { statsPanel.show(video); } catch { /* The panel is optional. */ }
+      updateStats();
+    } else if (statsTimer === undefined) {
+      updateStats();
+    }
+  }
+  function updateStats() {
+    clearTimeout(statsTimer);
+    statsTimer = undefined;
+    try { statsPanel.update(statsSnapshot(statsVideo)); } catch { /* The panel is optional. */ }
+    if (!document.hidden) {
+      statsTimer = setTimeout(() => { statsTimer = undefined; syncStats(); }, 500);
+    }
+  }
+  function closeStats() {
+    statsEnabled = false;
+    syncStats();
+    try { chrome.storage.local.set({statsOverlay: false}).catch(() => {}); } catch { /* Extension reloaded. */ }
+  }
+  // Values that need the page: read twice a second while the panel shows, never per frame.
+  function statsSnapshot(video) {
+    const view = session?.view || blockedView;
+    // The size position() last measured, or the video's own box where nothing measures it.
+    const box = (view && view.box) || video.getBoundingClientRect();
+    const scale = window.devicePixelRatio || 1;
+    const fullscreen = document.fullscreenElement;
+    return {...snapshot(video),
+      screen: !fullscreen ? 'window'
+        : fullscreen === video || video.getRootNode().fullscreenElement === video ? 'video' : 'player',
+      covering: session?.view?.visible === true, blocker: blockerText(),
+      shownWidth: Math.round(box.width * scale), shownHeight: Math.round(box.height * scale)};
   }
   function reason(error) {
     if (error?.name === 'SecurityError') return t('frameUnreadable');
@@ -227,6 +299,7 @@
         }, {signal: wakeEvents.signal});
       }
     }
+    syncStats();
   }
   function validTarget(value) {
     return Number.isFinite(value) && value >= 1 && value <= 240 ? value : 'auto';
@@ -692,6 +765,7 @@
       const probe = new VideoFrame(this.source, {timestamp: 0});
       try {
         if (['pq', 'hlg', 'smpte2084', 'arib-std-b67'].includes(probe.colorSpace.transfer)) {
+          hdrSource = {source: this.source, key: this.key, stream: this.stream};
           throw original(t('hdrOriginal'));
         }
       } finally { probe.close(); }
@@ -1081,7 +1155,10 @@
         requestedFps: targetPreference,
         requestedOutputMode: outputMode, outputMode: this.outputMode, outputFallback: this.outputFallback,
         engineFallback: sameSource(vfgFallback, this) ? vfgFallback.detail : null,
-        modelName: this.engine?.modelName, backendName: this.engine?.backend, precision: this.engine?.precision};
+        modelName: this.engine?.modelName, backendName: this.engine?.backend, precision: this.engine?.precision,
+        // Frames made per original on an aligned grid; 0 off the grid and while originals play.
+        steps: this.passThrough || this.bypass ? 0 : this.steps ?? 0, skipped: this.skipped,
+        modelWidth: this.engine?.modelWidth, modelHeight: this.engine?.modelHeight, flowLevels: this.engine?.gpu?.levels};
       if (!this.out) return playback;
       const stats = this.out.stats();
       const lagMs = this.outputMode !== 'compatibility' ? stats.lagMs : stats.firstTimestampUs == null ? null
@@ -1092,6 +1169,7 @@
         interpolationTotalMs: totals.totalMs,
         generated: this.generated, codec: stats.codec, lagMs, leadMs: stats.leadMs, baseLeadMs: stats.baseLeadMs,
         lateMs: stats.lateMs, gpuFrames: this.frames?.stats(), flowLevel: this.engine?.gpu?.level,
+        submitted: stats.submitted, dropped: stats.dropped, queue: stats.queue,
         ...(this.profile ? {profile: {...this.profile, engine: this.engine?.profile?.() ?? null}} : {})};
     }
 
@@ -1195,6 +1273,7 @@
   function check() {
     clearTimeout(timer);
     if (!enabled) return;
+    // watch(null) also hides the stats panel, which only ever shows over the video watched.
     if (!chrome.runtime?.id) { watch(null); stop(); NativeRifeSites.disconnect(); return; }
     if (disabledSites.has(site ??= currentSite())) {
       watch(null);
@@ -1215,10 +1294,17 @@
     }, options);
     window.addEventListener('pageshow', check, options);
   }
+  function isHdr(source) {
+    return !!source && hdrSource?.source === source &&
+      sameSource(hdrSource, {source, key: sourceKey(source), stream: source.srcObject});
+  }
+  // The state the popup and the stats panel show, with the session's statistics.
+  function snapshot(video = watched) {
+    return {...state, ...session?.stats(), refreshHz: refreshHz ?? undefined, hdr: isHdr(video),
+      visible: session?.view?.visible, width: video?.videoWidth, height: video?.videoHeight,
+      site: enabled ? site : undefined};
+  }
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
-    const snapshot = () => ({...state, ...session?.stats(),
-      visible: session?.view?.visible, width: watched?.videoWidth, height: watched?.videoHeight,
-      site: enabled ? site : undefined});
     if (message?.type === 'rife-status') reply(snapshot());
     if (message?.type === 'smoother-toolbar-refresh' && sender.id === chrome.runtime.id && enabled) {
       if (!toolbarPort && lastToolbar) {
@@ -1233,8 +1319,14 @@
     }
   });
   const defaults = {interpolationEnabled: false, targetFps: 'auto', alignFps: true, outputMode: 'canvasVideo',
-    interpolationEngine: 'rife', vfgRevision: null, skipResolution: SmootherResolution.defaultLimit, disabledSites: []};
+    interpolationEngine: 'rife', vfgRevision: null, skipResolution: SmootherResolution.defaultLimit, disabledSites: [],
+    statsOverlay: false};
   function applySettings(prefs) {
+    if ('statsOverlay' in prefs) {
+      statsEnabled = prefs.statsOverlay === true;
+      // Showing or hiding the stats panel leaves playback alone.
+      if (Object.keys(prefs).length === 1) return syncStats();
+    }
     if ('disabledSites' in prefs) {
       const sites = new Set(Array.isArray(prefs.disabledSites) ? prefs.disabledSites : []);
       // A change for another site leaves playback on this one alone.
@@ -1268,6 +1360,7 @@
         NativeRifeSites.disconnect();
         report('off', t('stateOff'));
       }
+      syncStats();
       return;
     }
     if (!pageEvents) watchPage();

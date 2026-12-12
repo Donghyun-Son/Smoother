@@ -586,5 +586,128 @@
   },
   "statusUnavailable": {
     "message": "상태 확인 불가"
+  },
+  "statsTitle": {
+    "message": "Smoother 통계"
+  },
+  "statsClose": {
+    "message": "통계 닫기"
+  },
+  "statsStatus": {
+    "message": "상태"
+  },
+  "statsScreen": {
+    "message": "화면"
+  },
+  "statsScreenWindow": {
+    "message": "페이지 안 (전체 화면 아님)"
+  },
+  "statsScreenPlayer": {
+    "message": "전체 화면 (플레이어)"
+  },
+  "statsScreenVideo": {
+    "message": "전체 화면 (영상 단독)"
+  },
+  "statsPicture": {
+    "message": "표시 영상"
+  },
+  "statsPictureInterpolated": {
+    "message": "보간 영상"
+  },
+  "statsPictureOriginal": {
+    "message": "원본 영상"
+  },
+  "statsFrameRate": {
+    "message": "프레임률"
+  },
+  "statsTarget": {
+    "message": "목표 $1",
+    "description": "$1 is the target frame rate."
+  },
+  "statsSpeed": {
+    "message": "$1배속",
+    "description": "$1 is the playback speed."
+  },
+  "statsPassThrough": {
+    "message": "원본 프레임 그대로 출력"
+  },
+  "statsDisplay": {
+    "message": "화면 주사율"
+  },
+  "statsResolution": {
+    "message": "해상도"
+  },
+  "statsShown": {
+    "message": "표시 $1",
+    "description": "$1 is the size of the video on screen in device pixels, such as 2560 × 1440."
+  },
+  "statsModelInput": {
+    "message": "모델 입력 $1",
+    "description": "$1 is the size of the model's input, such as 1920 × 1088."
+  },
+  "statsFlowLevel": {
+    "message": "움직임 추정 단계 $1/$2",
+    "description": "$1 is the flow level in use and $2 the number of levels."
+  },
+  "statsModel": {
+    "message": "모델"
+  },
+  "statsInterpolation": {
+    "message": "보간 시간"
+  },
+  "statsGpuP90": {
+    "message": "GPU p90 $1 ms",
+    "description": "$1 is the 90th percentile of recent GPU times per frame, in milliseconds."
+  },
+  "statsFrames": {
+    "message": "프레임"
+  },
+  "statsGenerated": {
+    "message": "생성 $1",
+    "description": "$1 is a number of frames."
+  },
+  "statsSubmitted": {
+    "message": "전송 $1",
+    "description": "$1 is a number of frames."
+  },
+  "statsPresented": {
+    "message": "표시 $1",
+    "description": "$1 is a number of frames."
+  },
+  "statsDropped": {
+    "message": "누락 $1",
+    "description": "$1 is a number of frames."
+  },
+  "statsSkipped": {
+    "message": "원본 놓침 $1",
+    "description": "$1 is a number of frames."
+  },
+  "statsQueue": {
+    "message": "대기열 $1",
+    "description": "$1 is a number of frames."
+  },
+  "statsDelay": {
+    "message": "지연"
+  },
+  "statsLead": {
+    "message": "출력 대기 $1 ms",
+    "description": "$1 is how long each frame waits behind the video's clock before it goes out, in milliseconds: part of the delay behind the audio."
+  },
+  "statsLag": {
+    "message": "소리보다 $1 ms 늦음",
+    "description": "$1 is how far the picture on screen trails the audio, in milliseconds: the popup's estimated video delay."
+  },
+  "commandToggleStats": {
+    "message": "영상 위 재생 통계 표시 또는 숨기기"
+  },
+  "statsOverlaySetting": {
+    "message": "영상 위에 통계 표시"
+  },
+  "statsOverlayShortcut": {
+    "message": "단축키: $1",
+    "description": "$1 is the key combination, such as Alt+Shift+S."
+  },
+  "statsOverlayNoShortcut": {
+    "message": "단축키가 없습니다. chrome://extensions/shortcuts에서 지정할 수 있습니다."
   }
 }

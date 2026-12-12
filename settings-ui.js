@@ -30,7 +30,10 @@
     resolutionWarning.hidden = !warn;
     resolution.setAttribute('aria-describedby', warn ? 'resolution-hint resolution-warning' : 'resolution-hint');
   }
-  const controls = {interpolationEngine: engine, outputMode: output, alignFps: align, skipResolution: resolution};
+  // The stats panel on the video. Pages without its switch leave it out.
+  const statsOverlay = document.getElementById('stats-overlay');
+  const controls = {interpolationEngine: engine, outputMode: output, alignFps: align, skipResolution: resolution,
+    ...statsOverlay && {statsOverlay}};
   const selected = {};
   let saved;
 
@@ -58,6 +61,16 @@
       document.getElementById('rtx-hint').hidden = !/nvidia/i.test(adapter?.info?.vendor ?? '');
     }, () => {});
   });
+  // The shortcut that the user can change at chrome://extensions/shortcuts. Chrome reports an
+  // empty one when none is set or the suggested one conflicts.
+  const statsShortcut = document.getElementById('stats-shortcut');
+  if (statsShortcut && chrome.commands?.getAll) {
+    chrome.commands.getAll().then(commands => {
+      const key = commands.find(command => command.name === 'toggle-stats')?.shortcut;
+      statsShortcut.textContent = t(key ? 'statsOverlayShortcut' : 'statsOverlayNoShortcut', key);
+      statsShortcut.hidden = false;
+    }, () => {});
+  }
 
   function showSetting(key, value) {
     const el = controls[key];
@@ -68,6 +81,8 @@
       showModelStatus();
     } else if (key === 'alignFps') {
       selected[key] = el.checked = value !== false;
+    } else if (key === 'statsOverlay') {
+      selected[key] = el.checked = value === true;
     } else if (key === 'skipResolution') {
       // A removed setting returns to the default. A saved 0 means no limit.
       selected[key] = SmootherResolution.presetFor(value ?? SmootherResolution.defaultLimit)?.height ?? 0;
@@ -81,7 +96,7 @@
 
   for (const [key, el] of Object.entries(controls)) {
     el.addEventListener('change', async () => {
-      const value = el === align ? el.checked : el === resolution ? Number(el.value) : el.value;
+      const value = el === align || el === statsOverlay ? el.checked : el === resolution ? Number(el.value) : el.value;
       if (el === resolution) showResolutionWarning(value);
       el.disabled = true;
       try {
@@ -138,7 +153,7 @@
     }
   });
   chrome.storage.local.get({targetFps: 'auto', interpolationEngine: 'rife', outputMode: 'canvasVideo', alignFps: true,
-    skipResolution: SmootherResolution.defaultLimit}).then(prefs => {
+    skipResolution: SmootherResolution.defaultLimit, statsOverlay: false}).then(prefs => {
     if (saved === undefined) show(prefs.targetFps);
     for (const key of Object.keys(controls)) {
       if (!Object.hasOwn(selected, key)) showSetting(key, prefs[key]);
