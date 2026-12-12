@@ -67,8 +67,150 @@
       }
     }`;
 
+  // The flow at a point of the picture, bilinear between the model's pixels, in units of uv.
+  const FLOW_AT = `
+    fn indexAt(p: vec2i) -> u32 {
+      let q = vec2u(clamp(p, vec2i(0), vec2i(size.model) - vec2i(1)));
+      return q.y * size.model.x + q.x;
+    }
+    struct Corners { i00: u32, i10: u32, i01: u32, i11: u32, w: vec2f };
+    fn cornersAt(uv: vec2f) -> Corners {
+      let p = uv * vec2f(size.model) - 0.5;
+      let lo = vec2i(floor(p));
+      return Corners(indexAt(lo), indexAt(lo + vec2i(1, 0)), indexAt(lo + vec2i(0, 1)), indexAt(lo + vec2i(1, 1)), fract(p));
+    }
+    fn flowAt(c: Corners) -> vec4f {
+      let f = mix(mix(flow[c.i00], flow[c.i10], c.w.x), mix(flow[c.i01], flow[c.i11], c.w.x), c.w.y);
+      return f / vec4f(vec2f(size.model), vec2f(size.model));
+    }`;
+
+  // Static overlays such as burned-in subtitles and logos are thinner than the flow's pixels, so
+  // over a moving background they take its motion and shake between the originals and the
+  // interpolated frames. Four passes keep them in place. Thresholds are mean absolute
+  // differences of 8-bit sRGB values, scaled to 0-1.
+  //
+  // History, once per pair of originals: whether a small patch of the two matches in place, and
+  // whether the pixel also matches the earlier original of the pair before, two intervals back.
+  // A moving pattern can match itself where it repeats at the distance it moved; across twice
+  // that distance it rarely does, while an overlay stays for seconds. Each pixel packs four
+  // bytes: how sure the patch stayed in place over the three originals, the same for the pixel
+  // alone, and the luma of this pair's earlier original for the next pair to compare with.
+  const HISTORY_SHADER = `
+    @group(0) @binding(0) var frameA: texture_2d<f32>;
+    @group(0) @binding(1) var frameB: texture_2d<f32>;
+    @group(0) @binding(2) var<storage, read_write> history: array<u32>;
+    @compute @workgroup_size(8, 8)
+    fn main(@builtin(global_invocation_id) id: vec3u) {
+      let dims = textureDimensions(frameA);
+      if (any(id.xy >= dims)) { return; }
+      var inPlace = 0.;
+      for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+          let q = clamp(vec2i(id.xy) + vec2i(x, y), vec2i(0), vec2i(dims) - vec2i(1));
+          inPlace += dot(abs(textureLoad(frameA, q, 0).rgb - textureLoad(frameB, q, 0).rgb), vec3f(1. / 3.));
+        }
+      }
+      inPlace /= 9.;
+      let luma = vec3f(0.299, 0.587, 0.114);
+      let i = id.y * dims.x + id.x;
+      let a = textureLoad(frameA, vec2i(id.xy), 0).rgb;
+      let b = textureLoad(frameB, vec2i(id.xy), 0).rgb;
+      let older = 1. - smoothstep(0.04, 0.1, abs(unpack4x8unorm(history[i]).z - dot(b, luma)));
+      let inPatch = (1. - smoothstep(0.03, 0.08, inPlace)) * older;
+      let pixel = (1. - smoothstep(0.03, 0.08, dot(abs(a - b), vec3f(1. / 3.)))) * older;
+      history[i] = pack4x8unorm(vec4f(inPatch, pixel, dot(a, luma), 0.));
+    }`;
+
+  // Core: compare the patch in place with the same patch moved along the flow. Where the pixel
+  // has stayed in place, the flow matches clearly worse, and there are edges nearby, the pixel
+  // holds a static overlay. A flat static background is left alone: the flow may carry a moving
+  // object across it, and holding it there would erase that object. Values run from 0 to 1,
+  // how sure the test is.
+  const CORE_SHADER = `
+    struct Size { model: vec2u, t: f32 };
+    @group(0) @binding(0) var<uniform> size: Size;
+    @group(0) @binding(1) var frameA: texture_2d<f32>;
+    @group(0) @binding(2) var frameB: texture_2d<f32>;
+    @group(0) @binding(3) var sampling: sampler;
+    @group(0) @binding(4) var<storage, read> flow: array<vec4f>;
+    @group(0) @binding(5) var core: texture_storage_2d<rgba8unorm, write>;
+    @group(0) @binding(6) var<storage, read> history: array<u32>;
+    ${FLOW_AT}
+    @compute @workgroup_size(8, 8)
+    fn main(@builtin(global_invocation_id) id: vec3u) {
+      let dims = textureDimensions(frameA);
+      if (any(id.xy >= dims)) { return; }
+      let texel = 1. / vec2f(dims);
+      let uv = (vec2f(id.xy) + 0.5) * texel;
+      let f = flowAt(cornersAt(uv));
+      var inPlace = 0.;
+      var alongFlow = 0.;
+      for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+          let q = clamp(vec2i(id.xy) + vec2i(x, y), vec2i(0), vec2i(dims) - vec2i(1));
+          inPlace += dot(abs(textureLoad(frameA, q, 0).rgb - textureLoad(frameB, q, 0).rgb), vec3f(1. / 3.));
+          let at = uv + vec2f(f32(x), f32(y)) * texel;
+          let ma = textureSampleLevel(frameA, sampling, at + f.xy, 0.).rgb;
+          let mb = textureSampleLevel(frameB, sampling, at + f.zw, 0.).rgb;
+          alongFlow += dot(abs(ma - mb), vec3f(1. / 3.));
+        }
+      }
+      inPlace /= 9.;
+      alongFlow /= 9.;
+      let held = unpack4x8unorm(history[id.y * dims.x + id.x]).x;
+      // An overlay is a region several pixels across. A moving pattern that matches itself by
+      // chance does so along thin lines, which fill only part of the five by five pixels around.
+      var region = 0.;
+      for (var y = -2; y <= 2; y++) {
+        for (var x = -2; x <= 2; x++) {
+          let q = vec2u(clamp(vec2i(id.xy) + vec2i(x, y), vec2i(0), vec2i(dims) - vec2i(1)));
+          region += unpack4x8unorm(history[q.y * dims.x + q.x]).x;
+        }
+      }
+      region /= 25.;
+      // Luma range within four pixels, every other pixel: the inside of a thick stroke still sees its outline.
+      var low = 1.;
+      var high = 0.;
+      for (var y = -2; y <= 2; y++) {
+        for (var x = -2; x <= 2; x++) {
+          let q = clamp(vec2i(id.xy) + vec2i(x, y) * 2, vec2i(0), vec2i(dims) - vec2i(1));
+          let luma = dot(textureLoad(frameA, q, 0).rgb, vec3f(0.299, 0.587, 0.114));
+          low = min(low, luma);
+          high = max(high, luma);
+        }
+      }
+      let s = held * smoothstep(0.35, 0.6, region) * smoothstep(0.08, 0.16, alongFlow - inPlace) *
+        smoothstep(0.08, 0.2, high - low);
+      textureStore(core, id.xy, vec4f(s, 0., 0., 1.));
+    }`;
+
+  // Grow: the outermost pixels of an outline see the moving background in their patch and fail
+  // the core test. Extend the core two pixels into neighbours that stayed in place by themselves.
+  const GROW_SHADER = `
+    @group(0) @binding(0) var core: texture_2d<f32>;
+    @group(0) @binding(1) var<storage, read> history: array<u32>;
+    @group(0) @binding(2) var still: texture_storage_2d<rgba8unorm, write>;
+    @compute @workgroup_size(8, 8)
+    fn main(@builtin(global_invocation_id) id: vec3u) {
+      let dims = textureDimensions(core);
+      if (any(id.xy >= dims)) { return; }
+      var near = 0.;
+      for (var y = -2; y <= 2; y++) {
+        for (var x = -2; x <= 2; x++) {
+          let q = clamp(vec2i(id.xy) + vec2i(x, y), vec2i(0), vec2i(dims) - vec2i(1));
+          near = max(near, textureLoad(core, q, 0).r);
+        }
+      }
+      let here = unpack4x8unorm(history[id.y * dims.x + id.x]).y;
+      let s = max(textureLoad(core, vec2i(id.xy), 0).r, near * here);
+      textureStore(still, id.xy, vec4f(s, 0., 0., 1.));
+    }`;
+
+  // Output: where the map is sure, blend the originals in place. Elsewhere a frame's sample that
+  // lands on a static overlay would drag a copy of it along with the background, so that frame
+  // gives way to the other one.
   const outputShader = `
-    struct Size { model: vec2u };
+    struct Size { model: vec2u, t: f32 };
     @group(0) @binding(0) var<uniform> size: Size;
     @group(0) @binding(1) var frameA: texture_2d<f32>;
     @group(0) @binding(2) var frameB: texture_2d<f32>;
@@ -76,29 +218,29 @@
     @group(0) @binding(4) var<storage, read> flow: array<vec4f>;
     @group(0) @binding(5) var<storage, read> mask: array<f32>;
     @group(0) @binding(6) var<storage, read> isCut: u32;
+    @group(0) @binding(7) var still: texture_2d<f32>;
     struct Vertex { @builtin(position) position: vec4f, @location(0) uv: vec2f };
     @vertex fn vs(@builtin(vertex_index) i: u32) -> Vertex {
       let uv = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
       return Vertex(vec4f(uv.x * 2. - 1., 1. - uv.y * 2., 0., 1.), uv);
     }
-    fn indexAt(p: vec2i) -> u32 {
-      let q = vec2u(clamp(p, vec2i(0), vec2i(size.model) - vec2i(1)));
-      return q.y * size.model.x + q.x;
-    }
+    ${FLOW_AT}
     @fragment fn fs(@location(0) uv: vec2f) -> @location(0) vec4f {
       if (isCut != 0u) { return vec4f(textureSampleLevel(frameA, sampling, uv, 0.).rgb, 1.); }
-      let p = uv * vec2f(size.model) - 0.5;
-      let lo = vec2i(floor(p));
-      let w = fract(p);
-      let i00 = indexAt(lo);
-      let i10 = indexAt(lo + vec2i(1, 0));
-      let i01 = indexAt(lo + vec2i(0, 1));
-      let i11 = indexAt(lo + vec2i(1, 1));
-      let displacement = mix(mix(flow[i00], flow[i10], w.x), mix(flow[i01], flow[i11], w.x), w.y);
-      let logits = mix(mix(mask[i00], mask[i10], w.x), mix(mask[i01], mask[i11], w.x), w.y);
-      let a = textureSampleLevel(frameA, sampling, uv + displacement.xy / vec2f(size.model), 0.);
-      let b = textureSampleLevel(frameB, sampling, uv + displacement.zw / vec2f(size.model), 0.);
-      return vec4f(mix(b.rgb, a.rgb, 1.0 / (1.0 + exp(-logits))), 1.);
+      let c = cornersAt(uv);
+      let f = flowAt(c);
+      let logits = mix(mix(mask[c.i00], mask[c.i10], c.w.x), mix(mask[c.i01], mask[c.i11], c.w.x), c.w.y);
+      let a = textureSampleLevel(frameA, sampling, uv + f.xy, 0.).rgb;
+      let b = textureSampleLevel(frameB, sampling, uv + f.zw, 0.).rgb;
+      let m = 1.0 / (1.0 + exp(-logits));
+      // A sample within half a pixel of an overlay already carries part of its edge.
+      let sa = min(1., 2. * textureSampleLevel(still, sampling, uv + f.xy, 0.).r);
+      let sb = min(1., 2. * textureSampleLevel(still, sampling, uv + f.zw, 0.).r);
+      let inPlace = mix(textureSampleLevel(frameA, sampling, uv, 0.).rgb, textureSampleLevel(frameB, sampling, uv, 0.).rgb, size.t);
+      // Each frame's share passes to the other where its own sample is on an overlay, and to
+      // the in-place blend where both are. Without overlays this is the network's blend.
+      let moved = a * ((1. - sa) * (m + (1. - m) * sb)) + b * ((1. - sb) * (1. - m + m * sa)) + inPlace * (sa * sb);
+      return vec4f(mix(moved, inPlace, textureSampleLevel(still, sampling, uv, 0.).r), 1.);
     }`;
 
   function group(device, pipeline, entries) {
@@ -195,6 +337,9 @@
     });
     const prepare = compute(prepareShader);
     const cut = compute(cutShader());
+    const historyPipeline = compute(HISTORY_SHADER);
+    const corePipeline = compute(CORE_SHADER);
+    const growPipeline = compute(GROW_SHADER);
     const shader = device.createShaderModule({ code: outputShader });
     // One output pipeline per target format: the canvas of the VideoFrame path, and whatever the
     // GPU path renders into.
@@ -212,6 +357,17 @@
     const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
     const size = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const cutFlag = device.createBuffer({ size: 4, usage: GPUBufferUsage.STORAGE });
+    // The static-overlay maps, written for each interpolated frame and read by its draw; the
+    // queue keeps them in order.
+    const mapView = () => device.createTexture({
+      size: [width, height], format: "rgba8unorm",
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+    }).createView();
+    const coreView = mapView(), stillView = mapView();
+    // Kept from one pair of originals to the next, four packed bytes per pixel.
+    const history = device.createBuffer({ size: width * height * 4, usage: GPUBufferUsage.STORAGE });
+    // The last pair added to the history: both slots, each with its count of pictures drawn into it.
+    let historyOf = null;
     let rgb = null;
     const inputTexture = () => device.createTexture({
       size: [width, height], format: "rgba8unorm",
@@ -240,6 +396,11 @@
           cut: group(device, cut, [
             { buffer: size }, { buffer: a.tensor }, { buffer: b.tensor }, { buffer: network.flow }, { buffer: cutFlag },
           ]),
+          history: group(device, historyPipeline, [a.view, b.view, { buffer: history }]),
+          core: group(device, corePipeline, [
+            { buffer: size }, a.view, b.view, sampler, { buffer: network.flow }, coreView, { buffer: history },
+          ]),
+          grow: group(device, growPipeline, [coreView, { buffer: history }, stillView]),
           draws: new Map(),
         };
         if (!pairs.has(a)) pairs.set(a, new Map());
@@ -251,7 +412,7 @@
       if (!pair.draws.has(target)) {
         pair.draws.set(target, group(device, outputPipeline(target), [
           { buffer: size }, a.view, b.view, sampler, { buffer: network.flow },
-          { buffer: network.mask }, { buffer: cutFlag },
+          { buffer: network.mask }, { buffer: cutFlag }, stillView,
         ]));
       }
       return pair.draws.get(target);
@@ -261,6 +422,7 @@
       network.configure(modelWidth, modelHeight);
       lastFraction = 0.5;
       device.queue.writeBuffer(size, 0, new Uint32Array([modelWidth, modelHeight]));
+      device.queue.writeBuffer(size, 8, new Float32Array([lastFraction]));
       rgb?.destroy();
       rgb = device.createBuffer({ size: modelWidth * modelHeight * 16, usage: GPUBufferUsage.STORAGE });
       pairs = new Map();
@@ -282,21 +444,35 @@
     }
     function prepareFrame(pass, slot, frame) {
       device.queue.copyExternalImageToTexture({ source: frame }, { texture: slot.texture, colorSpace: "srgb" }, [width, height]);
+      slot.drawn = (slot.drawn ?? 0) + 1;
       encodeSlot(pass, slot);
     }
     function setTime(fraction) {
       if (fraction !== lastFraction) {
         network.setTime(fraction);
+        device.queue.writeBuffer(size, 8, new Float32Array([fraction]));
         lastFraction = fraction;
       }
     }
-    // Flow, cut test and the warp into `view`, with `pass` already holding the inputs' encoding.
+    // Flow, cut test, static map and the warp into `view`, with `pass` already holding the inputs' encoding.
     function synthesize(encoder, pass, a, b, view, target) {
       const pair = pairOf(a, b);
       network.run(pass, pair.infer);
       pass.setPipeline(cut);
       pass.setBindGroup(0, pair.cut);
       pass.dispatchWorkgroups(1);
+      const steps = [[corePipeline, pair.core], [growPipeline, pair.grow]];
+      // Later times between the same two pictures add nothing to the history.
+      const pictures = [a, a.drawn, b, b.drawn];
+      if (!historyOf?.every((item, i) => item === pictures[i])) {
+        steps.unshift([historyPipeline, pair.history]);
+        historyOf = pictures;
+      }
+      for (const [pipeline, bindings] of steps) {
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, bindings);
+        pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
+      }
       pass.end();
       const render = encoder.beginRenderPass({ colorAttachments: [{
         view, loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1],
@@ -397,6 +573,7 @@
       },
       ingest(encoder, i) {
         available();
+        ring[i].drawn = (ring[i].drawn ?? 0) + 1;
         const pass = encoder.beginComputePass();
         encodeSlot(pass, ring[i]);
         pass.end();
