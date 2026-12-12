@@ -51,7 +51,10 @@
   diagnostics.addEventListener('toggle', function showRtxHint() {
     if (!diagnostics.open) return;
     diagnostics.removeEventListener('toggle', showRtxHint);
-    navigator.gpu?.requestAdapter({powerPreference: 'high-performance'})?.then(adapter => {
+    // Chrome on Windows ignores powerPreference and warns on every call that sets it
+    // (https://crbug.com/369219127), so leave it out there.
+    const options = navigator.userAgentData?.platform === 'Windows' ? {} : {powerPreference: 'high-performance'};
+    navigator.gpu?.requestAdapter(options)?.then(adapter => {
       document.getElementById('rtx-hint').hidden = !/nvidia/i.test(adapter?.info?.vendor ?? '');
     }, () => {});
   });

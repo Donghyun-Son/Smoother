@@ -124,7 +124,10 @@
     if (![width, height].every((n) => Number.isInteger(n) && n > 0)) {
       throw permanent(t("videoSizeInvalid"));
     }
-    const requestAdapter = () => navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
+    // Chrome on Windows ignores powerPreference and warns on every call that sets it
+    // (https://crbug.com/369219127), so leave it out there.
+    const options = navigator.userAgentData?.platform === "Windows" ? {} : { powerPreference: "high-performance" };
+    const requestAdapter = () => navigator.gpu?.requestAdapter(options);
     const adapter = await requestAdapter();
     if (!adapter) throw new Error(t("webgpuUnavailable"));
     if (width > adapter.limits.maxTextureDimension2D || height > adapter.limits.maxTextureDimension2D) {

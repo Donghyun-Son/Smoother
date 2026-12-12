@@ -51,7 +51,10 @@
 
   async function create(width, height, id) {
     if (!['vfg-small', 'vfg-high'].includes(id)) throw Error(t('modelUnsupported'));
-    const adapter = await navigator.gpu?.requestAdapter({powerPreference: 'high-performance'});
+    // Chrome on Windows ignores powerPreference and warns on every call that sets it
+    // (https://crbug.com/369219127), so leave it out there.
+    const options = navigator.userAgentData?.platform === 'Windows' ? {} : {powerPreference: 'high-performance'};
+    const adapter = await navigator.gpu?.requestAdapter(options);
     if (!adapter?.features.has('shader-f16') || typeof Float16Array === 'undefined' ||
         Math.max(width, height) > adapter.limits.maxTextureDimension2D) throw unsupported();
     const model = await SmootherModelClient.load(id);
