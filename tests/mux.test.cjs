@@ -14,7 +14,7 @@ const payload = index => Uint8Array.from({length: 5 + index}, (_, i) => (index *
 
 // Compatibility output with an encoder that returns one known chunk for each frame, and a
 // source buffer that records what the muxer appends.
-async function sink({webm = false, stuck = false, frameBytes = payload} = {}) {
+async function sink({webm = false, stuck = false, frameBytes = payload, playbackRate} = {}) {
   const appended = [], copies = [], errors = [];
   let media, buffer, encodedFrames = 0;
   class Source extends EventTarget {
@@ -69,7 +69,7 @@ async function sink({webm = false, stuck = false, frameBytes = payload} = {}) {
     URL: {createObjectURL: () => 'blob:test', revokeObjectURL() {}}
   };
   runInNewContext(output, context);
-  const out = await context.YTRifeNativeOutput.create({video, width: 640, height: 360, fps: 60,
+  const out = await context.YTRifeNativeOutput.create({video, width: 640, height: 360, fps: 60, playbackRate,
     onError: error => errors.push(error)});
   return {
     out, video, buffer, appended, copies, errors, mime: () => media.mime,
@@ -260,4 +260,35 @@ test('each encoded payload is copied once into its final source-buffer fragment'
     }
     s.out.close();
   }
+});
+
+test('the compatibility video follows a new playback rate at once, with the catch-up it had', async () => {
+  const s = await sink({playbackRate: 1.5});
+  assert.equal(s.video.defaultPlaybackRate, 1.5);
+  // 0.5 s buffered ahead of the playhead is more than 0.1 s over the 0.21 s wanted at 60 FPS,
+  // and short of the 0.8 s that a seek takes: the video plays 6 % faster than the source.
+  Object.assign(s.video, {readyState: 3, seeking: false, currentTime: 3.5});
+  s.buffer.buffered = {length: 1, start: () => 0, end: () => 4};
+  await s.write(3);
+  assert.equal(s.video.playbackRate, 1.5 * 1.06);
+  s.out.setPlaybackRate(2);
+  assert.equal(s.video.defaultPlaybackRate, 2);
+  assert.equal(s.video.playbackRate, 2 * 1.06);
+  s.out.setPlaybackRate(1.5);
+  assert.equal(s.video.playbackRate, 1.5 * 1.06);
+  // Caught up, it plays at the source's rate.
+  s.buffer.buffered = {length: 1, start: () => 0, end: () => 3.6};
+  await s.write(1, 3);
+  assert.equal(s.video.playbackRate, 1.5);
+  s.out.setPlaybackRate(2);
+  assert.equal(s.video.playbackRate, 2);
+  // At most 16x, as the media element allows.
+  s.buffer.buffered = {length: 1, start: () => 0, end: () => 4};
+  s.out.setPlaybackRate(16);
+  await s.write(1, 4);
+  assert.equal(s.video.playbackRate, 16);
+  for (const rate of [0, -2, NaN, Infinity]) assert.throws(() => s.out.setPlaybackRate(rate), {name: 'RangeError'});
+  assert.equal(s.video.playbackRate, 16);
+  assert.deepEqual(s.errors, []);
+  s.out.close();
 });

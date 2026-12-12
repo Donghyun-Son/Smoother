@@ -14,7 +14,8 @@
   // canvas in canvas-output.js. Each output only puts a due frame on screen. deliver(frame,
   // timing) does that, and may return a promise: until it settles, the frame still counts
   // against the queue. timing.refreshTime is the fitted time of the animation frame that the
-  // frame goes out at, or null for a timer, and timing.refreshMs the fitted refresh period.
+  // frame goes out at, or null for a timer, timing.refreshMs the fitted refresh period, and
+  // timing.sourceMs the estimate of the source clock, in media milliseconds, that it went by.
   // The frames that the core accepts are its own, and it closes each one, shown or not.
   // release() frees what the output holds once the core has closed.
   //
@@ -24,19 +25,28 @@
   // it is due and, at the latest, when it is shown; the GPU output renders interpolated frames
   // there. readyMs(image) is how long after it is written a frame is ready, and baseLead(input,
   // output) the shortest wait, in milliseconds per frame period.
+  //
+  // fps and inputFps count frames per second of media. The playback rate turns media time into
+  // time on the system clock, and setPlaybackRate(rate) changes it while frames are queued: they
+  // keep their media timestamps and come due as the source clock reaches them at the new pace.
   function createPaced({sourceVideo, width, height, fps, inputFps, playbackRate = 1, signal, onError, deliver, release,
     tooLargeMessage, adopt, capacity: fixedCapacity, prepare, prepareAheadMs, readyMs, baseLead}) {
     // Limit retained GPU surfaces by both frame count and approximate RGBA size.
     const capacity = fixedCapacity ?? Math.min(24, Math.floor(96 * 1024 * 1024 / (width * height * 4)));
     if (capacity < 1) throw Error(tooLargeMessage);
     const frames = [];
+    let rate = playbackRate, inputRate = 30, cadenceSet = false;
     // The next original has to arrive before the intermediate frames can be
     // produced. Re-evaluate this delay on sustained changes of source cadence,
     // and lengthen it while frames are ready later than it allows.
-    let leadMs = 45, baseLeadMs = 45, maxLeadMs = 45, inputPeriodMs = 1000 / 30;
+    let leadMs = 45, baseLeadMs = 45, maxLeadMs = 45, inputPeriodMs = 1000 / 30, framePeriodMs = 1000 / (fps * rate);
     let slowest = [], slowestNow = -Infinity, intervalEnd = -Infinity, secondEnd = null;
     let levelNow = -Infinity, levelBefore = -Infinity, levelSince = -Infinity;
-    let started = null, leadSettled = 0;
+    let started = null, leadSettled = 0, quietUntil = -Infinity, glide = null, rateChanged = -Infinity;
+    // A change of rate that the source clock has not shown yet, and the last frame shown.
+    let rateComing = null, shownTs = null;
+    // The wait wanted before a change of rate held it to the limits of the new one.
+    let held = null;
     let timer = null, animation = null;
     let refreshMs = 1000 / 60, lastRefresh = -Infinity, grid = null, consecutive = false;
     const intervals = [];
@@ -61,8 +71,39 @@
       close();
       onError?.(error);
     }
-    function dueInMs(timestampUs, sourceMs = sourceVideo.currentTime * 1000) {
-      return leadMs + (timestampUs / 1000 - sourceMs) / playbackRate;
+    // By default, the clock that the frames go out by: the estimate while refreshes keep it, the
+    // reading otherwise. Chromium's reading steps about 15 ms of media ahead when the rate changes,
+    // a step that the estimate leaves out while the change is coming; judged by the reading, frames
+    // that the source presents 30 to 40 ms of media after its clock passed them looked a frame
+    // late and were refused, although they went out on time.
+    function dueInMs(timestampUs, sourceMs = clockNow()) {
+      const wait = lead(performance.now(), sourceMs);
+      // How far the picture has to go, in media time.
+      const ahead = timestampUs / 1000 - sourceMs + wait * rate;
+      if (!glide) return ahead / rate;
+      if (glide.picture !== undefined) {
+        // The picture at its own pace, until the clock is the wait wanted ahead of it.
+        const span = (leadMs - wait) * rate / (rate - glide.pace), during = glide.pace * span;
+        return ahead <= during ? ahead / glide.pace : span + (ahead - during) / rate;
+      }
+      // While the wait moves, the picture goes at another pace, the old one: pace times the rate.
+      const step = glide.from < leadMs ? glide.speed : -glide.speed, pace = 1 - step;
+      const span = Math.abs(leadMs - wait) / glide.speed, during = rate * pace * span;
+      return ahead <= during ? ahead / (rate * pace) : span + (ahead - during) / rate;
+    }
+    // The wait in effect. leadMs is the wait wanted; after a change of playback rate the picture
+    // goes on at the old pace for a while and the wait moves to leadMs (see setPlaybackRate).
+    function lead(now = performance.now(), sourceMs) {
+      if (!glide) return leadMs;
+      if (glide.picture !== undefined) {
+        const wait = ((sourceMs ?? clockNow()) - glide.picture - glide.pace * Math.max(0, now - glide.at)) / rate;
+        if (!(wait < leadMs)) glide = null;
+        return Math.min(leadMs, wait);
+      }
+      const moved = Math.max(0, now - glide.at) * glide.speed;
+      const value = glide.from < leadMs ? Math.min(leadMs, glide.from + moved) : Math.max(leadMs, glide.from - moved);
+      if (value === leadMs) glide = null;
+      return value;
     }
     // The track shows whichever frame is newest when the display refreshes, so
     // the write time decides the refresh. A timer write lands on either side of
@@ -80,6 +121,8 @@
       animation = null;
     }
     function pump() {
+      // Without refreshes no estimate of the clock waits for the change: take it now.
+      if (rateComing && (!refreshSynced() || stalled)) takeRate(rateComing.next, rateComing.at);
       if (closed || writing || timer !== null || !frames.length) return;
       if (refreshSynced() && !stalled) {
         // Look at every refresh while frames wait, which also keeps track of
@@ -97,6 +140,7 @@
         return;
       }
       const sourceMs = clockNow();
+      catchUp(sourceMs);
       const delay = dueInMs(frames[0].timestamp, sourceMs);
       if (delay > 1) {
         prepareDue(sourceMs);
@@ -121,6 +165,7 @@
       if (writing || !frames.length) return pump();
       // Show each frame from the refresh that falls closest to its due time.
       const sourceMs = refreshClock(time);
+      catchUp(sourceMs);
       if (dueInMs(frames[0].timestamp, sourceMs) <= refreshMs / 2) writeDue(sourceMs, refreshMs / 2, time);
       else pump();
       // After this refresh's frame went out: start the work of the frames due soon, so that it
@@ -196,26 +241,52 @@
     // that average together: start over from them.
     function refreshClock(refreshTime) {
       // Read both clocks at callback time. Apply their offset at the refresh below.
-      const offset = sourceVideo.currentTime * 1000 - performance.now() * playbackRate;
+      const now = performance.now(), reading = sourceVideo.currentTime * 1000;
+      let offset = reading - now * rate;
       const elapsed = refreshTime - clockTime;
       clockTime = refreshTime;
-      // Also start over after a pause in the refreshes, as in a page that was hidden.
-      if (!(elapsed < 1000) || Math.abs(clockRecent - clockAverage) > 5 * playbackRate) clockReadings = 0;
+      if (rateComing) {
+        // The clock leaves the old line in the direction of the new rate: by more than the wobble,
+        // it has changed pace, as long ago as that distance takes at the difference of the rates.
+        // Chromium's currentTime also reads about 15 ms of media further at once when the rate
+        // changes, and then goes on at the old pace for 80 to 90 ms: a step, not the change of
+        // pace. Count from the nearest that the readings have come to the old line since the
+        // call, which takes that step in: taken for the change, it put the estimate 60 to 80 ms
+        // of media ahead of the clock, and pulling it back held the picture after the source's
+        // own skip.
+        const change = rateComing.next - rate, ahead = (offset - clockOffset) * Math.sign(change);
+        rateComing.floor = Math.min(rateComing.floor, ahead);
+        const left = ahead - rateComing.floor;
+        if (left > 8 * rate || now - rateComing.at > 300 || !(elapsed < 1000)) {
+          takeRate(rateComing.next, Math.min(now, Math.max(rateComing.at - 50, now - left / Math.abs(change))));
+          offset = reading - now * rate;
+        }
+      }
+      // Also start over after a pause in the refreshes, as in a page that was hidden. The limits
+      // count in media milliseconds per millisecond of the system clock, so that they stand for
+      // the same distance on screen at any playback rate. While a change of rate is coming, the
+      // readings leaving the average are that change, not a jump.
+      if (!(elapsed < 1000) || (!rateComing && Math.abs(clockRecent - clockAverage) > 5 * rate)) clockReadings = 0;
       clockReadings++;
       // The first readings count equally: one alone can be 5 ms off, and would
       // otherwise weigh on the average for seconds.
       const weight = span => Math.max(1 / clockReadings, Math.min(1, elapsed / span));
-      clockAverage += (offset - clockAverage) * weight(2000);
-      clockRecent += (offset - clockRecent) * weight(250);
-      if (clockOffset === null || Math.abs(clockAverage - clockOffset) > playbackRate) clockOffset = clockAverage;
-      return clockOffset + refreshTime * playbackRate;
+      // After a change of playback rate the clock takes tens of milliseconds to reach its new
+      // pace. Average over half the time since then, from 25 ms up, so that the readings taken
+      // on the way weigh less and less: a reading's weight falls with the square of the time
+      // since the change, so one taken 30 ms after it keeps a tenth of its weight at 100 ms.
+      const since = Math.max(25, (refreshTime - rateChanged) / 2);
+      clockAverage += (offset - clockAverage) * weight(Math.min(2000, since));
+      clockRecent += (offset - clockRecent) * weight(Math.min(250, since));
+      if (clockOffset === null || Math.abs(clockAverage - clockOffset) > rate) clockOffset = clockAverage;
+      return clockOffset + refreshTime * rate;
     }
     // The source position between refreshes, as when a busy page delays an
     // animation frame and a timer writes the frame. The average holds for a
     // while; without refreshes, as in a hidden page, only a reading is current.
     function clockNow() {
       const now = performance.now();
-      return now - clockTime < 1000 ? clockOffset + now * playbackRate : sourceVideo.currentTime * 1000;
+      return now - clockTime < 1000 ? clockOffset + now * rate : sourceVideo.currentTime * 1000;
     }
     function writeDue(sourceMs, toleranceMs = 0, refreshTime = null) {
       // Only the newest frame due on this timer tick or refresh can be shown.
@@ -224,7 +295,11 @@
         dropped++;
       }
       const frame = frames.shift();
-      if (dueInMs(frame.timestamp, sourceMs) < -framePeriodMs) {
+      // A frame more than a frame late is past, unless this is the refresh nearest its due time:
+      // the newest due then, it would show half a refresh late at most. At 120 FPS on a 60 Hz
+      // display, as when a 60 FPS source passes through at 2x, frames come four output frames
+      // apart and fall up to 8.3 ms before a refresh, which the frame period of 4.2 ms dropped.
+      if (dueInMs(frame.timestamp, sourceMs) < -Math.max(framePeriodMs, toleranceMs)) {
         frame.close();
         dropped++;
         wakeProducer?.();
@@ -232,13 +307,15 @@
         return;
       }
       writing = true;
+      shownTs = frame.timestamp;
       let pending;
       try {
         // A frame whose work has not started yet starts it now, late as it is.
         const preparing = prepare ? startPrepare(frame) : null;
+        const timing = {refreshTime, refreshMs, sourceMs};
         pending = typeof preparing?.then === 'function'
-          ? preparing.then(() => closed ? undefined : deliver(frame, {refreshTime, refreshMs}))
-          : deliver(frame, {refreshTime, refreshMs});
+          ? preparing.then(() => closed ? undefined : deliver(frame, timing))
+          : deliver(frame, timing);
       } catch (error) {
         fail(error);
         return delivered(frame);
@@ -261,7 +338,6 @@
       wakeProducer?.();
       pump();
     }
-    const framePeriodMs = 1000 / (fps * playbackRate);
     function canWrite(timestampUs) {
       return !closed && frames.length + Number(writing) < capacity &&
         (timestampUs === undefined || (timestampUs > lastAccepted && dueInMs(timestampUs) >= -framePeriodMs));
@@ -291,26 +367,193 @@
         wakeProducer();
       });
     }
-    function setInputFps(rate) {
-      if (closed || !Number.isFinite(rate) || rate <= 0) return;
-      inputPeriodMs = 1000 / (rate * playbackRate);
+    // The shortest wait for the input and output periods on the system clock at this rate.
+    function periods() {
+      inputPeriodMs = 1000 / (inputRate * rate);
+      framePeriodMs = 1000 / (fps * rate);
       // Allow up to two output intervals of scheduling jitter. At 30→60 this
       // gives a 65 ms budget; fast sources still use the 45 ms floor. Slow
       // sources always need at least one full input interval for the next pair.
-      const base = baseLead ? baseLead(inputPeriodMs, framePeriodMs)
+      return baseLead ? baseLead(inputPeriodMs, framePeriodMs)
         : Math.max(45, inputPeriodMs + 8, Math.min(65, inputPeriodMs + 2 * framePeriodMs));
-      // Frames of another cadence are ready at other times: measure again.
-      if (Math.abs(base - baseLeadMs) > 2) {
-        slowest = [];
-        slowestNow = levelNow = levelBefore = -Infinity;
-        leadMs = base;
-      }
+    }
+    // cut: whether a wait longer than the new limits allow goes down to them at once. Without,
+    // it shortens as slowly as settleLead lets any wait shorten.
+    function limit(base, cut = true) {
       baseLeadMs = base;
       maxLeadMs = base + inputPeriodMs;
-      leadMs = Math.min(maxLeadMs, Math.max(baseLeadMs, leadMs));
+      leadMs = Math.max(baseLeadMs, cut ? Math.min(maxLeadMs, leadMs) : leadMs);
+      // Deadlines moved: a waiting producer and the next write go by the new ones.
       wakeProducer?.();
       unschedule();
       pump();
+    }
+    // The controller calls this at every change of playback rate too, with the cadence it had.
+    // The GPU stream's shortest wait also follows the render time it measures, 34.7 ms with the
+    // 8 ms assumed at first and 30.7 ms once 4 ms is measured, at 30 → 60 FPS. Compared with the
+    // shortest wait of the last call, that drift looked like a new cadence: in Chromium the first
+    // change of rate threw away a wait of 68 to 72 ms that late frames had asked for, and with the
+    // 30.7 ms left the frames of the next 112 to 135 ms were refused as past due. So only a new
+    // cadence that moves the shortest wait by more than 2 ms, at the render time of now, measures
+    // again; the same cadence keeps the wait, and a shorter shortest wait does not cut it at once.
+    function setInputFps(fpsIn) {
+      if (closed || !Number.isFinite(fpsIn) || fpsIn <= 0) return;
+      const first = !cadenceSet, before = first || fpsIn === inputRate ? null : periods();
+      cadenceSet = true;
+      inputRate = fpsIn;
+      const base = periods();
+      // Frames of another cadence are ready at other times: measure again.
+      if (first || (before !== null && Math.abs(base - before) > 2)) {
+        slowest = [];
+        slowestNow = levelNow = levelBefore = -Infinity;
+        leadMs = base;
+        limit(base);
+      } else limit(base, before !== null);
+    }
+    // A new playback rate, as when a page plays at double speed while a key is held. Nothing is
+    // flushed or rebuilt. Three things have to carry over without a jump on screen:
+    //
+    // The source clock. With audio, Chromium's media clock does not change pace when ratechange
+    // comes. Measured in Chromium 156 against the line it settles on, it goes on at the old pace
+    // for another 70 to 97 ms after 1x → 2x and 41 to 87 ms after 2x → 1x, and then catches up in
+    // steps of about 20 ms of media. An estimate that took the new slope at the call ran 70 to 90 ms
+    // of media ahead of the clock; pulled back to it, the picture stood still for 37 to 50 ms. So
+    // the estimate keeps the old slope until the readings leave it towards the new rate by more
+    // than the wobble, 8 ms of media per unit of the old rate, and then takes the new slope from
+    // the time that the clock left the old one: as long ago as that distance takes at the
+    // difference of the rates. The wobble puts that time up to 6 ms off, and the estimate as many
+    // milliseconds of media times the old rate off the new line. Video without audio changes pace
+    // at once, which the readings show within 8 ms at 1x → 2x. Without refreshes there is no
+    // estimate, and the rate applies at once; with no sign of the change in 300 ms, it applies then.
+    //
+    // From that time the estimate reads the same just before and just after, from an offset
+    // seeded for the new slope, and readings at the old slope are dropped. The seed counts as the
+    // readings of 25 ms, six at 240 Hz, so that one wobbling reading moves the estimate by less
+    // than a millisecond on screen, and refreshClock averages over a window that grows from 25 ms
+    // with the time since the change: the estimate is within a millisecond of the new line 100 to
+    // 150 ms later, moving by less than 2 ms a refresh on the way. Both of its averages use that
+    // window for the first half second, so that they move together and the change does not count
+    // as a jump of the clock.
+    //
+    // The picture. It shows the source as it was the wait ago, and does so across the change as
+    // well: it goes on at the old pace for one wait after the clock changed, and then takes the new
+    // one, as the source did. A frame needs the next original presented, captured and
+    // interpolated, which takes time on the system clock, and an original comes the same time after
+    // the source passed it at either pace. Taking the new pace at once would cut the time that
+    // leaves by half going 1x → 2x: measured in Chromium, interpolated frames then came past due
+    // and were refused, and the picture stood still for 46 to 63 ms. On the old pace for one wait,
+    // the frames shown are the ones that were queued at that pace, while originals already come at
+    // the new one, so that the queue fills going faster and empties at the pace it was filled going
+    // slower. On a display that refreshes no faster than frames come at the old pace, that one wait
+    // still skips the frames the old pace could not show: one or two at 60 Hz after 2x → 1x at 60 FPS.
+    //
+    // In terms of the wait: it starts where the picture is, at the old wait times old / new rate,
+    // and moves towards the wait wanted by |new - old| / new milliseconds per millisecond, which
+    // is what keeps the picture on the old pace. At 30 → 60 FPS the low-latency track waits 65 to
+    // 98.3 ms at 1x, 45 to 61.7 ms at 2x and 45 to 67.2 ms at 1.5x: 1x → 2x goes from 32.5 to
+    // 61.7 ms in 58 ms, 2x → 1x from 123.3 to 65 ms in 58 ms, 1.5x → 2x from 48.8 to 61.7 ms in
+    // 52 ms, 2x → 1.5x from 82.2 to 61.7 ms in 62 ms. The GPU stream, with 8 ms of render time,
+    // waits from 34.7 ms at 1x and from 30 ms at 1.5x and 2x, at most an input interval more; with
+    // the 58.5 ms measured at 1x, 1x → 2x goes from 29.3 to 46.7 ms in 35 ms and back from 93.3 to
+    // 58.5 ms in 35 ms. Where the limits make the wait wanted differ from the old one, the picture
+    // takes the new pace a little sooner or later than one wait; and in the rare case that the
+    // wait wanted lies on the other side of where the picture starts, as from 1x with more than
+    // twice the longest wait at 2x, the wait moves there at the same speed and the picture runs
+    // that much faster than the new pace. A second change before the first is through starts from
+    // wherever the wait then is.
+    //
+    // The wait wanted. It is the old wait, or the one that the lateness of frames measured in the
+    // last half minute to minute asks for if that is longer, inside the limits for the new rate.
+    // The lateness is time on the system clock and holds at any rate. A wait of 53.4 ms at 1x is
+    // held to 46.7 ms at 2x and then goes back to 53.4 ms with the glide, where it would otherwise
+    // stay at 46.7 ms until the quiet half second is over and then step to 53.4 ms, holding one
+    // frame for two periods.
+    function setPlaybackRate(next) {
+      if (!(next > 0) || !Number.isFinite(next)) throw RangeError(`Invalid playback rate: ${next}`);
+      if (closed || next === (rateComing?.next ?? rate)) return;
+      const now = performance.now();
+      // Frames come unevenly for a while: written under the old rate, read off a clock that is
+      // still settling, and Chromium's own frame selection loses its cadence for 0.3 to 0.4 s
+      // after a change. None of that says how late frames will be, and none of it may lengthen
+      // the wait. What was measured before still holds: it is time on the system clock.
+      quietUntil = now + 500;
+      leadSettled = Math.max(leadSettled, quietUntil);
+      // A change back before the clock showed the first one leaves nothing to change but what the
+      // clock may have done meanwhile: follow it as closely as after a change.
+      if (next === rate) {
+        rateComing = null;
+        rateChanged = now;
+      }
+      else if (clockOffset !== null && now - clockTime < 1000 && refreshSynced() && !stalled) {
+        rateComing = {next, at: rateComing?.at ?? now, floor: rateComing?.floor ?? Infinity};
+      } else takeRate(next, now);
+    }
+    // The change of rate from the time that the source clock changed pace.
+    function takeRate(next, at) {
+      rateComing = null;
+      if (next === rate) return;
+      const old = rate;
+      const from = lead(at, clockOffset !== null ? clockOffset + at * old : sourceVideo.currentTime * 1000) * old / next;
+      if (clockOffset !== null) {
+        const sourceMs = clockOffset + at * old;
+        clockOffset = clockAverage = clockRecent = sourceMs - at * next;
+        clockReadings = Math.max(1, Math.round(25 / refreshMs));
+      }
+      rate = next;
+      rateChanged = at;
+      // What the wait was before an earlier change held it, shortened since as it would have been.
+      const margin = (refreshSynced() && !stalled ? refreshMs / 2 : 0) + 4;
+      const before = held ? held.ms - Math.max(0, at - held.at) / 1000 : -Infinity;
+      leadMs = Math.max(leadMs, before, Math.max(levelNow, levelBefore) + margin);
+      const base = periods(), wanted = Math.min(base + inputPeriodMs, Math.max(base, leadMs));
+      held = wanted < leadMs ? {ms: leadMs, at} : null;
+      // The speed that keeps the picture on the old pace. Should the wait have to grow while the
+      // rate falls to half or less, that speed would stop the picture: let the wait grow at most
+      // half a millisecond a millisecond there, so that the picture runs at least at half the rate.
+      let speed = Math.abs(next - old) / next;
+      if (wanted > from && next < old) speed = Math.min(speed, 0.5);
+      glide = {from, at, speed};
+      limit(base);
+    }
+    // After a change of rate Chromium's own video can go on at the old pace for 75 to 140 ms
+    // while its clock already runs faster, and then skip 100 to 133 ms of media in one frame, a
+    // gap of up to 38 ms in the page's video; in the runs measured last it skipped 67 ms more 26 to
+    // 37 ms later. Paced by the clock, the picture would go through those holes in the media at the
+    // new pace, and longer where the frames before them came late and the frame after them was
+    // then held for the whole wait: 62.5 to 79 ms measured. So in the half second after a change,
+    // the frame after a hole shows now, and the picture goes on from it at a quarter of the new
+    // rate, 0.5x at 2x, until the clock is the wait wanted ahead of it again: 80 to 100 ms at 2x.
+    // Faster than that, the frame between the frame after the skip and the next original would
+    // come past due when the source presents that original 23 to 38 ms later, as measured. The
+    // picture keeps that pace by itself, not by a wait that grows at a set speed: for 25 ms after
+    // its skip Chromium's clock runs at about 1.45x, and a wait that grew by 0.75 ms a millisecond
+    // left the picture standing still for those 25 ms and more. No frame is passed over: the
+    // frames queued after it keep their order and come due later.
+    //
+    // The frame after the skip is often ahead of the source clock: in Chromium 156, by up to 36 ms
+    // of media. The wait in effect is then below zero for a moment, the picture ahead of the clock.
+    // Held at zero, the picture had that distance to make up as well before the next frame.
+    //
+    // Which holes count. The hole counts source intervals, not output frames: passed through
+    // without interpolation, only originals come, and when Chromium presents every other frame of
+    // a 60 FPS source at 2x they are two source intervals apart, four frames of the 120 FPS output,
+    // regularly and on time. Those must be paced, not pulled forward one by one. So a hole counts:
+    // - of more than 2.5 intervals, once the picture has passed the last frame shown by an output
+    //   frame. By a source interval instead, a skip frame waited 20 to 25 ms more at 2x;
+    // - of more than 1.5 intervals while the picture is still catching up from a skip, as for the
+    //   second skip. That one came 3 to 24 ms of media ahead of the clock as read, which does not
+    //   tell it from frames on time: at 2x those come up to 24 to 38 ms of media ahead of it.
+    // What that gives up: a single source frame missed, 67 ms of media at 30 FPS, that comes on
+    // time and not right after a skip, is not caught up, since at the output it looks the same as
+    // frames passed through every other one. Catching up again can go on only within the half
+    // second, and the last one recovers in 4/3 of its wait and the distance its frame was ahead.
+    function catchUp(sourceMs) {
+      const now = performance.now(), interval = 1e6 / (inputRate || fps);
+      if (!(now < quietUntil) || shownTs === null || writing || !frames.length) return;
+      const ts = frames[0].timestamp, hole = (ts - shownTs) / interval;
+      const starved = dueInMs(shownTs + 1e6 / fps, sourceMs) < 0, again = glide?.picture !== undefined;
+      if (!((hole > 2.5 && starved) || (hole > 1.5 && again)) || !(dueInMs(ts, sourceMs) > 0)) return;
+      glide = {picture: ts / 1000, at: now, pace: rate / 4};
     }
     // The wait also has to cover how long after its place in the source a
     // frame is ready here: the next original has to be presented, captured and
@@ -328,9 +571,10 @@
     function settleLead(timestampUs, image) {
       const now = performance.now();
       started ??= now;
-      // Starting up delays the first frames by more than playback does later.
-      if (now - started < 2000) return;
-      const late = (clockNow() - timestampUs / 1000) / playbackRate + (readyMs?.(image) ?? 0);
+      // Starting up delays the first frames by more than playback does later, and so does a
+      // change of playback rate for a moment.
+      if (now - started < 2000 || now < quietUntil) return;
+      const late = (clockNow() - timestampUs / 1000) / rate + (readyMs?.(image) ?? 0);
       const margin = (refreshSynced() && !stalled ? refreshMs / 2 : 0) + 4;
       if (!(late + margin <= maxLeadMs + framePeriodMs)) return;
       // The slowest frame of each input interval is the first intermediate
@@ -379,9 +623,12 @@
     setInputFps(inputFps);
     signal?.addEventListener('abort', close, {once: true});
     return {
-      canWrite, write, close, fail, setInputFps, waitForSlot,
+      canWrite, write, close, fail, setInputFps, setPlaybackRate, waitForSlot,
       get closed() { return closed; },
-      stats: () => ({submitted, dropped, queue: frames.length, leadMs, baseLeadMs, lateMs: Math.max(levelNow, levelBefore)})
+      get playbackRate() { return rate; },
+      // The wait in effect, which differs from the one wanted while it glides after a change of rate.
+      stats: () => ({submitted, dropped, queue: frames.length, leadMs: lead(), baseLeadMs,
+        lateMs: Math.max(levelNow, levelBefore)})
     };
   }
 
@@ -440,7 +687,7 @@
         sourceClockVerified = known && (pts > span || (pts === firstIssued && issued.length === 1));
       }
       lagMs = sourceClockVerified && known ? Math.max(0, (sourceVideo.currentTime - meta.mediaTime) * 1000 +
-        (meta.expectedDisplayTime - performance.now()) * playbackRate) : null;
+        (meta.expectedDisplayTime - performance.now()) * paced.playbackRate) : null;
     }
     try {
       track = new MediaStreamTrackGenerator({kind: 'video'});
@@ -461,8 +708,9 @@
       return {outputMode: 'lowLatency', outputFallback: null, codec: 'MediaStreamTrackGenerator',
         ...paced.stats(), presented, lagMs};
     }
-    const {canWrite, write, close, setInputFps, waitForSlot} = paced;
-    return {canWrite, write, close, stats, setInputFps, waitForSlot};
+    // A live track plays at the rate it is written: the <video> stays at 1 at any source rate.
+    const {canWrite, write, close, setInputFps, setPlaybackRate, waitForSlot} = paced;
+    return {canWrite, write, close, stats, setInputFps, setPlaybackRate, waitForSlot};
   }
 
   globalThis.NativeRifeDirectOutput = Object.freeze({supported, create, createPaced});

@@ -437,6 +437,10 @@
     "message": "A $1 Hz display cannot show more frames than the original's $3 fps at $2× speed, so the original plays.",
     "description": "$1 is the display's refresh rate, $2 the playback speed and $3 the video's frame rate."
   },
+  "originalAtSpeed": {
+    "message": "At $1× speed, interpolation cannot keep up, so the original plays until the speed comes back down.",
+    "description": "$1 is the playback speed."
+  },
   "originalFewerFrames": {
     "message": "The interpolated video showed fewer frames than the original, so the original plays. Lowering the video quality or the target FPS tries again."
   },

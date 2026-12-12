@@ -18,7 +18,7 @@ const near = (actual, expected, message) =>
 // handles of the kind gpu-frames.js makes; animation frames that run when the test says so;
 // and a source clock that runs with the system clock.
 function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playbackRate = 1, sourceStart = 10,
-  visibility = 'visible', webgpu = true, aheadMs = 8, costMs = 0, capture = true} = {}) {
+  visibility = 'visible', webgpu = true, aheadMs = 8, costMs = 0, capture = true, source} = {}) {
   let now = 0, timerId = 0, refreshes = 0, streamSource, current = 0;
   const animations = new Map(), timers = new Map(), events = new AbortController();
   const draws = [], presentations = [], handles = [], prepared = [], submits = [];
@@ -31,10 +31,11 @@ function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playback
   // The canvas's stream asks for one frame per requestFrame().
   const track = {requests: [], stopped: false, requestFrame() { this.requests.push(now); }, stop() { this.stopped = true; }};
   const captured = {getVideoTracks: () => [track]};
+  let streams = 0;
   const canvas = {
     width: 300, height: 150, contexts: [],
     getContext(type) { this.contexts.push(type); return webgpu ? context : null; },
-    ...(capture && {captureStream(rate) { assert.equal(rate, 0); return captured; }})
+    ...(capture && {captureStream(rate) { assert.equal(rate, 0); streams++; return captured; }})
   };
   const device = {
     createShaderModule: () => ({}), createSampler: () => ({sampler: true}),
@@ -114,12 +115,13 @@ function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playback
     cancelAnimationFrame(id) { animations.delete(id); }
   };
   for (const script of [direct, canvasOutput, output]) runInNewContext(script, scope);
-  const sourceVideo = {get currentTime() { return sourceStart + playbackRate * now / 1000; }};
+  // source, if given, is the source position in media milliseconds at a time on the system clock.
+  const sourceVideo = {get currentTime() { return source ? source(now) / 1000 : sourceStart + playbackRate * now / 1000; }};
   const options = {video, canvas, frames, sourceVideo, width, height, fps, inputFps, playbackRate,
     signal: events.signal, onPresented: info => presentations.push(info)};
   return {
     scope, canvas, context, device, frames, handles, prepared, submits, presentations, events, timers, video, track,
-    captured,
+    captured, get streams() { return streams; },
     // What each draw showed: the timestamp of the original or interpolated frame it sampled.
     get draws() {
       return submits.filter(s => s.views.length).map(s => ({at: s.at, pts: s.views[0].original ?? s.views[0].interpolated}));
@@ -316,5 +318,39 @@ test('a canvas without captureStream cannot stream to a video, which then falls 
   const f = fixture({capture: false}), sink = await f.create('canvasVideo');
   assert.equal(sink.stats().outputMode, 'compatibility');
   assert.equal(sink.stats().outputFallback, text()('fallbackCanvasFailed', text()('canvasUnavailable')));
+  sink.close();
+});
+
+test('the GPU stream takes a new playback rate on the same canvas and stream, and counts its lag at that rate', async () => {
+  // Timers write the frames, as in a hidden page; the source goes to double speed at 50 ms.
+  const source = now => 10000 + (now < 50 ? now : 50 + 2 * (now - 50));
+  const f = fixture({visibility: 'hidden', source}), sink = await f.create();
+  const times = Array.from({length: 10}, (_, i) => 10000000 + i * 16667);
+  for (const time of times) sink.write(f.frames.original(time), time, 16667);
+  for (let ms = 0; ms < 50; ms++) f.tick(1);
+  assert.deepEqual(f.draws.map(d => d.pts), times.slice(0, 2));
+  sink.setPlaybackRate(2);
+  for (let ms = 0; ms < 150; ms++) f.tick(1);
+  // Every queued frame is drawn. The wait of 30 ms at 1x, the shortest there and at 2x, starts at
+  // 15 ms and comes back at half a millisecond a millisecond: the picture goes on at 1x, 30 ms
+  // behind the source, for 30 ms, and then plays at 2x, a frame every 8.3 ms.
+  assert.deepEqual(f.draws.map(d => d.pts), times);
+  assert.equal(sink.stats().dropped, 0);
+  const due = ts => ts <= 50 ? ts + 30 : 80 + (ts - 50) / 2;
+  for (let i = 2; i < times.length; i++) {
+    const at = due((times[i] - 10000000) / 1000);
+    assert(Math.abs(f.draws[i].at - at) <= 1.5, `frame ${i} drawn at ${f.draws[i].at} ms, due at ${at.toFixed(1)}`);
+  }
+  // Nothing was made again.
+  assert.deepEqual(f.canvas.contexts, ['webgpu']);
+  assert.equal(f.streams, 1);
+  assert.equal(f.video.srcObject, f.captured);
+  assert(!f.track.stopped);
+  assert.equal(f.video.playbackRate, 1);
+  // The 10 ms to the display count twice.
+  const last = f.draws.at(-1);
+  f.video.shown(f.now, {presentedFrames: 1, presentationTime: f.now, expectedDisplayTime: f.now + 10});
+  near(sink.stats().lagMs, source(last.at) - last.pts / 1000 + (f.now + 10 - last.at) * 2, 'lag');
+  assert.throws(() => sink.setPlaybackRate(0), {name: 'RangeError'});
   sink.close();
 });

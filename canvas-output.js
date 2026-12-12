@@ -77,17 +77,19 @@
       pass.end();
       device.queue.submit([encoder.finish()]);
       track.requestFrame();
-      drawn.push({now: performance.now(), pts: frame.timestamp, sourceMs: sourceVideo.currentTime * 1000});
+      drawn.push({now: performance.now(), pts: frame.timestamp, sourceMs: sourceVideo.currentTime * 1000,
+        rate: paced.playbackRate});
       if (drawn.length > 32) drawn.shift();
     }
     // A frame of the stream on screen: the latest drawing before it was presented. The lag is
-    // how far the picture trails the audio when it reaches the screen, as the track's is.
+    // how far the picture trails the audio when it reaches the screen, as the track's is. The
+    // source runs on from the drawing at the rate it played at then.
     function shown(now, meta) {
       shownCallback = video.requestVideoFrameCallback(shown);
       presented = meta.presentedFrames;
       const source = drawn.filter(entry => entry.now <= meta.presentationTime).at(-1);
       if (!source) return;
-      lagMs = Math.max(0, source.sourceMs - source.pts / 1000 + (meta.expectedDisplayTime - source.now) * playbackRate);
+      lagMs = Math.max(0, source.sourceMs - source.pts / 1000 + (meta.expectedDisplayTime - source.now) * source.rate);
       onPresented?.({pts: source.pts, now, expectedDisplayTime: meta.expectedDisplayTime, presented});
     }
     try {
@@ -116,8 +118,9 @@
     function stats() {
       return {outputMode: 'canvasVideo', outputFallback: null, codec: 'WebGPU', ...paced.stats(), presented, lagMs};
     }
-    const {canWrite, write, close, setInputFps, waitForSlot} = paced;
-    return {canWrite, write, close, stats, setInputFps, waitForSlot};
+    // The stream plays as it is drawn: the <video> stays at rate 1 at any source rate.
+    const {canWrite, write, close, setInputFps, setPlaybackRate, waitForSlot} = paced;
+    return {canWrite, write, close, stats, setInputFps, setPlaybackRate, waitForSlot};
   }
 
   globalThis.NativeRifeCanvasOutput = Object.freeze({supported, create});

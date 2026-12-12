@@ -15,6 +15,20 @@
   let vfgFallback = null;
   // The most frames per original that an overloaded GPU kept up with, for one video.
   let multipleCap = null;
+  // The rate before a speed-up, such as a press-and-hold at 2×, and the overload steps taken
+  // until then: what is lowered while the speed is up comes back as soon as the speed does.
+  let speedUp = null;
+  // A sped-up session whose display cannot show more frames than the original's, or that cannot
+  // keep up, passes the originals through its output while engine and output stay ready. A hold
+  // lasts seconds; someone who picks a speed from the menu for the rest of the video should not
+  // pay for a capture and an overlay that add nothing, so after this long the original element plays.
+  const passThroughGraceMs = 30000;
+  // For about 0.4 s after a speed change Chromium selects frames unevenly and the callbacks can
+  // miss a source frame or two. Such samples say nothing about the source's cadence or the GPU.
+  const rateSettleMs = 600;
+  // The end of that window. It belongs to the page, not to a session: a session that the speed
+  // change itself restarted plays inside the same window.
+  let settleUntil = -Infinity;
   let resolutionLimit;
   let disabledSites = new Set();
   let site;
@@ -363,6 +377,9 @@
       this.skipped = 0;
       this.behind = 0;
       this.shown = false;
+      this.rate = source.playbackRate;
+      this.rateSince = performance.now();
+      this.passThrough = null;
       this.created = performance.now();
       this.callback = (_, meta) => this.onFrame(meta);
       // Cumulative CPU timings for the benchmark only. tests/benchmark-probe.js turns them on.
@@ -372,19 +389,22 @@
 
     start() {
       // Media events from a player inside a shadow root need not reach the document.
-      for (const event of ['pause', 'seeking', 'emptied', 'ended', 'ratechange', 'waiting', 'loadstart']) {
+      for (const event of ['pause', 'seeking', 'emptied', 'ended', 'waiting', 'loadstart']) {
         this.source.addEventListener(event, () => {
           if (session === this) {
             if (event === 'waiting') stalledSource = this.source;
-            const reusable = ['pause', 'seeking', 'waiting', 'ratechange'].includes(event);
+            const reusable = ['pause', 'seeking', 'waiting'].includes(event);
             idle(t('waitingForSource'), 'waiting', reusable);
           }
         }, {signal: this.abort.signal});
       }
+      this.source.addEventListener('ratechange', () => this.changeRate(), {signal: this.abort.signal});
       this.frameRequest = this.source.requestVideoFrameCallback(this.callback);
       probeRefresh(this.created);
       const cached = takeWarm(this);
       this.engineReady = cached?.ready;
+      // Before the first rate, so that a cap lowered at a speed since dropped no longer applies.
+      this.restoreSpeedUp(this.created);
       if (cached?.cadence && !awaitingRefresh(this)) this.setCadence(cached.cadence);
       else report('warming', t('measuringRate'));
     }
@@ -406,17 +426,49 @@
       if (!this.cadence && awaitingRefresh(this)) return;
       const cadence = estimateInterval(this.intervals);
       if (this.cadence) {
-        if (!cadence.settled) return;
+        // A slower reading waits for a whole window of samples taken after it was first seen.
+        const confirming = this.slowerSince != null && this.sampleCount - this.slowerSince >= this.intervals.length;
+        if (!cadence.settled) {
+          if (confirming) this.slowerSince = null;
+          return;
+        }
         if (this.cadence.variable === cadence.variable) {
           // Irregular intervals use a fixed time grid. Avoid chasing every
           // short-term fluctuation in the nominal encoder rate in auto mode.
           const threshold = cadence.variable ? 0.125 : 0.025;
           if (cadence.variable) this.cadence.maxGapUs = cadence.maxGapUs;
-          if (Math.abs(cadence.intervalUs / this.cadence.intervalUs - 1) < threshold) return;
+          if (Math.abs(cadence.intervalUs / this.cadence.intervalUs - 1) < threshold) {
+            this.slowerSince = null;
+            return;
+          }
           if (cadence.variable && this.lastTimestamp - this.lastRateChange < 1e6) return;
+        }
+        // Chromium drops source frames before composition while a new output starts up, and the
+        // presented count leaves them out: two such frames in a window of 12 read 120 fps as 110,
+        // and variable. Dropped frames only ever look slower, and a burst is over within a window,
+        // while a real change of cadence persists. So a slower reading, or a variable one where
+        // the cadence is constant, counts only if it is still there one window later.
+        if (cadence.intervalUs > this.cadence.intervalUs || (cadence.variable && !this.cadence.variable)) {
+          if (this.slowerSince == null) {
+            this.slowerSince = this.sampleCount;
+            return;
+          }
+          if (!confirming) return;
         }
       }
       this.setCadence(cadence);
+    }
+
+    // Callbacks miss source frames that the display does not show, and the presented count leaves
+    // those out, so samples taken there would misread the cadence, which is a property of the
+    // file. The cadence known from before stays while a speed change settles, while originals pass
+    // through, while the original plays because of the speed, and for a temporary speed-up. A
+    // speed kept past the grace period counts as chosen, and is measured as any steady speed is.
+    measuring(now) {
+      if (now < settleUntil) return false;
+      if (!this.cadence) return true;
+      if (this.passThrough || (this.bypass && this.limited && this.rate > 1)) return false;
+      return !(sameSource(speedUp, this) && this.rate > speedUp.rate && now - speedUp.since < passThroughGraceMs);
     }
 
     refineStableRate(delta, count) {
@@ -442,10 +494,122 @@
       this.setCadence({intervalUs, errorUs, variable: false, maxGapUs: 1.65 * intervalUs}, true);
     }
 
+    // The page changed the speed, as a press-and-hold at 2× does and its release undoes. The
+    // cadence is a property of the file in media time and stays; engine and output stay too.
+    changeRate() {
+      if (session !== this || this.disposed || this.source.playbackRate === this.rate) return;
+      if (this.noteRate() && this.cadence) this.setCadence(this.cadence);
+    }
+
+    // Takes the source's new speed into the session's books, and is false where it ends the
+    // session. It leaves the choice of output rate to setCadence.
+    noteRate() {
+      const rate = this.source.playbackRate;
+      if (!(rate > 0) || !Number.isFinite(rate)) {
+        idle(t('forwardOnly'));
+        return false;
+      }
+      const from = this.rate, now = performance.now();
+      // A speed kept for longer than a hold lasts was chosen, as from the speed menu: a rise
+      // from it, such as a hold at 2× from 1.5×, is measured from there.
+      const chosen = now - this.rateSince > passThroughGraceMs;
+      this.rate = rate;
+      this.rateSince = now;
+      settleUntil = now + rateSettleMs;
+      if (rate > from && (!sameSource(speedUp, this) || chosen)) {
+        speedUp = {source: this.source, key: this.key, stream: this.stream, rate: from, since: now,
+          level: this.engine?.gpu?.level, cap: multipleCap};
+      }
+      this.restoreSpeedUp(now);
+      // The switch itself can cost a frame or two: judge the output afresh after it.
+      this.behind = 0;
+      this.strain = 0;
+      if (this.out) this.restartSample(now);
+      return true;
+    }
+
+    // Back at or below the speed before a speed-up, also where it came down while no session
+    // ran: undo at once what the higher speed cost, but not what was lowered before it.
+    restoreSpeedUp(now) {
+      if (!sameSource(speedUp, this) || this.rate > speedUp.rate) return;
+      const {level, cap} = speedUp;
+      speedUp = null;
+      multipleCap = cap;
+      if (level === undefined) return;
+      const lower = gpu => {
+        if (!gpu || gpu.level <= level) return;
+        gpu.setLevel(level);
+        this.levelSince = now;
+      };
+      // A warm engine that a new session takes over is not yet its own.
+      if (this.engine) lower(this.engine.gpu);
+      else this.engineReady?.then(engine => lower(engine.gpu), () => {});
+    }
+
+    // The output converts media time at the new speed, keeping its queue and clock.
+    followRate() {
+      if (!this.out || this.outputRate === this.rate) return;
+      this.outputRate = this.rate;
+      this.out.setPlaybackRate(this.rate);
+    }
+
+    restartSample(now) {
+      const stats = this.out.stats();
+      this.sampleAt = now;
+      this.lastTotal = stats.presented;
+      this.sampledSequence = this.lastSequence;
+      this.sampledSkipped = this.skipped;
+      this.sampledSubmitted = stats.submitted;
+      this.sampledDropped = stats.dropped;
+      this.sampledRenderMs = this.frames?.stats().renderGpuMs ?? 0;
+      this.relievedAt = now;
+    }
+
+    reportPassThrough() {
+      report('original', this.passThrough.overload ? t('originalAtSpeed', this.rate)
+        : t('originalDisplayLimitAtSpeed', Math.round(refreshHz), this.rate, this.inputFps.toFixed(2)));
+    }
+
     setCadence(cadence, refinement = false) {
+      this.slowerSince = null;
       const playbackRate = this.source.playbackRate;
-      const next = rateFor(cadence, playbackRate, sameSource(multipleCap, this) ? multipleCap.max : Infinity);
+      // A frame or a measurement can come before the ratechange event: take the change into the
+      // books first, then carry on with the cadence given. Before the first rate nothing plays at
+      // the old speed, so the session simply starts at the new one.
+      if (playbackRate !== this.rate) {
+        if (this.cadence || !(playbackRate > 0)) {
+          if (!this.noteRate()) return;
+        } else {
+          this.rate = playbackRate;
+          this.restoreSpeedUp(performance.now());
+        }
+      }
+      const cap = sameSource(multipleCap, this) ? multipleCap.max : Infinity;
+      const next = rateFor(cadence, playbackRate, cap);
       const first = !this.cadence;
+      // Only a speed-up passes the originals through, and only in a session that interpolates.
+      const passThrough = !first && !this.bypass && (
+        (next.limited && next.bypass && !rateFor(cadence, 1, cap).bypass) ||
+        (this.passThrough?.overload && sameSource(speedUp, this) && playbackRate > speedUp.rate));
+      if (passThrough) {
+        this.cadence = cadence;
+        if (!refinement) this.stableSpan = null;
+        this.followRate();
+        if (!this.passThrough) {
+          this.passThrough = {since: performance.now(), overload: false};
+          this.resetGrid = true;
+        }
+        this.reportPassThrough();
+        return;
+      }
+      if (this.passThrough) {
+        // Interpolate again from a fresh pair, with the same engine and output.
+        this.passThrough = null;
+        this.resetGrid = true;
+        settleUntil = Math.max(settleUntil, performance.now() + rateSettleMs);
+        if (this.shown) report('running', t('running'));
+        else if (this.out) report('warming', t('waitingForOutput'));
+      }
       const gridChanged = next.steps !== this.steps;
       this.cadence = cadence;
       this.lastRateChange = this.lastTimestamp;
@@ -460,6 +624,7 @@
       }
       Object.assign(this, next);
       this.out?.setInputFps?.(next.inputFps);
+      this.followRate();
       if (next.bypass) {
         this.engineReady?.then(engine => engine.close(), () => {});
         this.engineReady = null;
@@ -488,7 +653,7 @@
       this.lastSequence = meta.presentedFrames;
       this.lastTimestamp = timestamp;
       if (delta < 0) return idle(t('timeChanged'), 'waiting', true);
-      this.measure(delta, count);
+      if (this.measuring(performance.now())) this.measure(delta, count);
       if (this.disposed || !this.out || this.source.readyState < 2 || this.source.seeking || this.source.paused) return;
       if (timestamp <= this.lastCapture) return;
       this.lastCapture = timestamp;
@@ -571,14 +736,18 @@
           this.frames = SmootherGpuFrames.create({engine, video: this.source, width, height});
         } catch { this.frames = null; } // The output then falls back to the encoder.
       }
+      const playbackRate = this.rate;
       const out = await YTRifeNativeOutput.create({
         video: this.video, canvas: this.view.canvas, frames: this.frames, sourceVideo: this.source, outputMode,
-        width, height, fps: this.targetFps, inputFps: this.inputFps, playbackRate: this.source.playbackRate,
+        width, height, fps: this.targetFps, inputFps: this.inputFps, playbackRate,
         onError: error => fail(this, error), signal: this.abort.signal
       });
       if (this.disposed) { out.close(); return; }
       this.out = out;
       out.setInputFps?.(this.inputFps);
+      // The speed may have changed while the output was starting.
+      this.outputRate = playbackRate;
+      this.followRate();
       const outputInfo = out.stats();
       this.outputMode = outputInfo.outputMode || 'compatibility';
       this.outputFallback = outputInfo.outputFallback;
@@ -594,14 +763,15 @@
         this.rgbContext = this.rgbSurface.getContext('2d', {alpha: false, colorSpace: 'srgb'});
         if (!this.rgbContext) throw Error(t('colorConversionFailed'));
       }
-      if (this.outputMode === 'compatibility') this.video.playbackRate = this.source.playbackRate;
+      if (this.outputMode === 'compatibility') this.video.playbackRate = this.outputRate;
       this.outputStarted = performance.now();
       this.lastPresentation = this.outputStarted;
       this.sampleAt = this.outputStarted;
       this.lastTotal = 0;
       this.sampledSequence = this.lastSequence;
       this.sampledSkipped = this.skipped;
-      report('warming', t('waitingForOutput'));
+      if (this.passThrough) this.reportPassThrough();
+      else report('warming', t('waitingForOutput'));
       this.watchForPresentation();
     }
 
@@ -626,9 +796,10 @@
     }
 
     async writeIntermediate(previous, current, time, duration) {
-      if (this.disposed) return;
+      // In pass-through no new interpolation starts; one already running finishes.
+      if (this.disposed || this.passThrough) return;
       if (!this.out.canWrite(time) && (!this.out.waitForSlot || !await this.waitForSlot(time))) return;
-      if (this.disposed) return;
+      if (this.disposed || this.passThrough) return;
       const fraction = (time - previous.timestamp) / (current.timestamp - previous.timestamp);
       if (this.frames) {
         // Renders when the output starts it, shortly before it is due.
@@ -687,7 +858,13 @@
       try {
         const period = 1e6 / this.targetFps;
         const delta = previous && timestamp - previous.timestamp;
-        if (!previous || this.resetGrid || sequence !== this.previousSequence + 1 || delta >= this.cadence.maxGapUs) {
+        if (this.passThrough) {
+          // Originals only, each shown until the next one, which at a speed the display cannot
+          // keep up with is often a few source frames later: that is no fault of the pipeline.
+          const interval = this.cadence.intervalUs;
+          this.resetGrid = true;
+          await this.writeOriginal(current, timestamp, Math.round(Math.min(Math.max(delta || 0, interval), 4 * interval)));
+        } else if (!previous || this.resetGrid || sequence !== this.previousSequence + 1 || delta >= this.cadence.maxGapUs) {
           // Do not synthesize across missing source frames. Restart the grid at
           // the newest available original, without building a catch-up queue.
           if (previous && sequence > this.previousSequence + 1) this.skipped += sequence - this.previousSequence - 1;
@@ -756,7 +933,8 @@
         this.view.show();
         this.shown = true;
         this.cancelShowRequest();
-        report('running', t('running'));
+        if (this.passThrough) this.reportPassThrough();
+        else report('running', t('running'));
       }
     }
 
@@ -777,19 +955,23 @@
       const total = this.out.stats().presented;
       this.observePresentation(now, total);
       if (now - this.sampleAt >= 1000) {
+        // Frames on screen per second. A sample starts over at each speed change, so it spans one speed.
         this.outputFps = (total - this.lastTotal) * 1000 / (now - this.sampleAt);
         const totals = this.interpolationTotals();
         const count = totals.count - this.sampledCount;
         this.interpolationMs = count ? (totals.totalMs - this.sampledTotalMs) / count : null;
         this.sampledCount = totals.count;
         this.sampledTotalMs = totals.totalMs;
+        // A sample that began while a speed change settled, or one of originals passed through,
+        // says nothing about whether interpolation keeps up.
+        const judge = !this.passThrough && this.sampleAt >= settleUntil;
         // Fewer frames on screen than the source presents, or source frames that the pipeline
         // never got to, look worse than the original does.
         const presented = this.lastSequence - this.sampledSequence;
-        const behind = this.shown && view.blockedSince == null && presented > 0 &&
+        const behind = judge && this.shown && view.blockedSince == null && presented > 0 &&
           (total - this.lastTotal < 0.9 * presented || this.skipped - this.sampledSkipped > 0.1 * presented);
         this.behind = behind ? this.behind + 1 : 0;
-        if (this.frames) this.relieve(now, behind);
+        if (this.frames) this.relieve(now, behind, judge);
         this.sampledSequence = this.lastSequence;
         this.sampledSkipped = this.skipped;
         this.sampleAt = now;
@@ -803,14 +985,35 @@
         report('warming', t('outputBuffering'));
         this.watchForPresentation();
       }
+      if (this.passThrough && now - this.passThrough.since > passThroughGraceMs) {
+        // The speed stayed up: as for a speed that is up from the start, the original element
+        // plays, or, where the GPU could not keep up at this speed, the original for this video.
+        if (this.passThrough.overload) conclude(this, 'original', t('originalFewerFrames'));
+        else {
+          // The next session takes the cadence and closes the engine at once. It starts after
+          // the poll that called this one has set its timer, which it then replaces.
+          stop(true);
+          queueMicrotask(check);
+        }
+        return;
+      }
       if (this.behind >= 3) {
+        // Not keeping up at a speed that is up for now: pass the originals through until it comes down.
+        if (sameSource(speedUp, this) && this.rate > speedUp.rate) {
+          this.behind = 0;
+          this.passThrough = {since: now, overload: true};
+          this.resetGrid = true;
+          this.reportPassThrough();
+          return;
+        }
         if (this.retryWithRife(t('vfgOverloaded'))) return;
         conclude(this, 'original', t('originalFewerFrames'));
       } else if (!document.hidden && !this.source.paused && this.source.readyState >= 3 &&
           now - this.lastPresentation > 8000) {
         if (this.retryWithRife(t('vfgOverloaded'))) return;
         fail(this, Error(t('outputStalled')));
-      } else if (!this.generated && !this.source.paused && this.source.readyState >= 3 && now - this.outputStarted > 6000) {
+      } else if (!this.generated && !this.passThrough && !this.source.paused && this.source.readyState >= 3 &&
+          now - this.outputStarted > 6000) {
         if (this.retryWithRife(t('vfgOverloaded'))) return;
         conclude(this, 'original', t('originalTooSlow'));
       }
@@ -821,7 +1024,7 @@
     // once where the display or the page is what falls short, fewer frames are made per
     // original. The original plays only when fewer frames reach the screen than the source
     // has, as before. After 20 seconds without strain, the flow resolution comes back up one step.
-    relieve(now, behind) {
+    relieve(now, behind, judge) {
       const stats = this.out.stats(), frames = this.frames.stats();
       const written = stats.submitted - (this.sampledSubmitted ?? 0);
       const missed = stats.dropped - (this.sampledDropped ?? 0);
@@ -831,8 +1034,9 @@
       this.sampledDropped = stats.dropped;
       this.sampledRenderMs = frames.renderGpuMs ?? 0;
       this.relievedAt = now;
+      if (!judge) return;
       // Busy for most of the time, or slower than a frame period per frame.
-      const gpuBound = renderMs > 0.6 * elapsed || frames.costMs > 1000 / this.targetFps;
+      const gpuBound = renderMs > 0.6 * elapsed || frames.costMs > 1000 / (this.targetFps * this.rate);
       const strained = behind || (written > 0 && missed > 0.1 * written);
       this.strain = strained ? (this.strain || 0) + 1 : 0;
       const gpu = this.engine?.gpu;
@@ -871,7 +1075,10 @@
     }
 
     stats() {
-      const playback = {inputFps: this.inputFps, targetFps: this.targetFps, requestedFps: targetPreference,
+      // passThrough says why originals pass through the output: 'speed', 'overload' or null.
+      const playback = {inputFps: this.inputFps, targetFps: this.passThrough ? this.inputFps : this.targetFps,
+        playbackRate: this.rate, passThrough: this.passThrough ? (this.passThrough.overload ? 'overload' : 'speed') : null,
+        requestedFps: targetPreference,
         requestedOutputMode: outputMode, outputMode: this.outputMode, outputFallback: this.outputFallback,
         engineFallback: sameSource(vfgFallback, this) ? vfgFallback.detail : null,
         modelName: this.engine?.modelName, backendName: this.engine?.backend, precision: this.engine?.precision};

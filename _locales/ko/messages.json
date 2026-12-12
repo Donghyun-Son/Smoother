@@ -437,6 +437,10 @@
     "message": "화면 주사율 $1 Hz로는 $2배속 원본 $3 fps보다 많은 프레임을 표시할 수 없어 원본을 재생합니다.",
     "description": "$1 is the display's refresh rate, $2 the playback speed and $3 the video's frame rate."
   },
+  "originalAtSpeed": {
+    "message": "$1배속에서는 보간이 재생을 따라가지 못해 속도가 돌아올 때까지 원본을 재생합니다.",
+    "description": "$1 is the playback speed."
+  },
   "originalFewerFrames": {
     "message": "보간 영상이 원본보다 적은 프레임으로 표시되어 원본을 재생합니다. 영상 화질이나 목표 FPS를 낮추면 다시 시도합니다."
   },

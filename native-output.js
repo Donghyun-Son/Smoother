@@ -230,6 +230,9 @@
     let queuedBytes = 0, submitted = 0, dropped = 0, sequence = 0;
     let firstTime = null, lastInput = -1, lastKey = -Infinity, previousTime = 0;
     let pending = null, init = null, lastTrim = 0, lastCatchup = 0;
+    // The <video> plays its own timeline at the source's rate, times a little more while too much
+    // is buffered ahead of it.
+    let rate = playbackRate, catchup = 1;
     const queue = [];
     const isAvc = config.codec.startsWith("avc1");
     // Chromium's AVC decoder needs more preroll than its VP8 decoder. Seeking
@@ -328,6 +331,21 @@
       return !closed && encoder.encodeQueueSize < 6 && queue.length <= 24;
     }
 
+    function follow() {
+      const speed = Math.min(16, rate * catchup);
+      if (video.playbackRate !== speed) video.playbackRate = speed;
+    }
+
+    // The buffered lead and its limits count media time, as the samples do, so they hold at any
+    // rate; only the pace of the <video> changes, at once and with the catch-up it had.
+    function setPlaybackRate(next) {
+      if (!(next > 0) || !Number.isFinite(next)) throw new RangeError(`Invalid playback rate: ${next}`);
+      if (next === rate || closed) return;
+      rate = next;
+      video.defaultPlaybackRate = rate;
+      follow();
+    }
+
     function write(image, timestampUs, durationUs = Math.round(clock / fps)) {
       if (closed || !Number.isFinite(timestampUs) || !(durationUs > 0)) return false;
       const time = Math.round(timestampUs);
@@ -392,9 +410,8 @@
           } else if (video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
             // Relative to the source's playback clock, consume excess buffered video
             // gradually; repeated seeks force the AVC decoder to preroll again.
-            const catchup = lead > targetLead + 0.10 ? 1.06 : lead > targetLead + 0.05 ? 1.02 : 1;
-            const speed = Math.min(16, playbackRate * catchup);
-            if (video.playbackRate !== speed) video.playbackRate = speed;
+            catchup = lead > targetLead + 0.10 ? 1.06 : lead > targetLead + 0.05 ? 1.02 : 1;
+            follow();
           }
         }
         pump();
@@ -415,7 +432,7 @@
         firstTimestampUs: firstTime
       };
     }
-    return { canWrite, write, stats, close };
+    return { canWrite, write, stats, close, setPlaybackRate };
   }
 
   globalThis.YTRifeNativeOutput = Object.freeze({create, supportsDirect, supportsCanvas});

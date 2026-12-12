@@ -139,3 +139,16 @@ test('closing releases the ring and the pooled textures', () => {
   assert(s.textures.filter(t => t.format === 'bgra8unorm').every(t => t.destroyed));
   assert.equal(s.frames.capture(3000), null);
 });
+
+test('the shortest wait goes by the periods on the system clock, which a playback rate divides', () => {
+  const {frames} = setup(), cost = frames.stats().costMs;
+  // Periods at 1x and at 2x, where both are half as long. 30 → 60 FPS lines up at any rate, and
+  // waits for an input period less an output period; 24 → 60 does not, and waits for a whole one.
+  for (const rate of [1, 2]) {
+    const input = 1000 / (30 * rate), output = 1000 / (60 * rate);
+    assert.equal(frames.baseLead(input, output), Math.max(30, input - output + cost + 10));
+    assert.equal(frames.baseLead(1000 / (24 * rate), output), Math.max(30, 1000 / (24 * rate) + cost + 10));
+  }
+  // 24 → 60 FPS needs 60 ms at 1x and 39 ms at 2x, with the 8 ms render cost assumed at first.
+  assert(frames.baseLead(1000 / 48, 1000 / 120) < frames.baseLead(1000 / 24, 1000 / 60));
+});

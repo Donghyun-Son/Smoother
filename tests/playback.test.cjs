@@ -95,6 +95,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
     }},
     YTRifeNativeOutput: {supportsDirect: () => true, create: async options => {
       outputs.push(options);
+      if (faults.outputWait) await faults.outputWait;
       let firstTimestampUs = null;
       // A canvas output that cannot start, or has no GPU frames, falls back to the encoder, as native-output.js does.
       const mode = ['canvas', 'canvasVideo'].includes(options.outputMode) && (faults.canvasFallback || !options.frames)
@@ -102,6 +103,8 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
       return {
         canWrite: () => !pressure,
         setInputFps(fps) { options.measuredFps = fps; },
+        // The speeds the output was switched to after it started, kept on its options.
+        setPlaybackRate(rate) { (options.rates ??= []).push(rate); },
         resize(width, height) { options.shownSize = [width, height]; },
         stats: () => ({outputMode: mode, presented: presented ?? writes.length, submitted: writes.length,
           dropped: faults.dropped ?? 0,
@@ -1401,4 +1404,356 @@ test('a live stream plays the original', async () => {
   p.poll();
   for (let i = 20; i < 40; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
   assert(p.inferences.length > 0);
+});
+
+// A 30 fps video interpolating on a measured display, for speed changes during playback, such
+// as a press-and-hold at 2×. Each step of feed() is one source frame of media time.
+async function speeding(hz, {gpu = false} = {}) {
+  const p = await player('auto', {}, true, {hz});
+  p.faults.gpu = gpu;
+  p.refresh();
+  let n = 0;
+  const feed = async (count, step = 1) => {
+    for (let i = 0; i < count; i++) { p.frame(Math.round((n += step) * 1e6 / 30)); await settle(); }
+  };
+  const at = (k = 0) => Math.round((n + k) * 1e6 / 30);
+  const speed = rate => { p.source.playbackRate = rate; p.event('ratechange'); };
+  await feed(20);
+  p.reveal();
+  p.poll();
+  assert.equal(p.status().kind, 'running');
+  return {p, feed, speed, at};
+}
+
+test('a speed change the display has room for keeps the same engine, output and overlay', async () => {
+  const {p, feed, speed} = await speeding(120);
+  const view = p.views[0], creates = p.faults.creates;
+  speed(2);
+  speed(2); // The same speed again changes nothing.
+  assert.deepEqual(p.outputs[0].rates, [2]);
+  assert.equal(p.status().kind, 'running');
+  assert.equal(p.status().playbackRate, 2);
+  assert(Math.abs(p.status().targetFps - 60) < .01);
+  const inferred = p.inferences.length;
+  await feed(10);
+  p.poll();
+  assert(p.inferences.length >= inferred + 9);
+  assert.equal(p.outputs.length, 1);
+  assert.equal(p.engines.length, 1);
+  assert.equal(p.faults.creates, creates);
+  assert(view.shown && !view.closed && !p.outputs[0].signal.aborted);
+  assert(!p.engines[0].closed);
+});
+
+test('a speed the display cannot show more frames at passes originals through, and release interpolates again', async () => {
+  const {p, feed, speed, at} = await speeding(60);
+  const view = p.views[0];
+  speed(2);
+  assert.deepEqual(p.outputs[0].rates, [2]);
+  assert.equal(p.status().kind, 'original');
+  assert.match(p.status().detail, /^A 60 Hz display .* the original's 30\.00 fps at 2× speed/);
+  assert.equal(p.status().passThrough, 'speed');
+  assert(Math.abs(p.status().targetFps - 30) < .01);
+  const inferred = p.inferences.length, written = p.writes.length;
+  // The callbacks see only some source frames at this speed: neither a fault nor a slower source.
+  const from = at(1);
+  await feed(6); await feed(6, 2);
+  assert.equal(p.inferences.length, inferred);
+  assert.equal(p.writes.length - written, 12);
+  assert.equal(p.writes[written].time, from);
+  assert(!p.engines[0].closed && view.shown && !view.closed);
+  p.advance(1001); p.poll();
+  assert.equal(p.status().kind, 'original');
+
+  speed(1);
+  assert.deepEqual(p.outputs[0].rates, [2, 1]);
+  assert.equal(p.status().kind, 'running');
+  assert.equal(p.status().passThrough, null);
+  const before = p.writes.length, first = at(1), next = at(2);
+  await feed(2);
+  // A clean first pair: the original, then the frame between it and the next original.
+  assert.deepEqual(p.writes.slice(before).map(write => write.time), [first, first + Math.round((next - first) / 2), next]);
+  assert(p.inferences.length > inferred);
+  p.advance(700);
+  await feed(40);
+  assert(Math.abs(p.status().inputFps - 30) < .001);
+  assert.equal(p.outputs.length, 1);
+  assert.equal(p.engines.length, 1);
+  assert.equal(p.faults.creates, 1);
+});
+
+test('quick speed flips neither rebuild playback nor count as strain', async () => {
+  const {p, feed, speed} = await speeding(120, {gpu: true});
+  // From here a strained second would lower the flow resolution of a busy GPU.
+  p.faults.renderMs = 40;
+  for (const rate of [2, 1, 2, 1, 2, 1]) {
+    speed(rate);
+    // Each switch costs frames on screen, as it may in the browser.
+    p.faults.dropped = (p.faults.dropped ?? 0) + 1000;
+    p.present(p.writes.length - 30);
+    await feed(12);
+    p.advance(400);
+    p.poll();
+  }
+  p.present(null);
+  for (let i = 0; i < 4; i++) { await feed(30); p.advance(1001); p.poll(); }
+  assert.deepEqual(p.outputs[0].rates, [2, 1, 2, 1, 2, 1]);
+  assert.equal(p.engines[0].gpu.level, 0);
+  assert.equal(p.status().kind, 'running');
+  assert.equal(p.outputs.length, 1);
+  assert.equal(p.engines.length, 1);
+  assert(!p.engines[0].closed);
+});
+
+test('a speed kept up past the grace period plays the original element, as when it starts at that speed', async () => {
+  const {p, feed, speed} = await speeding(60);
+  speed(2);
+  await feed(10);
+  p.advance(20000); p.poll();
+  assert.equal(p.status().passThrough, 'speed');
+  p.advance(10001); p.poll();
+  assert(p.views[0].closed && p.outputs[0].signal.aborted);
+  p.poll();
+  await feed(4);
+  await settle();
+  assert.equal(p.status().kind, 'original');
+  assert.match(p.status().detail, /at 2× speed/);
+  assert(p.engines[0].closed);
+  assert.equal(p.outputs.length, 1);
+  // Back at 1×, playback starts again as it does today after a bypass.
+  speed(1);
+  p.poll();
+  await feed(20);
+  assert.equal(p.outputs.length, 2);
+  assert(p.inferences.length > 0);
+});
+
+test('overload steps taken at a higher speed are undone on release, earlier ones kept', async () => {
+  const p = await player(120, {}, true, {hz: 240});
+  p.faults.gpu = true;
+  p.faults.renderMs = 40;
+  let us = 0;
+  const feed = async count => {
+    for (let i = 0; i < count; i++) { us += 1e6 / 30; p.frame(Math.round(us)); await settle(); }
+  };
+  const strain = async () => {
+    p.faults.dropped = (p.faults.dropped ?? 0) + 1000;
+    p.advance(1001);
+    await feed(30);
+    p.poll();
+  };
+  const speed = rate => { p.source.playbackRate = rate; p.event('ratechange'); };
+  await feed(20);
+  p.reveal();
+  const engine = p.engines[0];
+  await strain(); await strain();
+  assert.equal(engine.gpu.level, 1);
+  speed(2);
+  await strain(); // This sample began as the speed changed and is not judged.
+  assert.equal(engine.gpu.level, 1);
+  await strain(); await strain();
+  assert.equal(engine.gpu.level, 2);
+  speed(1);
+  assert.equal(engine.gpu.level, 1);
+  assert.equal(p.outputs.length, 1);
+  assert.equal(p.status().kind, 'running');
+});
+
+test('not keeping up at a higher speed passes originals through instead of giving up on the video', async () => {
+  const {p, feed, second} = await monitored();
+  const speed = rate => { p.source.playbackRate = rate; p.event('ratechange'); };
+  // 1.5× from the speed menu, then a hold at 2×.
+  speed(1.5);
+  p.advance(31000);
+  speed(2);
+  await second(); // Settling after the change.
+  let shown = p.writes.length;
+  for (let i = 0; i < 3; i++) { p.present(shown += 40); await second(); }
+  assert.equal(p.status().kind, 'original');
+  assert.equal(p.status().detail, text()('originalAtSpeed', 2));
+  assert.equal(p.status().passThrough, 'overload');
+  assert(!p.engines[0].closed);
+  p.present(null);
+  const inferred = p.inferences.length;
+  await feed(10);
+  assert.equal(p.inferences.length, inferred);
+  // The release restores the speed before the hold, not 1×.
+  speed(1.5);
+  assert.equal(p.status().kind, 'running');
+  await feed(10);
+  assert(p.inferences.length > inferred);
+  assert.equal(p.outputs.length, 1);
+  assert.equal(p.engines.length, 1);
+  assert.deepEqual(p.outputs[0].rates, [1.5, 2, 1.5]);
+});
+
+test('a speed change while the output starts reaches it once it exists', async () => {
+  const p = await player('auto', {}, true, {hz: 120});
+  p.refresh();
+  let release;
+  p.faults.outputWait = new Promise(resolve => { release = resolve; });
+  for (let i = 0; i < 12; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  assert.equal(p.outputs.length, 1);
+  assert.equal(p.outputs[0].playbackRate, 1);
+  p.source.playbackRate = 2; p.event('ratechange');
+  p.faults.outputWait = null;
+  release(); await settle(); await settle();
+  assert.deepEqual(p.outputs[0].rates, [2]);
+  for (let i = 12; i < 20; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  assert(p.inferences.length > 0);
+});
+
+test('a speed of zero or less, a pause and a seek still end the session', async () => {
+  const {p, speed} = await speeding(120);
+  speed(0);
+  assert.equal(p.status().detail, text()('forwardOnly'));
+  assert(p.views[0].closed && p.outputs[0].signal.aborted);
+  await settle();
+  assert(p.engines[0].closed);
+
+  for (const [key, event] of [['paused', 'pause'], ['seeking', 'seeking']]) {
+    const s = await speeding(120);
+    s.speed(2);
+    s.p.source[key] = true; s.p.event(event);
+    assert(s.p.outputs[0].signal.aborted && s.p.views[0].closed);
+    // A speed change after the teardown, as a new source resets it, reaches nothing.
+    s.speed(1);
+    assert.deepEqual(s.p.outputs[0].rates, [2]);
+    assert.equal(s.p.status().kind, 'waiting');
+  }
+});
+
+test('a speed that comes down while playback is parked restores the next session\'s overload steps', async () => {
+  const p = await player(120, {}, true, {hz: 240});
+  p.faults.gpu = true;
+  p.faults.renderMs = 40;
+  let us = 0;
+  const feed = async count => {
+    for (let i = 0; i < count; i++) { us += 1e6 / 30; p.frame(Math.round(us)); await settle(); }
+  };
+  const strain = async () => {
+    p.faults.dropped = (p.faults.dropped ?? 0) + 1000;
+    p.advance(1001);
+    await feed(30);
+    p.poll();
+  };
+  const speed = rate => { p.source.playbackRate = rate; p.event('ratechange'); };
+  await feed(20);
+  p.reveal();
+  const engine = p.engines[0];
+  speed(2);
+  await strain(); await strain(); await strain();
+  assert.equal(engine.gpu.level, 1);
+  // Paused mid-hold, and released while no session runs.
+  p.source.paused = true; p.event('pause'); await settle();
+  speed(1);
+  p.source.paused = false; p.event('playing'); await settle();
+  await feed(10);
+  assert.equal(p.outputs.length, 2);
+  assert.equal(p.engines.length, 1);
+  assert.equal(engine.gpu.level, 0);
+  // No record is left over: a level lowered at 1× is kept through the next hold and release.
+  p.reveal();
+  await strain(); await strain();
+  assert.equal(engine.gpu.level, 1);
+  speed(2);
+  speed(1);
+  assert.equal(engine.gpu.level, 1);
+});
+
+test('after the grace period at a speed whose frames the callbacks skip, the original holds until release', async () => {
+  const {p, feed, speed} = await speeding(60);
+  speed(2);
+  // From here the callbacks see every other source frame and count it as one: read alone, the
+  // source would be 15 fps, which at 2× would no longer look limited on a 60 Hz display.
+  await feed(20, 2);
+  p.advance(30001); p.poll(); await settle();
+  assert(p.views[0].closed && p.outputs[0].signal.aborted);
+  assert(p.engines[0].closed);
+  for (let i = 0; i < 5; i++) { await feed(30, 2); p.advance(1001); p.poll(); await settle(); }
+  assert.equal(p.status().kind, 'original');
+  assert.match(p.status().detail, /the original's 30\.00 fps at 2× speed/);
+  assert.equal(p.engines.length, 1);
+  assert.equal(p.outputs.length, 1);
+  assert.equal(p.views.length, 1);
+
+  // The release restarts once, with the cadence from before the speed-up. Samples in the window
+  // after the change, here again every other frame, do not restart it again.
+  speed(1);
+  await settle();
+  assert.equal(p.outputs.length, 2);
+  await feed(12, 2);
+  p.advance(700);
+  await feed(40);
+  p.poll();
+  assert.equal(p.outputs.length, 2);
+  assert.equal(p.engines.length, 2);
+  assert(Math.abs(p.status().inputFps - 30) < .001);
+  assert(Math.abs(p.status().targetFps - 60) < .01);
+});
+
+test('a temporary speed-up keeps the cadence measured before it; a speed kept past the grace period is measured', async () => {
+  const {p, feed, speed} = await speeding(120);
+  speed(2);
+  p.advance(700);
+  // Callbacks that see every other source frame, as Chromium may deliver them at a higher speed.
+  await feed(40, 2);
+  p.poll();
+  assert.equal(p.outputs.length, 1);
+  assert.equal(p.engines.length, 1);
+  assert(Math.abs(p.status().inputFps - 30) < .001);
+  assert.equal(p.status().kind, 'running');
+  // Past the grace period the speed counts as chosen: a source that now really is 15 fps retargets.
+  p.advance(30001);
+  await feed(40, 2);
+  assert(Math.abs(p.status().inputFps - 15) < .001);
+  assert(Math.abs(p.status().targetFps - 30) < .01);
+});
+
+// A source whose callbacks the test steps one at a time, with media steps in source intervals.
+async function stepped(fps) {
+  const p = await player('auto');
+  let us = 0;
+  const step = async (intervals = 1, rate = fps) => { us += intervals * 1e6 / rate; p.frame(Math.round(us)); await settle(); };
+  for (let i = 0; i < 40; i++) await step();
+  assert.equal(p.outputs.length, 1);
+  assert(Math.abs(p.status().inputFps - fps) < .01);
+  // The number of callbacks at another rate until playback retargets, or null.
+  const until = async (rate, limit = 80) => {
+    const outputs = p.outputs.length;
+    for (let i = 1; i <= limit; i++) {
+      await step(1, rate);
+      if (p.outputs.length > outputs) return i;
+    }
+    return null;
+  };
+  return {p, step, until};
+}
+
+test('a burst of source frames dropped before composition does not retarget playback', async () => {
+  const {p, step} = await stepped(120);
+  // Chromium drops frames while a new output starts up: long media steps, each counted as one frame.
+  for (const intervals of [2, 1, 3, 1, 2, 1, 4]) await step(intervals);
+  for (let i = 0; i < 40; i++) await step();
+  assert.equal(p.outputs.length, 1);
+  assert.equal(p.engines.length, 1);
+  assert(Math.abs(p.status().inputFps - 120) < .01);
+  assert(Math.abs(p.status().targetFps - 240) < .01);
+});
+
+test('a slower cadence retargets once it persists for a window, a faster one at once', async () => {
+  const slower = await stepped(120);
+  const after = await slower.until(60);
+  // Before the rule this took 13 callbacks; now one more window of 12 samples.
+  assert(after >= 20 && after <= 28, String(after));
+  for (let i = 0; i < 40; i++) await slower.step(1, 60);
+  assert.equal(slower.p.outputs.length, 2);
+  assert(Math.abs(slower.p.status().inputFps - 60) < .01);
+  assert(Math.abs(slower.p.status().targetFps - 120) < .01);
+
+  const faster = await stepped(60);
+  const sooner = await faster.until(120);
+  // As before the rule: a full window of the new rate, at the next 4-sample estimate step.
+  assert(sooner !== null && sooner <= 13, String(sooner));
+  assert(Math.abs(faster.p.status().inputFps - 120) < .01);
 });
