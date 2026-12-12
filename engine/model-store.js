@@ -165,6 +165,38 @@
     await update(id, model);
   }
 
+  // Unpacked installs only. The models listed in local-models/models.json, such as
+  // {"vfg-small": ["vfg-small.bin", "vfg-small.json"]}, go through the same checks as an import.
+  // Git ignores that folder and tools/package.sh leaves it out, so the files stay on the computer
+  // that has them. A model already in the store is kept, so one removed on the model page stays
+  // removed until the extension is installed or reloaded again.
+  async function installLocal() {
+    if ((await chrome.management.getSelf()).installType !== 'development') return [];
+    const url = name => chrome.runtime.getURL('local-models/' + name);
+    let index;
+    try { index = await (await fetch(url('models.json'))).json(); } catch { return []; }
+    const installed = await list();
+    const results = [];
+    for (const id of [small, high]) {
+      const names = index?.[id];
+      if (names === undefined || installed[id]) continue;
+      try {
+        if (!Array.isArray(names) || names.length !== 2 ||
+            !names.every(name => typeof name === 'string' && /^[\w.-]+$/.test(name))) throw Error(t('vfgStoreFailed'));
+        const files = await Promise.all(names.map(async name => {
+          const response = await fetch(url(name));
+          if (!response.ok) throw Error(t('vfgStoreFailed'));
+          return new File([await response.blob()], name);
+        }));
+        await install(id, files);
+        results.push({id});
+      } catch (error) {
+        results.push({id, error: error.message});
+      }
+    }
+    return results;
+  }
+
   // Chrome 125 port messages are JSON. One chunk per acknowledgement keeps
   // peak transient memory bounded even if the tab slows down during a transfer.
   function base64(bytes) {
@@ -208,6 +240,6 @@
     });
   }
   globalThis.SmootherModelStore = Object.freeze({
-    list, install, remove: id => update(id), register: () => chrome.runtime.onConnect.addListener(serve)
+    list, install, installLocal, remove: id => update(id), register: () => chrome.runtime.onConnect.addListener(serve)
   });
 })();

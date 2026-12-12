@@ -55,7 +55,7 @@ const server = createServer((req, res) => {
 function prepare(source, parent, name) {
   const dir = join(parent, name);
   fs.cpSync(resolve(source), dir, {recursive: true, filter: path => {
-    const skip = ['.git', 'node_modules', '__pycache__', 'tests', 'benchmarks', 'release'];
+    const skip = ['.git', 'node_modules', '__pycache__', 'tests', 'benchmarks', 'release', 'local-models'];
     return !skip.includes(basename(path));
   }});
   const manifestPath = join(dir, 'manifest.json');

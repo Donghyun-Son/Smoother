@@ -202,7 +202,7 @@ async function checkVfg(id, synthetic) {
 
 function prepare(dir, origin, model, synthetic) {
   const root = resolve(__dirname, '..');
-  const skip = new Set(['tests', 'benchmarks', 'tools', 'node_modules', 'release']);
+  const skip = new Set(['tests', 'benchmarks', 'tools', 'node_modules', 'release', 'local-models']);
   fs.cpSync(root, dir, {recursive: true, filter: path =>
     path === root || (!basename(path).startsWith('.') && !skip.has(basename(path)))});
   const manifestPath = join(dir, 'manifest.json');

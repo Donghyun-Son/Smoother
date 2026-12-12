@@ -83,6 +83,15 @@ Smoother runs VFG Small and VFG High in the browser using WebGPU. Both require `
    - **VFG High** requires two self-contained EMA32 FP16 ONNX graphs with matching fixed dimensions. For 16:9 video, one example pair is `vfg_ema32_backbone_640x384_fp16.onnx` and `vfg_ema32_flow_640x384_fp16.onnx`. The dimensions in the names describe the padded motion estimation grid. Both dimensions must be multiples of 32.
 3. In **Playback settings → Interpolation model**, choose **VFG Small** or **VFG High**. Check **Playback details → Model in use** while a video plays.
 
+An unpacked install can also pick up VFG files from a `local-models` folder beside `manifest.json`. Git ignores the folder and `tools/package.sh` leaves it out, so the files stay on that computer. Put the files there with a `models.json` that names them, then reload the extension. Smoother imports each listed model that is not installed yet, with the same checks as **Import**. A model removed on the model page comes back at the next reload. To switch to another High graph, change `models.json`, remove the installed High model, then reload.
+
+```json
+{
+  "vfg-small": ["vfg-small.bin", "vfg-small.json"],
+  "vfg-high": ["vfg_ema32_backbone_640x384_fp16.onnx", "vfg_ema32_flow_640x384_fp16.onnx"]
+}
+```
+
 If a model is missing, incompatible, fails to run or falls behind, Smoother tries RIFE and shows the reason in the popup. Under **Manage VFG models**, **Replace** and **Remove** affect only the copy saved in this browser profile. Smoother never uploads your files.
 
 In the [RTX 5090 playback test](benchmarks/rtx5090-vfg-playback.json) at 1080p, 29.97 to 59.94 fps, interpolation averaged 5.38 ms for Small, 6.74 ms for RIFE and 23.96 ms for High with a 640×384 graph. The 960×544 graph could not keep up on the same clip and playback switched to RIFE.

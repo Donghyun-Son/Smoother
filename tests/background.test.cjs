@@ -41,6 +41,7 @@ async function background({enabled = false, granted = false, registered = false,
     },
     runtime: {id: extensionId, getURL: extensionUrl, onMessage: listen('message'), onConnect: listen('connect'),
       onInstalled: listen('installed'), onStartup: listen('startup')},
+    management: {async getSelf() { return {installType: 'normal'}; }},
     permissions: {onAdded: listen('added'), onRemoved: listen('removed'), async contains() { return browser.granted; }},
     storage: {
       onChanged: listen('changed'),

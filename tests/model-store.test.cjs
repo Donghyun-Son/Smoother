@@ -38,8 +38,16 @@ function high(options) {
     'vfg_ema32_' + role + '_960x544_fp16.onnx'));
 }
 
-function setup({legacy = false, sender = {id: 'smoother', tab: {id: 1}}} = {}) {
-  const records = new Map(), reads = [], revisions = [], chunks = [];
+function setup({legacy = false, sender = {id: 'smoother', tab: {id: 1}}, installType = 'development', packaged = {}} = {}) {
+  const records = new Map(), reads = [], revisions = [], chunks = [], fetched = [];
+  // Files in the extension package, by path. Chrome fails a fetch of one that is missing.
+  async function fetch(url) {
+    const path = url.replace('chrome-extension://smoother/', '');
+    fetched.push(path);
+    if (!Object.hasOwn(packaged, path)) throw TypeError('Failed to fetch');
+    const body = new Blob([packaged[path]]);
+    return {ok: true, blob: async () => body, json: async () => JSON.parse(await body.text())};
+  }
   const indexedDB = {open() {
     const request = {result: {close() {}, transaction() {
       const draft = new Map(records);
@@ -99,13 +107,15 @@ function setup({legacy = false, sender = {id: 'smoother', tab: {id: 1}}} = {}) {
     runtime.onConnect.fire(host);
     return client;
   }};
-  const scope = {chrome: {runtime, storage: {local: {async set({vfgRevision}) { revisions.push(vfgRevision); }}}},
-    indexedDB, crypto, Blob, TextDecoder, btoa, atob, setTimeout, clearTimeout, SmootherText: t};
+  runtime.getURL = path => 'chrome-extension://smoother/' + path;
+  const scope = {chrome: {runtime, storage: {local: {async set({vfgRevision}) { revisions.push(vfgRevision); }}},
+    management: {async getSelf() { return {installType}; }}},
+    indexedDB, crypto, Blob, File, fetch, TextDecoder, btoa, atob, setTimeout, clearTimeout, SmootherText: t};
   if (legacy) runInNewContext('delete Uint8Array.prototype.toBase64; delete Uint8Array.prototype.setFromBase64;', scope);
   runInNewContext(read('model-store.js'), scope);
   runInNewContext(read('model-client.js'), scope);
   scope.SmootherModelStore.register();
-  return {records, reads, revisions, chunks, runtime, store: scope.SmootherModelStore, client: scope.SmootherModelClient};
+  return {records, reads, revisions, chunks, fetched, runtime, store: scope.SmootherModelStore, client: scope.SmootherModelClient};
 }
 
 test('a page entering the back/forward cache ends a transfer without an unchecked error', async () => {
@@ -175,4 +185,54 @@ test('the worker never reads model bytes for other extensions, invalid tabs or u
   const {client, reads} = setup();
   await assert.rejects(client.load('vfg-small-info'));
   assert.deepEqual(reads, []);
+});
+
+// Results come from the store's own realm, so compare them as plain data.
+const plain = value => JSON.parse(JSON.stringify(value));
+
+async function localModels(index, files = []) {
+  const packaged = {'local-models/models.json': JSON.stringify(index)};
+  for (const file of files) packaged['local-models/' + file.name] = Buffer.from(await file.arrayBuffer());
+  return packaged;
+}
+
+test('an unpacked install imports the models in local-models through the import checks', async () => {
+  const [flow, backbone] = high();
+  const packaged = await localModels({
+    'vfg-small': ['vfg-small.bin', 'vfg-small.json'],
+    'vfg-high': [backbone.name, flow.name]
+  }, [flow, backbone, new File(['not the pinned weights'], 'vfg-small.bin'), new File(['{}'], 'vfg-small.json')]);
+  const {store, records, revisions, fetched} = setup({packaged});
+  assert.deepEqual(plain(await store.installLocal()), [
+    {id: 'vfg-small', error: t('vfgSmallFilesInvalid')},
+    {id: 'vfg-high'}
+  ]);
+  assert.equal(records.get('vfg-small'), undefined);
+  assert.deepEqual({...(await store.list())['vfg-high']}, {width: 960, height: 544});
+  assert.equal(revisions.length, 1);
+  // An installed model is kept, so the next install only reads the index and the failed model.
+  fetched.length = 0;
+  assert.deepEqual(plain(await store.installLocal()).map(result => result.id), ['vfg-small']);
+  assert(!fetched.some(path => path.includes('ema32')));
+});
+
+test('local-models is read only by unpacked installs, and a missing or bad entry changes nothing', async () => {
+  const [flow, backbone] = high();
+  const packaged = await localModels({'vfg-high': [backbone.name, flow.name]}, [flow, backbone]);
+  const packed = setup({installType: 'normal', packaged});
+  assert.deepEqual(plain(await packed.store.installLocal()), []);
+  assert.deepEqual(packed.fetched, []);
+
+  const missing = setup();
+  assert.deepEqual(plain(await missing.store.installLocal()), []);
+  assert.deepEqual(missing.fetched, ['local-models/models.json']);
+
+  for (const names of [['../manifest.json', flow.name], [backbone.name], 'vfg_ema32', [backbone.name, 'absent.onnx']]) {
+    const bad = setup({packaged: {...packaged, 'local-models/models.json': JSON.stringify({'vfg-high': names})}});
+    const [result] = await bad.store.installLocal();
+    assert.equal(result.id, 'vfg-high');
+    assert(result.error);
+    assert.deepEqual(Object.keys(await bad.store.list()), []);
+    assert(!bad.fetched.includes('local-models/../manifest.json'));
+  }
 });

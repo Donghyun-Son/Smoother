@@ -62,7 +62,7 @@ async function probe(models, pairs, steps, width, height) {
 
 function prepare(dir, origin, models, pairs, reference) {
   const root = resolve(__dirname, '..');
-  const skip = new Set(['tests', 'benchmarks', 'tools', 'node_modules', 'release']);
+  const skip = new Set(['tests', 'benchmarks', 'tools', 'node_modules', 'release', 'local-models']);
   fs.cpSync(root, dir, {recursive: true, filter: path =>
     path === root || (!basename(path).startsWith('.') && !skip.has(basename(path)))});
   const manifestPath = join(dir, 'manifest.json');

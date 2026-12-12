@@ -48,7 +48,7 @@ async function main() {
   let context;
   try {
     await new Promise(done => server.listen(0, '127.0.0.1', done));
-    const skip = ['.git', 'node_modules', 'tests', 'benchmarks', 'release'];
+    const skip = ['.git', 'node_modules', 'tests', 'benchmarks', 'release', 'local-models'];
     fs.cpSync(resolve(__dirname, '..'), dir, {recursive: true, filter: path => !skip.includes(basename(path))});
     const manifestPath = join(dir, 'manifest.json');
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));

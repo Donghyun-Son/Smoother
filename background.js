@@ -137,7 +137,14 @@ function sync(options) {
   return pending;
 }
 
-chrome.runtime.onInstalled.addListener(() => sync({renew: true}));
+chrome.runtime.onInstalled.addListener(() => {
+  sync({renew: true});
+  SmootherModelStore.installLocal().then(results => {
+    for (const {id, error} of results) {
+      if (error) console.warn(`Smoother could not import ${id} from local-models.`, error);
+    }
+  }, error => console.warn('Smoother could not read local-models.', error));
+});
 chrome.runtime.onStartup.addListener(() => sync({checkTabs: true}));
 chrome.permissions.onRemoved.addListener(() => sync());
 chrome.storage.onChanged.addListener((changes, area) => {
