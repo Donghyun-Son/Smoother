@@ -240,6 +240,12 @@
   "outputLowLatencyOption": {
     "message": "Low latency"
   },
+  "outputCanvasVideoOption": {
+    "message": "Canvas as video (experimental)"
+  },
+  "outputCanvasVideo": {
+    "message": "Canvas · stream to video"
+  },
   "outputCanvasOption": {
     "message": "Canvas (default)"
   },

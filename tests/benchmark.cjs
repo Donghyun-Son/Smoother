@@ -2,7 +2,10 @@
 
 // node tests/benchmark.cjs <MP4> <Chrome for Testing> [before-extension-dir | --vfg-small file.bin file.json | --vfg-high backbone.onnx flow.onnx]
 // SMOOTHER_BENCH_TARGET sets the target FPS (default 60). SMOOTHER_BENCH_MODES lists the output modes to run,
-// comma-separated (default canvas,lowLatency,compatibility).
+// comma-separated (default canvas,lowLatency,compatibility). SMOOTHER_BENCH_HEADED=1 runs a visible
+// full-screen window on the primary display, where the browser presents video through the GPU's video
+// processor and its own color profile (so RTX Video Super Resolution and HDR can apply), and counts
+// how often Chrome turns them on for the picture on screen.
 const {chromium} = require(process.env.RIFE_PLAYWRIGHT || 'playwright-core');
 const fs = require('node:fs');
 const {createReadStream, statSync} = fs;
@@ -22,13 +25,17 @@ if ((before?.startsWith('--')) || weights.length !== (engine === 'rife' ? 0 : 2)
 const extension = resolve(__dirname, '..');
 const size = statSync(file).size;
 const warmup = 4, duration = 8;
+const headed = process.env.SMOOTHER_BENCH_HEADED === '1';
 const targetFps = Number(process.env.SMOOTHER_BENCH_TARGET || 60);
 const modes = (process.env.SMOOTHER_BENCH_MODES || 'canvas,lowLatency,compatibility').split(',').map(mode => mode.trim()).filter(Boolean);
 if (!(targetFps >= 1 && targetFps <= 240)) throw new Error('SMOOTHER_BENCH_TARGET must be between 1 and 240.');
 const server = createServer((req, res) => {
   if (req.url !== '/clip.mp4') {
     res.writeHead(200, {'Content-Type': 'text/html'});
-    res.end('<!doctype html><title>RIFE benchmark</title><video width="640" muted playsinline preload="auto" src="/clip.mp4"></video>');
+    res.end(headed
+      ? '<!doctype html><title>RIFE benchmark</title><style>html,body{margin:0;background:#000;overflow:hidden}' +
+        'video{width:100vw;height:100vh;display:block}</style><video muted playsinline preload="auto" src="/clip.mp4"></video>'
+      : '<!doctype html><title>RIFE benchmark</title><video width="640" muted playsinline preload="auto" src="/clip.mp4"></video>');
     return;
   }
   const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
@@ -113,8 +120,10 @@ function percentile(values, q) {
 
 async function trial(label, dir, mode) {
   const ctx = await chromium.launchPersistentContext('', {
-    executablePath, headless: true, viewport: {width: 1024, height: 768}, chromiumSandbox: true,
-    ignoreDefaultArgs: ['--disable-extensions'], args: ['--enable-gpu', '--autoplay-policy=no-user-gesture-required',
+    executablePath, headless: !headed, viewport: headed ? null : {width: 1024, height: 768}, chromiumSandbox: true,
+    ignoreDefaultArgs: ['--disable-extensions', ...(headed ? ['--force-color-profile=srgb'] : [])],
+    args: ['--enable-gpu', '--autoplay-policy=no-user-gesture-required',
+      ...(headed ? ['--window-position=0,0', '--start-fullscreen'] : []),
       '--disable-extensions-except=' + dir, '--load-extension=' + dir]
   });
   try {
@@ -157,6 +166,20 @@ async function trial(label, dir, mode) {
     await position(warmup);
     const a = await message('rife-status');
     const ca = await message('rife-benchmark-counters');
+    // A short trace in the window on screen: how often Chrome asks the driver for super
+    // resolution and RTX HDR on the video it presents.
+    let videoProcessing = null;
+    if (headed) {
+      await ctx.browser().startTracing(page, {categories: ['gpu']});
+      await new Promise(done => setTimeout(done, 2000));
+      const events = JSON.parse((await ctx.browser().stopTracing()).toString()).traceEvents;
+      const stamps = events.filter(e => e.ts).map(e => e.ts);
+      const seconds = (Math.max(...stamps) - Math.min(...stamps)) / 1e6;
+      const rate = (name, on) => +(events.filter(e => e.name === name && e.args?.on === on).length / seconds).toFixed(1);
+      videoProcessing = {superResolutionOn: rate('ToggleNvidiaVpSuperResolution', true),
+        superResolutionOff: rate('ToggleNvidiaVpSuperResolution', false),
+        trueHdrOn: rate('ToggleNvidiaVpTrueHDR', true), trueHdrOff: rate('ToggleNvidiaVpTrueHDR', false)};
+    }
     await position(warmup + duration);
     const b = await message('rife-status');
     const cb = await message('rife-benchmark-counters');
@@ -209,7 +232,7 @@ async function trial(label, dir, mode) {
       outputDrops: (cb.outputDropped - ca.outputDropped) + (cb.sinkDropped - ca.sinkDropped),
       p95LagMs: percentile(lag, 0.95), p95FrameIntervalMs: percentile(gaps, 0.95),
       lagSamples: lag.length, resumeToRunningMs: resumes, leadMs: b.leadMs, baseLeadMs: b.baseLeadMs, lateMs: b.lateMs,
-      gpuFrames: b.gpuFrames, flowLevel: b.flowLevel, profile: profileBetween(a.profile, b.profile, cb.time - ca.time)
+      gpuFrames: b.gpuFrames, flowLevel: b.flowLevel, videoProcessing, profile: profileBetween(a.profile, b.profile, cb.time - ca.time)
     };
   } finally { await ctx.close(); }
 }
@@ -236,10 +259,11 @@ async function main() {
         'write', ms(p?.writeMs), 'slot wait', ms(p?.slotWaitMs) + ' x' + (p?.slotWaits ?? '-'),
         '| lead', ms(row.leadMs), 'base', ms(row.baseLeadMs), 'late', ms(row.lateMs),
         row.gpuFrames ? '| render p90 ' + ms(row.gpuFrames.costMs) + ' capture gpu ' + ms(row.gpuFrames.captureGpuMs) +
-          ' level ' + row.flowLevel + ' skipped ' + row.gpuFrames.skipped : '');
+          ' level ' + row.flowLevel + ' skipped ' + row.gpuFrames.skipped : '',
+        row.videoProcessing ? '| VSR ' + row.videoProcessing.superResolutionOn + '/s HDR ' + row.videoProcessing.trueHdrOn + '/s' : '');
     }
     console.log(JSON.stringify({clipSHA256:hash.digest('hex'), sourceSegmentSeconds:[warmup,warmup+duration],
-      requestedFps:targetFps, model, headless:true, runs},null,2));
+      requestedFps:targetFps, model, headless:!headed, runs},null,2));
   } finally {
     if (server.listening) server.close();
     if (dirname(temp) === fs.realpathSync(tmpdir())) fs.rmSync(temp, {recursive:true, force:true});

@@ -17,7 +17,7 @@ const near = (actual, expected, message) =>
 // what each draw samples, GPU frame handles of the kind gpu-frames.js makes, animation frames
 // that run when the test says so, and a source clock that runs with the system clock.
 function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playbackRate = 1, sourceStart = 10,
-  visibility = 'visible', webgpu = true, aheadMs = 8, costMs = 0} = {}) {
+  visibility = 'visible', webgpu = true, aheadMs = 8, costMs = 0, capture = true} = {}) {
   let now = 0, timerId = 0, refreshes = 0, streamSource, current = 0;
   const animations = new Map(), timers = new Map(), events = new AbortController();
   const draws = [], presentations = [], handles = [], prepared = [], submits = [];
@@ -27,9 +27,13 @@ function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playback
     unconfigure() { this.unconfigured = true; },
     getCurrentTexture() { return {createView: () => ({texture: ++current})}; }
   };
+  // The canvas's stream asks for one frame per requestFrame().
+  const track = {requests: [], stopped: false, requestFrame() { this.requests.push(now); }, stop() { this.stopped = true; }};
+  const captured = {getVideoTracks: () => [track]};
   const canvas = {
     width: 300, height: 150, contexts: [],
-    getContext(type) { this.contexts.push(type); return webgpu ? context : null; }
+    getContext(type) { this.contexts.push(type); return webgpu ? context : null; },
+    ...(capture && {captureStream(rate) { assert.equal(rate, 0); return captured; }})
   };
   const device = {
     createShaderModule: () => ({}), createSampler: () => ({sampler: true}),
@@ -89,7 +93,9 @@ function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playback
       if (!this.src) return;
       queueMicrotask(() => { streamSource.readyState = 'open'; streamSource.dispatchEvent(new Event('sourceopen')); });
     },
-    getVideoPlaybackQuality: () => ({droppedVideoFrames: 0, totalVideoFrames: 0})
+    getVideoPlaybackQuality: () => ({droppedVideoFrames: 0, totalVideoFrames: 0}),
+    requestVideoFrameCallback(fn) { this.shown = fn; return 7; },
+    cancelVideoFrameCallback() { this.shown = null; }
   });
   const scope = {
     VideoFrame: class { close() {} }, MediaSource: FakeMse,
@@ -111,7 +117,8 @@ function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playback
   const options = {video, canvas, frames, sourceVideo, width, height, fps, inputFps, playbackRate,
     signal: events.signal, onPresented: info => presentations.push(info)};
   return {
-    scope, canvas, context, device, frames, handles, prepared, submits, presentations, events, timers,
+    scope, canvas, context, device, frames, handles, prepared, submits, presentations, events, timers, video, track,
+    captured,
     // What each draw showed: the timestamp of the original or interpolated frame it sampled.
     get draws() {
       return submits.filter(s => s.views.length).map(s => ({at: s.at, pts: s.views[0].original ?? s.views[0].interpolated}));
@@ -288,4 +295,36 @@ test('close and abort release queued frames, timers and animation frames', async
   assert(!f.animationPending);
   assert.equal(f.timers.size, 0);
   assert(f.context.unconfigured);
+});
+
+test('streamed to a video, each drawing asks the canvas stream for a frame, and the video says what was shown', async () => {
+  const f = fixture(), sink = await f.create('canvasVideo');
+  assert.equal(sink.stats().outputMode, 'canvasVideo');
+  assert.equal(f.video.srcObject, f.captured);
+  assert(f.video.muted);
+  const times = [10000000, 10016667, 10033333];
+  for (const time of times) sink.write(f.frames.original(time), time, 16667);
+  for (let n = 0; n < 5; n++) f.refresh();
+  assert.deepEqual(f.draws.map(d => d.pts), times);
+  assert.equal(f.track.requests.length, 3);
+  // Nothing is on screen until the video presents a frame of the stream.
+  assert.equal(sink.stats().presented, 0);
+  assert.equal(f.presentations.length, 0);
+  const presentationTime = f.now;
+  f.video.shown(f.now, {presentedFrames: 1, presentationTime, expectedDisplayTime: f.now + 16.7});
+  assert.equal(sink.stats().presented, 1);
+  assert.equal(f.presentations.at(-1).pts, 10033333);
+  near(f.presentations.at(-1).expectedDisplayTime, presentationTime + 16.7, 'the video\'s own display time');
+  assert(sink.stats().lagMs > 0);
+  sink.close();
+  assert(f.track.stopped);
+  assert.equal(f.video.srcObject, null);
+  assert.equal(f.video.shown, null);
+});
+
+test('a canvas without captureStream cannot stream to a video, which then falls back to compatibility', async () => {
+  const f = fixture({capture: false}), sink = await f.create('canvasVideo');
+  assert.equal(sink.stats().outputMode, 'compatibility');
+  assert.equal(sink.stats().outputFallback, text()('fallbackCanvasFailed', text()('canvasUnavailable')));
+  sink.close();
 });

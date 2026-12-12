@@ -1,0 +1,376 @@
+{
+ "date": "2026-12-12",
+ "gpu": "NVIDIA GeForce RTX 5090 (driver 617.42)",
+ "os": "Windows x64",
+ "chrome": "156.0.8078.4",
+ "display": "Primary 3840x2160 240 Hz with Windows HDR on; screen unlocked",
+ "input": "H.264 SDR testsrc2 with a silent AAC track, 29.97 fps, RIFE, target 59.94 fps",
+ "method": "tests/benchmark.cjs on exp/canvas-video-rtx. Headless: the page shows the video 640 px wide. Headed (SMOOTHER_BENCH_HEADED=1): a full-screen window on the primary display, the video filling it, so 1080p is scaled up 2x and 4K shown 1:1; a 2 s trace counts ToggleNvidiaVpSuperResolution and ToggleNvidiaVpTrueHDR events with on:true. With the extension off the same trace shows both on for every frame of the page's own video (30.2/s).",
+ "notes": [
+  "canvasVideo is the WebGPU canvas streamed into a <video> with captureStream(0) and one requestFrame() per drawing, rendered at the source size.",
+  "In the headed window the page's own video is hidden while output runs, and its frame callbacks give implausible native lags (0 to 30 ms, once negative): compare lagMs there, not addedLagMs.",
+  "A first headed 1080p attempt stopped when canvas output fell back to the original two seconds after start-up drops; the overload ladder no longer does that, and the 1080p headed rows are from the rerun."
+ ],
+ "sets": [
+  {
+   "run": "headed",
+   "config": "1080 rife 60",
+   "runs": [
+    {
+     "mode": "canvasVideo",
+     "presentedFps": 59.84,
+     "lagMs": 53.3,
+     "nativeLagMs": 9.7,
+     "addedLagMs": 43.6,
+     "drops": 0,
+     "interpolationMs": 4.24,
+     "renderGpuP90Ms": 4.52,
+     "captureGpuMs": 0.94,
+     "videoProcessing": {
+      "superResolutionOn": 59.6,
+      "superResolutionOff": 0,
+      "trueHdrOn": 59.6,
+      "trueHdrOff": 0
+     }
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 58.34,
+     "lagMs": 63,
+     "nativeLagMs": 29.7,
+     "addedLagMs": 33.3,
+     "drops": 11,
+     "interpolationMs": 4.43,
+     "renderGpuP90Ms": 4.46,
+     "captureGpuMs": 0.74,
+     "videoProcessing": {
+      "superResolutionOn": 0,
+      "superResolutionOff": 0,
+      "trueHdrOn": 0,
+      "trueHdrOff": 0
+     }
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 60,
+     "lagMs": 70.6,
+     "nativeLagMs": 0,
+     "addedLagMs": 70.6,
+     "drops": 0,
+     "interpolationMs": 6.45,
+     "renderGpuP90Ms": null,
+     "captureGpuMs": null,
+     "videoProcessing": {
+      "superResolutionOn": 60.1,
+      "superResolutionOff": 0,
+      "trueHdrOn": 60.1,
+      "trueHdrOff": 0
+     }
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 59.78,
+     "lagMs": 79.6,
+     "nativeLagMs": 13.6,
+     "addedLagMs": 66,
+     "drops": 0,
+     "interpolationMs": 6.72,
+     "renderGpuP90Ms": null,
+     "captureGpuMs": null,
+     "videoProcessing": {
+      "superResolutionOn": 58.9,
+      "superResolutionOff": 0,
+      "trueHdrOn": 58.9,
+      "trueHdrOff": 0
+     }
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 58.59,
+     "lagMs": 62.7,
+     "nativeLagMs": 26.8,
+     "addedLagMs": 36,
+     "drops": 9,
+     "interpolationMs": 4.65,
+     "renderGpuP90Ms": 4.72,
+     "captureGpuMs": 0.86,
+     "videoProcessing": {
+      "superResolutionOn": 0,
+      "superResolutionOff": 0,
+      "trueHdrOn": 0,
+      "trueHdrOff": 0
+     }
+    },
+    {
+     "mode": "canvasVideo",
+     "presentedFps": 58.59,
+     "lagMs": 68.1,
+     "nativeLagMs": 29.7,
+     "addedLagMs": 38.4,
+     "drops": 1,
+     "interpolationMs": 4.06,
+     "renderGpuP90Ms": 4.19,
+     "captureGpuMs": 0.94,
+     "videoProcessing": {
+      "superResolutionOn": 54.9,
+      "superResolutionOff": 0,
+      "trueHdrOn": 54.9,
+      "trueHdrOff": 0
+     }
+    }
+   ]
+  },
+  {
+   "run": "headed",
+   "config": "2160 rife 60",
+   "runs": [
+    {
+     "mode": "canvasVideo",
+     "presentedFps": 58.71,
+     "lagMs": 73.1,
+     "nativeLagMs": 36.7,
+     "addedLagMs": 36.4,
+     "drops": 0,
+     "interpolationMs": 4.71,
+     "renderGpuP90Ms": 4.85,
+     "captureGpuMs": 1.13,
+     "videoProcessing": {
+      "superResolutionOn": 55.6,
+      "superResolutionOff": 0,
+      "trueHdrOn": 55.6,
+      "trueHdrOff": 0
+     }
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 59.78,
+     "lagMs": 54.8,
+     "nativeLagMs": 18.6,
+     "addedLagMs": 36.1,
+     "drops": 0,
+     "interpolationMs": 4.49,
+     "renderGpuP90Ms": 4.65,
+     "captureGpuMs": 0.88,
+     "videoProcessing": {
+      "superResolutionOn": 0,
+      "superResolutionOff": 0,
+      "trueHdrOn": 0,
+      "trueHdrOff": 0
+     }
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 60.09,
+     "lagMs": 299.1,
+     "nativeLagMs": 28.3,
+     "addedLagMs": 270.9,
+     "drops": 0,
+     "interpolationMs": 7.27,
+     "renderGpuP90Ms": null,
+     "captureGpuMs": null,
+     "videoProcessing": {
+      "superResolutionOn": 60.7,
+      "superResolutionOff": 0,
+      "trueHdrOn": 60.7,
+      "trueHdrOff": 0
+     }
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 60.03,
+     "lagMs": 300.9,
+     "nativeLagMs": 30.2,
+     "addedLagMs": 270.7,
+     "drops": 0,
+     "interpolationMs": 7.3,
+     "renderGpuP90Ms": null,
+     "captureGpuMs": null,
+     "videoProcessing": {
+      "superResolutionOn": 60.1,
+      "superResolutionOff": 0,
+      "trueHdrOn": 60.1,
+      "trueHdrOff": 0
+     }
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 59.87,
+     "lagMs": 44.3,
+     "nativeLagMs": 8,
+     "addedLagMs": 36.2,
+     "drops": 0,
+     "interpolationMs": 4.5,
+     "renderGpuP90Ms": 4.59,
+     "captureGpuMs": 0.95,
+     "videoProcessing": {
+      "superResolutionOn": 0,
+      "superResolutionOff": 0,
+      "trueHdrOn": 0,
+      "trueHdrOff": 0
+     }
+    },
+    {
+     "mode": "canvasVideo",
+     "presentedFps": 59.87,
+     "lagMs": 62.3,
+     "nativeLagMs": 20.3,
+     "addedLagMs": 41.9,
+     "drops": 0,
+     "interpolationMs": 4.9,
+     "renderGpuP90Ms": 4.59,
+     "captureGpuMs": 1.01,
+     "videoProcessing": {
+      "superResolutionOn": 59.8,
+      "superResolutionOff": 0,
+      "trueHdrOn": 59.8,
+      "trueHdrOff": 0
+     }
+    }
+   ]
+  },
+  {
+   "run": "headless",
+   "config": "1080 rife 60",
+   "runs": [
+    {
+     "mode": "canvasVideo",
+     "presentedFps": 58.78,
+     "lagMs": 73.3,
+     "nativeLagMs": 39.9,
+     "addedLagMs": 33.3,
+     "drops": 0,
+     "interpolationMs": 4.53,
+     "renderGpuP90Ms": 5.18,
+     "captureGpuMs": 0.91
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 59.34,
+     "lagMs": 61.8,
+     "nativeLagMs": 27.2,
+     "addedLagMs": 34.6,
+     "drops": 0,
+     "interpolationMs": 3.89,
+     "renderGpuP90Ms": 4.26,
+     "captureGpuMs": 0.85
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 60,
+     "lagMs": 129.4,
+     "nativeLagMs": 4.9,
+     "addedLagMs": 124.5,
+     "drops": 0,
+     "interpolationMs": 6.31,
+     "renderGpuP90Ms": null,
+     "captureGpuMs": null
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 59.96,
+     "lagMs": 63.7,
+     "nativeLagMs": -6.6,
+     "addedLagMs": 70.3,
+     "drops": 0,
+     "interpolationMs": 6.34,
+     "renderGpuP90Ms": null,
+     "captureGpuMs": null
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 59.21,
+     "lagMs": 60.6,
+     "nativeLagMs": 25.1,
+     "addedLagMs": 35.5,
+     "drops": 5,
+     "interpolationMs": 3.79,
+     "renderGpuP90Ms": 3.93,
+     "captureGpuMs": 0.86
+    },
+    {
+     "mode": "canvasVideo",
+     "presentedFps": 59.87,
+     "lagMs": 61.7,
+     "nativeLagMs": 21,
+     "addedLagMs": 40.8,
+     "drops": 0,
+     "interpolationMs": 4.49,
+     "renderGpuP90Ms": 4.65,
+     "captureGpuMs": 0.83
+    }
+   ]
+  },
+  {
+   "run": "headless",
+   "config": "2160 rife 60",
+   "runs": [
+    {
+     "mode": "canvasVideo",
+     "presentedFps": 58.63,
+     "lagMs": 74.9,
+     "nativeLagMs": 33.1,
+     "addedLagMs": 41.8,
+     "drops": 0,
+     "interpolationMs": 4.85,
+     "renderGpuP90Ms": 4.78,
+     "captureGpuMs": 1
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 59.87,
+     "lagMs": 43.2,
+     "nativeLagMs": 6.9,
+     "addedLagMs": 36.3,
+     "drops": 0,
+     "interpolationMs": 4.47,
+     "renderGpuP90Ms": 4.59,
+     "captureGpuMs": 0.96
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 60.16,
+     "lagMs": 308.3,
+     "nativeLagMs": 37.9,
+     "addedLagMs": 270.4,
+     "drops": 0,
+     "interpolationMs": 7.12,
+     "renderGpuP90Ms": null,
+     "captureGpuMs": null
+    },
+    {
+     "mode": "compatibility",
+     "presentedFps": 60.19,
+     "lagMs": 292.2,
+     "nativeLagMs": 21.7,
+     "addedLagMs": 270.5,
+     "drops": 0,
+     "interpolationMs": 7.14,
+     "renderGpuP90Ms": null,
+     "captureGpuMs": null
+    },
+    {
+     "mode": "canvas",
+     "presentedFps": 59.09,
+     "lagMs": 63.1,
+     "nativeLagMs": 28,
+     "addedLagMs": 35.1,
+     "drops": 1,
+     "interpolationMs": 4.48,
+     "renderGpuP90Ms": 4.65,
+     "captureGpuMs": 0.94
+    },
+    {
+     "mode": "canvasVideo",
+     "presentedFps": 59.84,
+     "lagMs": 53.8,
+     "nativeLagMs": 12.4,
+     "addedLagMs": 41.4,
+     "drops": 0,
+     "interpolationMs": 4.76,
+     "renderGpuP90Ms": 4.92,
+     "captureGpuMs": 1.01
+    }
+   ]
+  }
+ ]
+}

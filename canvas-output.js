@@ -26,20 +26,36 @@
 
   // frames: the session's GPU frames (gpu-frames.js), whose device the canvas uses and whose
   // handles are what playback writes here.
+  //
+  // With stream: 'capture', the canvas is not shown itself: every drawing becomes a frame of
+  // canvas.captureStream() on `video`, so that the browser and the graphics driver present it
+  // as video, which lets them apply video processing such as RTX Video Super Resolution and HDR.
   function create({canvas, frames, sourceVideo, width, height, fps, inputFps, playbackRate = 1, signal, onError,
-    onPresented}) {
+    onPresented, stream = null, video = null}) {
     signal?.throwIfAborted();
-    if (!supported() || !canvas || !frames?.device || !sourceVideo || !(playbackRate > 0)) {
+    if (!supported() || !canvas || !frames?.device || !sourceVideo || !(playbackRate > 0) ||
+        (stream && (!video || typeof canvas.captureStream !== 'function'))) {
       throw Error(t('canvasUnavailable'));
     }
     const device = frames.device;
     let context, pipeline, sampler, presented = 0, lagMs = null;
+    let captured = null, track = null, shownCallback = null;
+    // Recent drawings, to tell which one a frame of the video showed.
+    const drawn = [];
     const groups = new WeakMap();
     const paced = NativeRifeDirectOutput.createPaced({sourceVideo, width, height, fps, inputFps, playbackRate, signal,
       onError, deliver: draw, tooLargeMessage: t('canvasFrameTooLarge'), capacity: 24,
       adopt: (frame, timestamp) => frame.retain(timestamp), prepare: frame => frame.prepare?.(),
       prepareAheadMs: frames.aheadMs, readyMs: frames.readyMs, baseLead: frames.baseLead,
-      release: () => context?.unconfigure()});
+      release() {
+        if (shownCallback != null) video.cancelVideoFrameCallback(shownCallback);
+        if (captured && video.srcObject === captured) {
+          video.pause();
+          video.srcObject = null;
+        }
+        track?.stop();
+        context?.unconfigure();
+      }});
 
     function bindings(view) {
       let bound = groups.get(view);
@@ -64,14 +80,29 @@
       pass.draw(3);
       pass.end();
       device.queue.submit([encoder.finish()]);
-      presented++;
       const now = performance.now();
+      if (track) {
+        track.requestFrame();
+        drawn.push({now, pts: frame.timestamp, sourceMs: sourceVideo.currentTime * 1000});
+        if (drawn.length > 32) drawn.shift();
+        return;
+      }
+      presented++;
       const expectedDisplayTime = (refreshTime ?? now) + refreshMs;
       // The same estimate as the track's: how far the picture trails the audio when it
       // reaches the screen, in milliseconds of the system clock.
       lagMs = Math.max(0, sourceVideo.currentTime * 1000 - frame.timestamp / 1000 +
         (expectedDisplayTime - now) * playbackRate);
       onPresented?.({pts: frame.timestamp, now, expectedDisplayTime, presented});
+    }
+    // A frame of the captured stream on screen: the latest drawing before it was presented.
+    function shown(now, meta) {
+      shownCallback = video.requestVideoFrameCallback(shown);
+      presented = meta.presentedFrames;
+      const source = drawn.filter(entry => entry.now <= meta.presentationTime).at(-1);
+      if (!source) return;
+      lagMs = Math.max(0, source.sourceMs - source.pts / 1000 + (meta.expectedDisplayTime - source.now) * playbackRate);
+      onPresented?.({pts: source.pts, now, expectedDisplayTime: meta.expectedDisplayTime, presented});
     }
     function resize(w, h) {
       if (canvas.width !== w) canvas.width = w;
@@ -88,9 +119,22 @@
       pipeline = device.createRenderPipeline({layout: 'auto', vertex: {module, entryPoint: 'vs'},
         fragment: {module, entryPoint: 'fs', targets: [{format}]}});
       sampler = device.createSampler({magFilter: 'linear', minFilter: 'linear'});
+      if (stream) {
+        // Frames only when a drawing asks for one, so the stream follows the pacing here.
+        captured = canvas.captureStream(0);
+        [track] = captured.getVideoTracks();
+        if (!track?.requestFrame) throw Error(t('canvasUnavailable'));
+        video.muted = true;
+        video.playsInline = true;
+        video.srcObject = captured;
+        video.defaultPlaybackRate = video.playbackRate = 1;
+        shownCallback = video.requestVideoFrameCallback(shown);
+        video.play().catch(error => paced.fail(error));
+      }
     } catch (error) { paced.close(); throw error; }
     function stats() {
-      return {outputMode: 'canvas', outputFallback: null, codec: 'WebGPU', ...paced.stats(), presented, lagMs};
+      return {outputMode: stream ? 'canvasVideo' : 'canvas', outputFallback: null,
+        codec: stream ? 'WebGPU → video' : 'WebGPU', ...paced.stats(), presented, lagMs};
     }
     const {canWrite, write, close, setInputFps, waitForSlot} = paced;
     return {canWrite, write, close, stats, setInputFps, waitForSlot, resize};

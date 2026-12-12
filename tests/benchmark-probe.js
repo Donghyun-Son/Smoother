@@ -37,7 +37,8 @@
     const {video, signal} = options;
     const source = options.sourceVideo || document.querySelector('video');
     const mode = output.stats().outputMode;
-    const direct = mode === 'lowLatency', canvas = mode === 'canvas';
+    // The canvas streamed to a video also reports the drawing each video frame showed.
+    const direct = mode === 'lowLatency', canvas = mode === 'canvas', drawing = canvas || mode === 'canvasVideo';
     counters = () => {
       const stats = output.stats();
       const sourceQuality = source.getVideoPlaybackQuality();
@@ -75,7 +76,7 @@
       if (samples.length < 3000) samples.push(row);
       video.requestVideoFrameCallback(sample);
     }
-    if (canvas) {
+    if (drawing) {
       drawn = ({pts, now, expectedDisplayTime, presented}) => {
         if (signal.aborted) return;
         const row = {time: source.currentTime, expected: expectedDisplayTime, presented};

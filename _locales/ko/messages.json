@@ -240,6 +240,12 @@
   "outputLowLatencyOption": {
     "message": "저지연 출력"
   },
+  "outputCanvasVideoOption": {
+    "message": "캔버스를 영상으로 (실험)"
+  },
+  "outputCanvasVideo": {
+    "message": "캔버스 · 영상 스트림"
+  },
   "outputCanvasOption": {
     "message": "캔버스 (기본)"
   },

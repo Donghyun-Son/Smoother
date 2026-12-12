@@ -313,7 +313,7 @@ test('the output method keeps each choice the popup offers, and an unknown one r
   const html = readFileSync(join(__dirname, '..', 'popup.html'), 'utf8');
   const choices = html.match(/<select id="output-mode"[\s\S]*?<\/select>/)[0];
   const values = [...choices.matchAll(/<option value="(\w+)"/g)].map(match => match[1]);
-  assert.deepEqual(values, ['canvas', 'lowLatency', 'compatibility']);
+  assert.deepEqual(values, ['canvas', 'lowLatency', 'compatibility', 'canvasVideo']);
   const p = await popup({outputMode: 'compatibility'}, null);
   const select = p.element('output-mode');
   assert.equal(select.value, 'compatibility');

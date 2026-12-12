@@ -98,7 +98,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
       outputs.push(options);
       let firstTimestampUs = null;
       // A canvas output that cannot start, or has no GPU frames, falls back to the encoder, as native-output.js does.
-      const mode = options.outputMode === 'canvas' && (faults.canvasFallback || !options.frames)
+      const mode = ['canvas', 'canvasVideo'].includes(options.outputMode) && (faults.canvasFallback || !options.frames)
         ? 'compatibility' : options.outputMode;
       return {
         canWrite: () => !pressure,
@@ -106,7 +106,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
         resize(width, height) { options.shownSize = [width, height]; },
         stats: () => ({outputMode: mode, presented: presented ?? writes.length, submitted: writes.length,
           dropped: faults.dropped ?? 0,
-          ...(mode === 'lowLatency' || mode === 'canvas' ? {lagMs: 20} : {firstTimestampUs})}),
+          ...(['lowLatency', 'canvas', 'canvasVideo'].includes(mode) ? {lagMs: 20} : {firstTimestampUs})}),
         close() {},
         write(frame, time, duration) {
           assert(!frame.closed);
@@ -976,7 +976,23 @@ test('a GPU engine captures each frame into the ring once and leaves interpolati
   assert(gpu.closed);
 });
 
-test('an overloaded GPU lowers the flow resolution, then the multiple, then plays the original', async () => {
+test('the canvas streamed to a video renders GPU frames at the source size and shows the <video>', async () => {
+  const p = await player(60, {outputMode: 'canvasVideo'}, true, {hz: 120});
+  p.faults.gpu = true;
+  for (let i = 0; i < 15; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  const view = p.views.at(-1), gpu = p.gpuFrames[0];
+  assert.equal(p.outputs[0].outputMode, 'canvasVideo');
+  assert.equal(p.outputs[0].canvas, view.canvas);
+  assert.equal(view.surface, 'video');
+  assert.equal(p.status().outputMode, 'canvasVideo');
+  assert(gpu.mids.length > 0);
+  // Nothing scales the frames down: the <video> scales the stream as the page's video would be.
+  assert.deepEqual(gpu.resized, []);
+  // The <video> plays the stream, so its own frame callback shows when output begins.
+  assert.equal(typeof p.outputs[0].video.probe, 'function');
+});
+
+test('an overloaded GPU lowers the flow resolution, then the multiple', async () => {
   const p = await player(120, {outputMode: 'canvas'}, true, {hz: 240});
   p.faults.gpu = true;
   p.faults.renderMs = 40;
@@ -1023,6 +1039,26 @@ test('frames missed with an idle GPU make fewer frames per original without lowe
   }
   assert.equal(engine.gpu.level, 0);
   assert(Math.abs(p.status().targetFps - 90) < 0.1, String(p.status().targetFps));
+});
+
+test('missed refreshes at 2x with nothing cheaper left do not end interpolation by themselves', async () => {
+  const p = await player(60, {outputMode: 'canvas'}, true, {hz: 240});
+  p.faults.gpu = true;
+  p.faults.renderMs = 1;
+  let us = 0;
+  const feed = async count => {
+    for (let i = 0; i < count; i++) { us += 1e6 / 30; p.frame(Math.round(us)); await settle(); }
+  };
+  await feed(20);
+  p.refresh();
+  for (let i = 0; i < 4; i++) {
+    p.faults.dropped = (p.faults.dropped ?? 0) + 1000;
+    p.advance(1001);
+    await feed(30);
+    p.poll();
+  }
+  assert.equal(p.status().kind, 'running');
+  assert(Math.abs(p.status().targetFps - 60) < 0.1);
 });
 
 test('the first rate waits for the refresh measurement, but not for long', async () => {

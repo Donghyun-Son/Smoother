@@ -185,11 +185,13 @@
       } else {
         outputFallback = t("fallbackDirectUnsupported");
       }
-    } else if (outputMode === "canvas") {
+    } else if (outputMode === "canvas" || outputMode === "canvasVideo") {
       // The <video> stays for this fallback, so a missing canvas or an engine without GPU-resident
-      // frames falls back as well.
+      // frames falls back as well. canvasVideo shows the canvas through the <video> as a stream.
       if (supportsCanvas() && options.canvas && options.frames) {
-        try { return NativeRifeCanvasOutput.create(options); }
+        try {
+          return NativeRifeCanvasOutput.create(outputMode === "canvasVideo" ? { ...options, stream: "capture" } : options);
+        }
         catch (error) {
           signal?.throwIfAborted();
           outputFallback = t("fallbackCanvasFailed", error.message);

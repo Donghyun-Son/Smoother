@@ -560,12 +560,13 @@
       this.engine = engine;
       this.timingBase = engine.timing?.() ?? null;
       // A canvas output draws into a canvas next to the output <video>, which stays for its fallback.
+      const gpuOutput = outputMode === 'canvas' || outputMode === 'canvasVideo';
       this.view = NativeRifePresentation.create(this.source, resumeIfUncovered, controls,
-        outputMode === 'canvas' ? {surface: 'canvas'} : undefined);
+        gpuOutput ? {surface: 'canvas'} : undefined);
       this.video = this.view.video;
       // The canvas shows GPU-resident frames: originals drawn once into a ring of textures, and
       // interpolated frames rendered there just before they are due.
-      if (outputMode === 'canvas' && engine.gpu && globalThis.SmootherGpuFrames) {
+      if (gpuOutput && engine.gpu && globalThis.SmootherGpuFrames) {
         try {
           this.frames = SmootherGpuFrames.create({engine, video: this.source, width, height});
         } catch { this.frames = null; } // The output then falls back to the encoder.
@@ -581,8 +582,9 @@
       const outputInfo = out.stats();
       this.outputMode = outputInfo.outputMode || 'compatibility';
       this.outputFallback = outputInfo.outputFallback;
+      // canvasVideo draws on the hidden canvas and shows the <video> that plays its stream.
       if (this.view.canvas) this.view.setSurface(this.outputMode === 'canvas' ? 'canvas' : 'video');
-      if (this.outputMode !== 'canvas') {
+      if (this.outputMode !== 'canvas' && this.outputMode !== 'canvasVideo') {
         this.frames?.close();
         this.frames = null;
       }
@@ -829,7 +831,9 @@
 
     // Interpolated frames render at the size they are shown at, never above the source's.
     fitPresentation() {
-      if (!this.frames || !this.out?.resize) return;
+      // A stream keeps the source size, so that the <video> scales it up as the page's video
+      // would be, and the driver's video processing sees the same picture.
+      if (!this.frames || !this.out?.resize || this.outputMode !== 'canvas') return;
       const w = this.source.videoWidth, h = this.source.videoHeight;
       const rect = this.source.getBoundingClientRect();
       const dpr = globalThis.devicePixelRatio || 1;
@@ -845,8 +849,8 @@
     // Frames that miss their refresh, or falling behind the source, call for less work. Where
     // the GPU is what falls short, flow is first estimated at a lower resolution; then, or at
     // once where the display or the page is what falls short, fewer frames are made per
-    // original; and only then does the original play. After 20 seconds without strain, the
-    // flow resolution comes back up one step.
+    // original. The original plays only when fewer frames reach the screen than the source
+    // has, as before. After 20 seconds without strain, the flow resolution comes back up one step.
     relieve(now, behind) {
       const stats = this.out.stats(), frames = this.frames.stats();
       const written = stats.submitted - (this.sampledSubmitted ?? 0);
@@ -879,8 +883,9 @@
           this.setCadence(this.cadence);
           return;
         }
-        // Nothing cheaper is left: the next check plays the original, or RIFE for a VFG model.
-        this.behind = Math.max(this.behind, 3);
+        // Nothing cheaper is left. Whether the original plays, or RIFE for a VFG model, is left to
+        // the check of frames on screen against the source: missed refreshes alone, as while the
+        // page starts up or the window changes, are no reason to give up interpolation.
       } else if (!strained && gpu.level > 0 && now - this.levelSince > 20000) {
         this.levelSince = now;
         gpu.setLevel(gpu.level - 1);
@@ -1001,7 +1006,7 @@
     if (session) stop();
     if (controls.blocked) return report('original', t('presentationBlocked'));
     const outputAvailable = (outputMode === 'lowLatency' && YTRifeNativeOutput.supportsDirect()) ||
-      (outputMode === 'canvas' && globalThis.NativeRifeCanvasOutput?.supported() === true) ||
+      ((outputMode === 'canvas' || outputMode === 'canvasVideo') && globalThis.NativeRifeCanvasOutput?.supported() === true) ||
       (globalThis.VideoEncoder && globalThis.MediaSource);
     if (!globalThis.VideoFrame || !navigator.gpu || !source.requestVideoFrameCallback || !outputAvailable) {
       return report('error', t(isSecureContext ? 'apiUnavailable' : 'insecureContext'));
@@ -1064,7 +1069,7 @@
     if ('targetFps' in prefs) targetPreference = validTarget(prefs.targetFps);
     if ('alignFps' in prefs) alignFps = prefs.alignFps !== false;
     if ('outputMode' in prefs) {
-      outputMode = ['lowLatency', 'compatibility'].includes(prefs.outputMode) ? prefs.outputMode : 'canvas';
+      outputMode = ['lowLatency', 'compatibility', 'canvasVideo'].includes(prefs.outputMode) ? prefs.outputMode : 'canvas';
     }
     const nextEngine = 'interpolationEngine' in prefs
       ? (['vfg-small', 'vfg-high'].includes(prefs.interpolationEngine) ? prefs.interpolationEngine : 'rife')
