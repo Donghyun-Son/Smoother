@@ -18,11 +18,12 @@
   const events = [];
   // [now, expectedDisplayTime, mediaTimeUs, presentedFrames, playbackRate, lagMs, currentTimeMs]
   const sourceFrames = [];
-  // [now, expectedDisplayTime, ptsUs, presentedFrames, generated 0/1, lagMs, outputId]
+  // [now, expectedDisplayTime, ptsUs, presentedFrames, generated tag 0/1, lagMs, outputId]
+  // For the canvas the PTS is an estimate. Frames without callbacks have no tag.
   const outputFrames = [];
   // [now, generated 0/1, outputId, ptsUs]: frames the output accepted from playback.
   const writes = [];
-  // [now, outputId, leadMs, dropped, submitted, queue, presented]: the output's own counters,
+  // [now, outputId, leadMs, dropped, submitted, queue, presented, interpolatedDraws]: output counters,
   // read every few animation frames.
   const outputSamples = [];
   const hooks = {};
@@ -253,7 +254,7 @@
         if (state.closed) continue;
         const stats = state.stats();
         if (stats) outputSamples.push([time, state.id, stats.leadMs ?? null, stats.dropped ?? null, stats.submitted ?? null,
-          stats.queue ?? null, stats.presented ?? null]);
+          stats.queue ?? null, stats.presented ?? null, stats.interpolatedDraws ?? null]);
       }
     }
     if (time - lastRefresh > 5000) {

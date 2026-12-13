@@ -88,6 +88,46 @@ async function checkModel(forceFp32) {
   }
 }
 
+// Repeated seeks can reuse one network. Observe its owned buffers while making and
+// releasing the ring, with a real render still on the queue when the session ends.
+async function checkRingReuse() {
+  const {RifeNetwork} = FrameBoostRife;
+  let network;
+  FrameBoostRife.RifeNetwork = class extends RifeNetwork {
+    constructor(...args) { super(...args); network = this; }
+  };
+  const results = [];
+  try {
+    for (const [width, height, count] of [[1920, 1080, 12], [3840, 2160, 8]]) {
+      const engine = await YTRifeEngine.create(width, height), {gpu} = engine, {device} = gpu;
+      try {
+        const initial = network.owned.length;
+        const extra = [];
+        device.pushErrorScope('validation');
+        device.pushErrorScope('out-of-memory');
+        const target = device.createTexture({size: [width, height], format: 'rgba8unorm',
+          usage: GPUTextureUsage.RENDER_ATTACHMENT});
+        for (let i = 0; i < 3; i++) {
+          gpu.createRing(count);
+          const encoder = device.createCommandEncoder();
+          gpu.ingest(encoder, 0);
+          gpu.ingest(encoder, 1);
+          device.queue.submit([encoder.finish()]);
+          gpu.interpolate(0, 1, .5, target.createView(), 'rgba8unorm');
+          gpu.release();
+          await device.queue.onSubmittedWorkDone();
+          extra.push(network.owned.length - initial);
+        }
+        target.destroy();
+        const oom = await device.popErrorScope(), invalid = await device.popErrorScope();
+        if (oom || invalid) throw Error((oom || invalid).message);
+        results.push({width, height, extra});
+      } finally { engine.close(); }
+    }
+  } finally { FrameBoostRife.RifeNetwork = RifeNetwork; }
+  return results;
+}
+
 // The linear and quad layers of engine/rife.js must give the values of plain tiles, bit for bit.
 async function checkShapes(half) {
   const {RifeNetwork} = globalThis.FrameBoostRife;
@@ -186,6 +226,10 @@ async function main() {
       result.centers.forEach((x, i) => assert(Math.abs(x - (186.5 + i * 3)) <= 1,
         'Interpolated object should advance at the requested time.'));
       console.log(result.name, result.precision, result.centers);
+    }
+    for (const {width, height, extra} of await page.evaluate(checkRingReuse)) {
+      assert.deepEqual(extra, [0, 0, 0], 'No ring tensors may remain on the warm network.');
+      console.log('RIFE ring reuse', width, height, 'extra buffers per release', extra);
     }
     for (const half of [true, false]) {
       const result = await page.evaluate(checkShapes, half);

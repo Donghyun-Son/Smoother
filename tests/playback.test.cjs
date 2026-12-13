@@ -15,8 +15,11 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 // Drive the actual content script through frame callbacks and storage changes.
 // The GPU and encoder doubles record which media timestamps reach each stage.
 // With a display, animation frames and the clock advance only through refresh() and advance().
-async function player(targetFps, preferences = {}, optedIn = true, display = null, ancestors = null) {
+// The stats panel is a double that records its calls, unless {statsPanel: false} leaves it out.
+async function player(targetFps, preferences = {}, optedIn = true, display = null, ancestors = null,
+  {statsPanel = true} = {}) {
   const writes = [], inferences = [], frames = [], engines = [], outputs = [], views = [], reports = [], gpuFrames = [];
+  const panels = [], stored = [];
   const timers = new Map(), animations = new Map();
   let clock = 0, animationId = 0;
   let callback, storageListener, messageListener, frameNumber = 0;
@@ -30,10 +33,11 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
   const source = Object.assign(new EventTarget(), {
     videoWidth: 64, videoHeight: 64, playbackRate: 1, readyState: 4,
     ownerDocument: document, getRootNode: () => document,
-    getBoundingClientRect: () => ({top: 0, bottom: 360, height: 360}),
+    getBoundingClientRect: () => ({top: 0, bottom: 360, width: 640, height: 360}),
     requestVideoFrameCallback(fn) { callback = fn; return frameNumber; },
     cancelVideoFrameCallback() { callback = null; }
   });
+  let found = source;
   class Frame {
     constructor(_, {timestamp}) { this.timestamp = timestamp; this.colorSpace = {transfer: faults.transfer}; frames.push(this); }
     close() { assert(!this.closed, 'frame closed twice'); this.closed = true; }
@@ -65,11 +69,19 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
         }},
       storage: {local: {async get(defaults) {
         return {...defaults, ...(optedIn ? {interpolationEnabled: true} : {}), targetFps, ...preferences};
-      }},
+      }, async set(values) { stored.push(values); }},
         onChanged: {addListener(fn) { storageListener = fn; }}}
     },
-    NativeRifeSites: {findVideo() { searches++; return source; }, isAdVideo: () => false, disconnect() { disconnects++; }},
+    NativeRifeSites: {findVideo() { searches++; return found; }, isAdVideo: () => false, disconnect() { disconnects++; }},
     NativeRifeCanvasOutput: {supported: () => true},
+    ...(statsPanel && {SmootherStatsOverlay: {create(options) {
+      const panel = {options, calls: [], updates: [], shown: null,
+        show(video) { this.calls.push('show'); this.shown = video; },
+        update(snapshot) { this.calls.push('update'); this.updates.push(snapshot); },
+        hide() { this.calls.push('hide'); this.shown = null; }};
+      panels.push(panel);
+      return panel;
+    }}}),
     // GPU-resident frames: handles stand for ring textures and for renders the output starts.
     SmootherGpuFrames: {create(options) {
       const handle = (timestamp, extra = {}) => ({timestamp, closed: false, ...extra,
@@ -107,8 +119,9 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
         setPlaybackRate(rate) { (options.rates ??= []).push(rate); },
         resize(width, height) { options.shownSize = [width, height]; },
         stats: () => ({outputMode: mode, presented: presented ?? writes.length, submitted: writes.length,
+          interpolatedDraws: faults.interpolatedDraws,
           dropped: faults.dropped ?? 0,
-          ...(['lowLatency', 'canvas', 'canvasVideo'].includes(mode) ? {lagMs: 20} : {firstTimestampUs})}),
+          ...(['lowLatency', 'canvas', 'canvasVideo'].includes(mode) ? {lagMs: 20, queue: 2} : {firstTimestampUs})}),
         close() {},
         write(frame, time, duration) {
           assert(!frame.closed);
@@ -126,6 +139,10 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
         if (faults.vfgWait) await faults.vfgWait;
         if (faults.vfgStart) throw faults.vfgStart;
         const engine = await context.YTRifeEngine.create(w, h);
+        // VFG has a single fixed level and no level getter.
+        if (engine.gpu) engine.gpu = {levels: 1, setLevel(level) {
+          if (level !== 0) throw RangeError('VFG has a single flow level');
+        }};
         const interpolate = engine.interpolate;
         return Object.assign(engine, {isVfg: true, modelName: this.nameFor(id), async interpolate(...args) {
           if (faults.vfgRun) throw faults.vfgRun;
@@ -139,7 +156,8 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
       if (faults.create) throw faults.create;
       const engine = {
         backend: 'WebGPU', modelName: this.modelName, reusable: true, resets: 0,
-        ...(faults.gpu && {gpu: {level: 0, levels: 3, setLevel(level) { this.level = level; return true; }}}),
+        ...(faults.gpu && {modelWidth: 64, modelHeight: 32,
+          gpu: {level: 0, levels: 3, setLevel(level) { this.level = level; return true; }}}),
         async interpolate(a, b, time, fraction) {
           assert(!this.closed && !this.busy && !a.closed && !b.closed && fraction > 0 && fraction < 1);
           if (faults.inference) throw faults.inference;
@@ -188,6 +206,17 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
   await settle();
   return {
     writes, inferences, frames, engines, outputs, views, source, display, MediaStream, reports, gpuFrames,
+    panels, stored, document, window: context.window,
+    // The video discovery finds, or null for none.
+    setVideo(video) { found = video; },
+    // The extension was reloaded or removed: this script's context is gone.
+    invalidate() { delete context.chrome.runtime.id; },
+    // Run the stats panel's half-second timer, and say whether one was waiting.
+    statsTick() {
+      const entry = [...timers].find(([, timer]) => timer.ms === 500);
+      if (entry) { timers.delete(entry[0]); entry[1].fn(); }
+      return !!entry;
+    },
     setHidden(hidden) { document.hidden = hidden; document.dispatchEvent(new Event('visibilitychange')); },
     // Leave for or return from the back/forward cache, in the order Chrome fires the events.
     async leave() { context.window.dispatchEvent(new Event('pagehide')); this.setHidden(true); await settle(); },
@@ -1587,6 +1616,222 @@ test('not keeping up at a higher speed passes originals through instead of givin
   assert.deepEqual(p.outputs[0].rates, [1.5, 2, 1.5]);
 });
 
+test('a long overload gives the player back to the page only until the previous speed returns', async () => {
+  const {p, feed, second} = await monitored();
+  const speed = rate => { p.source.playbackRate = rate; p.event('ratechange'); };
+  speed(1.5);
+  p.advance(31000);
+  speed(2);
+  await second();
+  let shown = p.writes.length;
+  for (let i = 0; i < 3; i++) { p.present(shown += 40); await second(); }
+  assert.equal(p.status().passThrough, 'overload');
+  p.present(null);
+  p.advance(30001); await second(); await settle();
+  assert.equal(p.status().kind, 'original');
+  assert(p.engines[0].closed);
+  speed(1.75); p.poll(); await feed(20);
+  assert.equal(p.engines.length, 1);
+  speed(1.5);
+  await feed(30); p.poll();
+  assert.equal(p.status().kind, 'running');
+  assert.equal(p.engines.length, 2);
+  assert.equal(p.outputs[1].playbackRate, 1.5);
+});
+
+// Use the real speed listener, controller and timers. A burst of missed refreshes forces
+// one overload adjustment after two settled samples.
+async function gpuPlayer(prefs = {}) {
+  const p = await player(120, prefs, true, {hz: 240});
+  p.faults.gpu = true;
+  p.faults.renderMs = 40;
+  let n = 0;
+  const feed = async (count = 30) => {
+    for (let i = 0; i < count; i++) { p.frame(Math.round(++n * 1e6 / 30)); await settle(); }
+  };
+  const strain = async () => {
+    p.faults.dropped = (p.faults.dropped ?? 0) + 1000;
+    p.advance(1001); await feed(); p.poll();
+  };
+  const speed = rate => { p.source.playbackRate = rate; p.event('ratechange'); };
+  await feed(); p.reveal();
+  return {p, feed, strain, speed};
+}
+
+test('a speed hold restores only the active engine’s own flow adjustments', async () => {
+  const {p, feed, strain, speed} = await gpuPlayer();
+  await strain(); await strain();
+  assert.equal(p.engines[0].gpu.level, 1);
+  speed(2);
+  p.change('interpolationEngine', 'vfg-small');
+  p.advance(700); await feed(); p.reveal();
+  assert.equal(p.status().modelName, 'VFG Small');
+  speed(1);
+  assert.deepEqual(p.outputs.at(-1).rates, [1]);
+  speed(2);
+  p.change('interpolationEngine', 'rife');
+  p.advance(700); await feed(); p.reveal();
+  await strain(); await strain();
+  assert.equal(p.engines.at(-1).gpu.level, 1);
+  speed(1);
+  assert.equal(p.engines.at(-1).gpu.level, 0);
+  assert.deepEqual(p.outputs.at(-1).rates, [1]);
+});
+
+test('a slower monitor can take over from an overload without losing the next speed change', async () => {
+  const p = await player('auto', {}, true, {hz: 240});
+  p.refresh();
+  let n = 0;
+  const feed = async () => {
+    for (let i = 0; i < 45; i++) { p.frame(Math.round(++n * 1e6 / 45)); await settle(); }
+    p.advance(1001); p.poll(); p.refresh();
+  };
+  const speed = rate => { p.source.playbackRate = rate; p.event('ratechange'); };
+  await feed();
+  speed(1.5); p.advance(31000);
+  speed(2); await feed();
+  let shown = p.writes.length;
+  for (let i = 0; i < 3; i++) { p.present(shown += 25); await feed(); }
+  assert.equal(p.status().passThrough, 'overload');
+  p.present(null);
+  p.display.hz = 60;
+  for (let i = 0; i < 3; i++) { p.advance(5000); await feed(); }
+  speed(1.5);
+  assert.equal(p.status().passThrough, 'speed');
+  p.advance(31000); await feed(); await settle();
+  assert.equal(p.status().kind, 'original');
+  speed(1); await feed(); await feed();
+  assert.equal(p.status().kind, 'running');
+});
+
+test('a flow change failure does not interrupt rate propagation or the retry timer', async () => {
+  const {p, strain, speed} = await gpuPlayer();
+  speed(2);
+  await strain(); await strain(); await strain();
+  assert.equal(p.engines[0].gpu.level, 1);
+  p.engines[0].gpu.setLevel = () => { throw Error('device lost'); };
+  speed(1);
+  assert.deepEqual(p.outputs[0].rates, [2, 1]);
+  await settle();
+  const active = await gpuPlayer();
+  await active.strain();
+  active.p.engines[0].gpu.setLevel = () => { throw Error('device lost'); };
+  await active.strain();
+  assert.equal(active.p.status().kind, 'waiting');
+  assert.match(active.p.status().detail, /device lost/);
+  active.p.advance(2000); active.p.poll(); await active.feed(); active.p.poll();
+  assert.equal(active.p.status().kind, 'running');
+  assert.equal(active.p.engines.length, 2);
+});
+
+test('a drop cap survives a pause but a new target, mode, engine or power cycle re-evaluates it', async () => {
+  for (const [key, value] of [['targetFps', 180], ['outputMode', 'lowLatency'],
+    ['interpolationEngine', 'vfg-small'], ['interpolationEnabled', false]]) {
+    const {p, strain, feed, speed} = await gpuPlayer();
+    p.faults.renderMs = 1;
+    await strain(); await strain(); await settle();
+    assert(Math.abs(p.status().targetFps - 90) < .01);
+    p.source.paused = true; p.event('pause'); await settle();
+    p.source.paused = false; p.event('playing'); await settle(); await feed();
+    assert(Math.abs(p.status().targetFps - 90) < .01);
+    speed(2);
+    p.change(key, value);
+    if (key === 'interpolationEnabled') p.change(key, true);
+    p.advance(700); await feed();
+    speed(1); p.advance(700); await feed();
+    assert(Math.abs(p.status().targetFps - (key === 'targetFps' ? 180 : 120)) < .01, key);
+  }
+});
+
+test('only a deferred VFG inference error retries with RIFE and a stale error cannot stop it', async () => {
+  const {p, feed} = await gpuPlayer({interpolationEngine: 'vfg-high'});
+  const reject = p.outputs[0].onError;
+  const failure = Object.assign(Error('model failed'), {vfgInference: true});
+  reject(failure);
+  await feed(); p.reveal();
+  assert.equal(p.status().modelName, 'Practical-RIFE v4.25');
+  assert.equal(p.status().engineFallback, text()('vfgFailed'));
+  reject(failure);
+  assert.equal(p.status().kind, 'running');
+  assert.equal(p.faults.vfgCreates, 1);
+  const other = await gpuPlayer({interpolationEngine: 'vfg-small'});
+  other.p.outputs[0].onError(Error('stream failed'));
+  assert.equal(other.p.status().kind, 'waiting');
+  assert.match(other.p.status().detail, /stream failed/);
+});
+
+test('accepted interpolations do not cover the source until the canvas actually draws one', async () => {
+  const p = await player(60, {}, true, {hz: 120});
+  p.faults.gpu = true;
+  p.faults.interpolatedDraws = 0;
+  for (let i = 0; i < 20; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  p.reveal(); p.poll();
+  assert(p.gpuFrames[0].mids.length > 0);
+  assert.equal(p.status().kind, 'warming');
+  assert.equal(p.status().generated, 0);
+  p.faults.interpolatedDraws = 1;
+  p.frame(666667); await settle(); p.reveal();
+  assert.equal(p.status().kind, 'running');
+  assert.equal(p.status().generated, 1);
+});
+
+test('a stream that stops drawing interpolations can recover after a short gap or a speed hold', async () => {
+  const {p, feed, speed} = await speeding(240, {gpu: true});
+  p.faults.interpolatedDraws = 10;
+  const sample = async () => { await feed(30); p.advance(1001); p.poll(); };
+  speed(2);
+  await sample(); // The rate is settling.
+  await sample(); await sample();
+  assert.equal(p.status().kind, 'running');
+  p.faults.interpolatedDraws++;
+  await sample();
+  assert.equal(p.status().kind, 'running');
+  await sample(); await sample(); await sample();
+  assert.equal(p.status().passThrough, 'overload');
+  speed(1);
+  p.faults.interpolatedDraws++;
+  await sample();
+  assert.equal(p.status().kind, 'running');
+  assert.equal(p.engines.length, 1);
+});
+
+test('a hold before the first interpolation is drawn cannot permanently disable normal playback', async () => {
+  for (const automatic of [false, true]) {
+    const p = await player(automatic ? 'auto' : 60, {}, true, {hz: 60});
+    p.faults.gpu = true;
+    p.faults.interpolatedDraws = 0;
+    p.refresh();
+    let n = 0;
+    const feed = async () => {
+      for (let i = 0; i < 30; i++) { p.frame(Math.round(++n * 1e6 / 30)); await settle(); }
+      p.advance(1001); p.poll();
+    };
+    await feed();
+    p.source.playbackRate = 2; p.event('ratechange');
+    for (let i = 0; i < 7; i++) await feed();
+    assert.equal(p.status().kind, 'original');
+    p.source.playbackRate = 1; p.event('ratechange'); p.poll();
+    p.faults.interpolatedDraws = 1;
+    await feed(); await feed();
+    assert.equal(p.status().kind, 'running');
+  }
+});
+
+test('a manual target still measures a changed display for the stats panel without retargeting', async () => {
+  const {p, feed} = await speeding(240, {gpu: true});
+  p.change('statsOverlay', true);
+  p.change('targetFps', 120);
+  await feed(10); p.reveal();
+  const outputs = p.outputs.length;
+  p.display.hz = 60;
+  for (let i = 0; i < 3; i++) {
+    p.advance(5100); await feed(30); p.poll(); p.refresh();
+  }
+  assert(Math.abs(p.status().refreshHz - 60) < .01);
+  assert(Math.abs(p.status().targetFps - 120) < .01);
+  assert.equal(p.outputs.length, outputs);
+});
+
 test('a speed change while the output starts reaches it once it exists', async () => {
   const p = await player('auto', {}, true, {hz: 120});
   p.refresh();
@@ -1756,4 +2001,238 @@ test('a slower cadence retargets once it persists for a window, a faster one at 
   // As before the rule: a full window of the new rate, at the next 4-sample estimate step.
   assert(sooner !== null && sooner <= 13, String(sooner));
   assert(Math.abs(faster.p.status().inputFps - 120) < .01);
+});
+
+test('the stats panel is off by default and never made', async () => {
+  const {p, second} = await monitored();
+  await second();
+  p.statsTick();
+  assert.equal(p.panels.length, 0);
+});
+
+test('turning the stats panel on shows it over the watched video without restarting playback', async () => {
+  const {p, second} = await monitored();
+  const engine = p.engines[0], output = p.outputs[0], view = p.views.at(-1), before = p.status();
+  p.change('statsOverlay', true);
+  await settle();
+  assert.equal(p.panels.length, 1);
+  const panel = p.panels[0];
+  assert.equal(panel.shown, p.source);
+  assert.deepEqual(panel.calls, ['show', 'update']);
+  assert.equal(typeof panel.options.text, 'function');
+  // The same session plays on: no new engine, output or overlay, and the same state.
+  assert.equal(p.engines.length, 1);
+  assert.equal(p.outputs.length, 1);
+  assert.equal(p.views.at(-1), view);
+  assert(!engine.closed && !output.signal.aborted && !view.closed);
+  assert.equal(p.status().kind, before.kind);
+  assert.equal(p.status().detail, before.detail);
+  await second();
+  assert.equal(p.outputs.length, 1);
+
+  // Off, then on again: the same panel hides and comes back, and playback is still undisturbed.
+  p.change('statsOverlay', false);
+  assert.equal(panel.calls.at(-1), 'hide');
+  p.change('statsOverlay', true);
+  assert.equal(p.panels.length, 1);
+  assert.equal(panel.shown, p.source);
+  assert(!output.signal.aborted && !engine.closed);
+
+  // A setting that restarts the session leaves the panel where it is.
+  const shows = panel.calls.filter(call => call === 'show').length;
+  p.change('targetFps', 180);
+  await second();
+  assert(output.signal.aborted);
+  assert.equal(p.outputs.length, 2);
+  assert.equal(panel.calls.filter(call => call === 'show').length, shows);
+  assert.equal(panel.shown, p.source);
+});
+
+test('stats arrive twice a second and when the state changes, and stop when hidden or turned off', async () => {
+  const {p} = await monitored({statsOverlay: true});
+  const panel = p.panels[0];
+  let count = panel.updates.length;
+  assert(count > 0);
+  // The poll does not update the panel by itself; the half-second timer does.
+  p.poll();
+  assert.equal(panel.updates.length, count);
+  assert(p.statsTick());
+  assert.equal(panel.updates.length, ++count);
+  assert.equal(panel.updates.at(-1).kind, 'running');
+  // A new state is shown at once.
+  p.source.paused = true;
+  p.event('pause');
+  assert.equal(panel.updates.length, ++count);
+  assert.equal(panel.updates.at(-1).kind, 'waiting');
+  // The poll then names what to do, and repeating that is no update.
+  p.poll();
+  assert.equal(panel.updates.at(-1).detail, text()('playToStart'));
+  count = panel.updates.length;
+  p.poll();
+  assert.equal(panel.updates.length, count);
+
+  p.setHidden(true);
+  assert.equal(panel.calls.at(-1), 'hide');
+  assert(!p.statsTick());
+  p.setHidden(false);
+  assert.equal(panel.shown, p.source);
+  assert(p.statsTick());
+  count = panel.updates.length;
+  p.change('statsOverlay', false);
+  assert.equal(panel.calls.at(-1), 'hide');
+  assert(!p.statsTick());
+  p.poll();
+  assert.equal(panel.updates.length, count);
+});
+
+test('the panel\'s close button turns the setting off', async () => {
+  const {p} = await monitored({statsOverlay: true});
+  const panel = p.panels[0];
+  panel.options.onClose();
+  assert.equal(JSON.stringify(p.stored), '[{"statsOverlay":false}]');
+  assert.equal(panel.calls.at(-1), 'hide');
+  assert(!p.statsTick());
+  p.change('statsOverlay', false);
+  assert.equal(panel.calls.filter(call => call === 'hide').length, 1);
+  assert.equal(p.status().kind, 'running');
+});
+
+test('the panel hides without a video, on leaving the page, and when the extension goes away', async () => {
+  const {p} = await monitored({statsOverlay: true});
+  const panel = p.panels[0];
+  p.setVideo(null);
+  p.poll();
+  assert.equal(panel.calls.at(-1), 'hide');
+  assert.equal(panel.shown, null);
+  assert(!p.statsTick());
+  p.setVideo(p.source);
+  p.poll();
+  assert.equal(panel.shown, p.source);
+
+  await p.leave();
+  assert.equal(panel.shown, null);
+  assert(!p.statsTick());
+  await p.back();
+  assert.equal(panel.shown, p.source);
+
+  p.invalidate();
+  p.poll();
+  assert.equal(panel.shown, null);
+  assert(!p.statsTick());
+  assert.equal(p.panels.length, 1);
+});
+
+test('the stats carry the multiple, the refresh rate, output counters and the size on screen', async () => {
+  const p = await player('auto', {statsOverlay: true}, true, {hz: 120});
+  p.faults.gpu = true;
+  p.window.devicePixelRatio = 1.5;
+  p.refresh();
+  for (let i = 0; i < 20; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  p.reveal();
+  p.poll();
+  const status = p.status();
+  assert.equal(status.kind, 'running');
+  assert.equal(status.steps, 2);
+  assert(Math.abs(status.refreshHz - 120) < 0.5, String(status.refreshHz));
+  assert.equal(status.skipped, 0);
+  assert.equal(status.submitted, p.writes.length);
+  assert.equal(status.dropped, 0);
+  assert.equal(status.queue, 2);
+  assert.deepEqual([status.modelWidth, status.modelHeight, status.flowLevels, status.flowLevel], [64, 32, 3, 0]);
+  assert.equal(status.hdr, false);
+
+  const panel = p.panels[0];
+  p.statsTick();
+  let shown = panel.updates.at(-1);
+  assert.equal(shown.steps, 2);
+  assert.equal(shown.screen, 'window');
+  assert.equal(shown.covering, true);
+  assert.equal(shown.blocker, '');
+  assert.deepEqual([shown.shownWidth, shown.shownHeight], [960, 540]);
+  assert.deepEqual([shown.width, shown.height], [64, 64]);
+
+  p.document.fullscreenElement = {};
+  p.statsTick();
+  assert.equal(panel.updates.at(-1).screen, 'player');
+  p.document.fullscreenElement = p.source;
+  p.statsTick();
+  assert.equal(panel.updates.at(-1).screen, 'video');
+
+  // The controls in front of the fullscreen video: the source shows, and the panel says why.
+  p.event('pointermove', {pointerType: 'mouse', clientY: 350});
+  p.statsTick();
+  shown = panel.updates.at(-1);
+  assert.equal(shown.covering, false);
+  assert.equal(shown.blocker, text()('toolbarControls'));
+});
+
+test('without a session the panel still says why, over the video considered', async () => {
+  const p = await player(60, {statsOverlay: true});
+  p.source.mediaKeys = {};
+  p.poll();
+  const panel = p.panels[0];
+  assert.equal(panel.shown, p.source);
+  const shown = panel.updates.at(-1);
+  assert.equal(shown.kind, 'original');
+  assert.equal(shown.detail, text()('protectedVideo'));
+  assert.deepEqual([shown.screen, shown.width, shown.height, shown.covering], ['window', 64, 64, false]);
+  assert.equal(shown.steps, undefined);
+
+  const hdr = await player(60, {statsOverlay: true}, true, {hz: 60});
+  hdr.faults.transfer = 'pq';
+  for (let i = 0; i < 20; i++) { hdr.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  assert.equal(hdr.panels[0].updates.at(-1).detail, text()('hdrOriginal'));
+  assert.equal(hdr.panels[0].updates.at(-1).hdr, true);
+  assert.equal(hdr.status().hdr, true);
+
+  // Turned off altogether, nothing is searched for and no panel shows.
+  const idle = await player(60, {statsOverlay: true}, false);
+  assert.equal(idle.panels.length, 0);
+  assert.deepEqual(idle.activity(), {searches: 0, urlReads: 0});
+});
+
+test('a site turned off runs nothing for the stats panel, and shows none', async () => {
+  const off = await player(60, {disabledSites: ['example.test'], statsOverlay: true});
+  off.poll();
+  assert(!off.statsTick());
+  off.change('statsOverlay', false);
+  off.change('statsOverlay', true);
+  off.poll();
+  assert(!off.statsTick());
+  assert.equal(off.status().kind, 'off');
+  assert.equal(off.activity().searches, 0);
+  assert.equal(off.panels.length, 0);
+  assert.equal(off.outputs.length, 0);
+});
+
+test('turning the site off hides the stats panel, and turning it on shows it again', async () => {
+  const {p} = await monitored({statsOverlay: true});
+  const panel = p.panels[0];
+  assert.equal(panel.shown, p.source);
+  p.change('disabledSites', ['example.test']);
+  assert.equal(panel.calls.at(-1), 'hide');
+  assert.equal(panel.shown, null);
+  assert(!p.statsTick());
+  const searches = p.activity().searches;
+  p.poll();
+  assert.equal(p.activity().searches, searches);
+  assert.equal(panel.shown, null);
+
+  p.change('disabledSites', []);
+  assert.equal(panel.shown, p.source);
+  assert(p.statsTick());
+  assert.equal(p.panels.length, 1);
+});
+
+test('playback runs as before where the stats panel script is missing', async () => {
+  const p = await player(60, {statsOverlay: true}, true, null, null, {statsPanel: false});
+  for (let i = 0; i < 20; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  p.poll();
+  assert(p.inferences.length > 0);
+  assert(!p.statsTick());
+  p.change('statsOverlay', false);
+  p.change('statsOverlay', true);
+  p.poll();
+  assert.equal(p.outputs.length, 1);
+  assert(!p.statsTick());
 });

@@ -21,6 +21,12 @@
     "default_title": "Smoother",
     "default_popup": "popup.html"
   },
+  "commands": {
+    "toggle-stats": {
+      "suggested_key": {"default": "Ctrl+Shift+S"},
+      "description": "__MSG_commandToggleStats__"
+    }
+  },
   "options_ui": {
     "page": "sites.html",
     "open_in_tab": true

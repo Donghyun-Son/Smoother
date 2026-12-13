@@ -4,7 +4,8 @@
   // Scripts that arrive twice in a frame must not replace the observers in use.
   if (globalThis.NativeRifeSites) return;
 
-  const ownOutput = '#yt-rife-output, [data-native-rife-output]';
+  // The extension's own elements: the output, and the stats panel in the top layer.
+  const ownOutput = '#yt-rife-output, [data-native-rife-output], [data-smoother-stats]';
   const nativeShadowHosts = new Set('article aside blockquote body div footer h1 h2 h3 h4 h5 h6 header main nav p section span'.split(' '));
   const roots = new Map();
   const videos = new Set();
@@ -89,7 +90,7 @@
       for (const change of mutations) {
         if (!needsPruning) {
           for (const old of change.removedNodes) {
-            if (old.nodeType === Node.ELEMENT_NODE) { needsPruning = true; break; }
+            if (old.nodeType === Node.ELEMENT_NODE && !old.matches(ownOutput)) { needsPruning = true; break; }
           }
         }
         for (const added of change.addedNodes) {
@@ -139,13 +140,22 @@
     // The extension intentionally hides its decoding source while its sibling shows the result.
     const decoding = video.hasAttribute('data-yt-rife-decoding');
     if (!video.checkVisibility({opacityProperty: !decoding, visibilityProperty: true})) return 0;
+    if (decoding) {
+      // The output shares this source's ancestors. Their opacity still matters when a
+      // carousel hides the whole player. A slot or display:contents parent has no box.
+      let parent = parentAcrossRoots(video);
+      while (parent && !parent.checkVisibility({opacityProperty: true})) {
+        if (getComputedStyle(parent).display !== 'contents') return 0;
+        parent = parentAcrossRoots(parent);
+      }
+    }
     const entry = intersections.get(video);
     if (entry && !entry.isIntersecting) return 0;
     const box = video.getBoundingClientRect();
     const width = Math.max(0, Math.min(innerWidth, box.right) - Math.max(0, box.left));
     const height = Math.max(0, Math.min(innerHeight, box.bottom) - Math.max(0, box.top));
-    // IO may keep its old coordinates while a fully visible player moves.
-    const rect = entry?.intersectionRect;
+    // A fully visible player can grow from 0 × 0 without crossing an IO threshold.
+    const rect = entry?.intersectionRatio === 1 ? null : entry?.intersectionRect;
     return Math.min(width, rect?.width ?? width) * Math.min(height, rect?.height ?? height);
   }
 

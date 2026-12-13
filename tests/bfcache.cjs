@@ -123,7 +123,7 @@ async function main() {
       scripts => scripts.length === 1, 'Missing playback registration');
 
     // Each round has its own tab, so that no port is left over from the round before.
-    async function round(name, prepare, settled, description) {
+    async function round(name, prepare, settled, description, turnOnWhileAway = false) {
       const page = await context.newPage();
       const url = base + '/' + name;
       await page.goto(url);
@@ -133,10 +133,15 @@ async function main() {
         title: await chrome.action.getTitle({tabId}),
         state: await chrome.tabs.sendMessage(tabId, {type: 'rife-status'}).catch(() => null)
       }), tabId);
-      await waitFor(read, ({title}) => title.includes(noVideo), 'The page did not report to the toolbar');
+      if (turnOnWhileAway) assert.equal((await read()).state, null, 'The cached page must start without scripts');
+      else await waitFor(read, ({title}) => title.includes(noVideo), 'The page did not report to the toolbar');
       await prepare(read);
       const from = watcher.logs.length;
       await page.goto(base + '/next');
+      if (turnOnWhileAway) {
+        await store({interpolationEnabled: true});
+        await waitFor(read, ({state}) => state?.kind === 'waiting', 'The next page did not turn on');
+      }
       await delay(1000);
       // A page restored from the cache fires pageshow, but no load.
       await page.goBack({waitUntil: 'commit'});
@@ -162,6 +167,10 @@ async function main() {
       await waitFor(read, ({state}) => state?.kind === 'off', 'The page did not turn off');
       await delay(300);
     }, ({state}) => state?.kind === 'off', 'the returning page did not stay off');
+    if (await ctl.evaluate(async () => 'frozen' in await chrome.tabs.getCurrent())) {
+      await round('first-enable', async () => {}, ({state}) => state?.kind === 'waiting',
+        'the returning page did not get its first scripts', true);
+    }
     console.log('Leaving for the back/forward cache and returning, with the effect on and off, passed.');
   } finally {
     watcher?.close();

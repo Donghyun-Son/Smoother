@@ -201,10 +201,12 @@ test('an interpolated frame renders once, a little before it is due and after th
   assert.deepEqual(f.prepared.map(p => p.pts), [10016667]);
   // In that refresh the original went out first, and the render started after it.
   assert.equal(f.draws.length, 1);
+  assert.equal(sink.stats().interpolatedDraws, 0);
   assert(f.submits.indexOf(f.submits.find(s => s.views.length)) === 0);
   for (let n = 0; n < 3; n++) f.refresh();
   assert.deepEqual(f.draws.map(d => d.pts), [10000000, 10016667]);
   assert.equal(mid.shared.calls, 1);
+  assert.equal(sink.stats().interpolatedDraws, 1);
 });
 
 test('a frame whose render was not started in time starts it when shown; an awaited render delays its draw', async () => {
@@ -226,6 +228,42 @@ test('a frame whose render was not started in time starts it when shown; an awai
   assert.deepEqual(g.draws.map(d => d.pts), [10000000]);
 });
 
+test('a synchronous failure at the deadline never draws on the closed canvas', async () => {
+  const f = fixture({aheadMs: 0}), errors = [];
+  const sink = await f.create('canvasVideo', {onError: error => errors.push(error)});
+  const mid = f.frames.interpolated(10000000);
+  let attempted = 0;
+  f.context.getCurrentTexture = () => { attempted++; throw Error('closed canvas'); };
+  mid.shared.prepare = () => { throw Error('render failed'); };
+  sink.write(mid, 10000000, 16667);
+  f.refresh(); f.refresh();
+  assert.equal(errors.length, 1);
+  assert(f.track.stopped);
+  assert.equal(attempted, 0);
+  assert.equal(f.track.requests.length, 0);
+  mid.close();
+  assert(f.handles.every(h => h.closed));
+});
+
+test('a pre-render failure reaches the controller even when its frame is dropped before delivery', async () => {
+  const f = fixture({aheadMs: 40, visibility: 'hidden'}), errors = [];
+  const sink = await f.create('canvasVideo', {onError: error => errors.push(error)});
+  const mid = f.frames.interpolated(10000000);
+  let reject;
+  const pending = new Promise((_, fail) => { reject = fail; });
+  pending.catch(() => {}); // The renderer also observes settlement to advance its submission queue.
+  mid.shared.prepare = () => pending;
+  sink.write(mid, 10000000, 16667);
+  sink.write(f.frames.original(10016667), 10016667, 16667);
+  f.tick(55);
+  assert.equal(sink.stats().dropped, 1);
+  const fault = Object.assign(Error('inference'), {vfgInference: true});
+  reject(fault);
+  await settle();
+  assert.deepEqual(errors, [fault]);
+  assert(f.track.stopped);
+});
+
 test('a late tick draws only the newest due frame, and a dropped interpolated frame never renders', async () => {
   // In a hidden page timers write the frames, and one can come after two of them are due.
   const f = fixture({aheadMs: 0, visibility: 'hidden'}), sink = await f.create();
@@ -236,6 +274,7 @@ test('a late tick draws only the newest due frame, and a dropped interpolated fr
   assert.deepEqual(f.draws.map(d => d.pts), [10016667]);
   assert.deepEqual(f.prepared, []);
   assert.equal(sink.stats().dropped, 1);
+  assert.equal(sink.stats().interpolatedDraws, 0);
   f.tick(10);
   assert.deepEqual(f.draws.map(d => d.pts), [10016667, 10033333]);
 });

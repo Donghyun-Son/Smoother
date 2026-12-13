@@ -43,6 +43,10 @@
   let timer;
   let pageEvents;
   let state = {kind: 'off', detail: t('stateOff')};
+  // The source last found to be HDR, which plays as the original.
+  let hdrSource = null;
+  // The stats panel, on request: kept across sessions, and updated twice a second while shown.
+  let statsEnabled = false, statsPanel = null, statsVideo = null, statsTimer;
 
   // Keep the action current with the popup closed. Send only the changing playback
   // fields, never the page address, video URL or a per-frame stream of statistics.
@@ -55,11 +59,13 @@
     pageAway = true;
     resumeToolbar = lastToolbar !== undefined;
     releaseToolbar();
+    syncStats();
   });
   window.addEventListener('pageshow', () => {
     pageAway = false;
     if (resumeToolbar) updateToolbar();
     resumeToolbar = false;
+    syncStats();
   });
   function releaseToolbar() {
     // If the worker went to sleep, it can no longer observe this frame disconnecting.
@@ -70,15 +76,19 @@
     try { toolbarPort?.disconnect(); } catch { /* The extension was reloaded. */ }
     toolbarPort = undefined;
   }
-  function displayReason() {
+  // What keeps the output from covering the source, or '' where nothing does.
+  function blockerText() {
     switch ((session?.view || blockedView)?.blockedBy) {
       case 'layout': return t('toolbarLayout');
       case 'captions': return t('toolbarCaptions');
       case 'fullscreen': return t('toolbarFullscreen');
       case 'pip': return t('pictureInPicture');
       case 'controls': return t('toolbarControls');
-      default: return controls?.blocked ? t('toolbarControls') : t('originalControlsShown');
+      default: return controls?.blocked ? t('toolbarControls') : '';
     }
+  }
+  function displayReason() {
+    return blockerText() || t('originalControlsShown');
   }
   function publishToolbar() {
     toolbarQueued = false;
@@ -124,8 +134,70 @@
 
   // The popup asks for the full state. Nothing about it is written into the page.
   function report(kind, detail) {
+    const changed = kind !== state.kind || detail !== state.detail;
     state = {kind, detail};
     updateToolbar();
+    if (changed && statsVideo) updateStats();
+  }
+
+  // The stats panel sits over the session's video, or over the video last considered, to say
+  // why nothing is interpolated. It never takes part in playback: any failure of it is ignored.
+  // It looks for no video of its own, so a site turned off, which watches none, shows no panel.
+  function statsTarget() {
+    if (!statsEnabled || !enabled || pageAway || document.hidden || !chrome.runtime?.id) return null;
+    // A session always plays the video watched.
+    return watched;
+  }
+  function syncStats() {
+    const video = statsTarget();
+    if (!video) {
+      clearTimeout(statsTimer);
+      statsTimer = undefined;
+      if (statsVideo) {
+        statsVideo = null;
+        try { statsPanel.hide(); } catch { /* The panel is optional. */ }
+      }
+      return;
+    }
+    if (!statsPanel) {
+      try {
+        statsPanel = globalThis.SmootherStatsOverlay?.create({document, window, text: t, onClose: closeStats}) || null;
+      } catch { statsPanel = null; }
+      if (!statsPanel) return;
+    }
+    if (statsVideo !== video) {
+      statsVideo = video;
+      try { statsPanel.show(video); } catch { /* The panel is optional. */ }
+      updateStats();
+    } else if (statsTimer === undefined) {
+      updateStats();
+    }
+  }
+  function updateStats() {
+    clearTimeout(statsTimer);
+    statsTimer = undefined;
+    try { statsPanel.update(statsSnapshot(statsVideo)); } catch { /* The panel is optional. */ }
+    if (!document.hidden) {
+      statsTimer = setTimeout(() => { statsTimer = undefined; syncStats(); }, 500);
+    }
+  }
+  function closeStats() {
+    statsEnabled = false;
+    syncStats();
+    try { chrome.storage.local.set({statsOverlay: false}).catch(() => {}); } catch { /* Extension reloaded. */ }
+  }
+  // Values that need the page: read twice a second while the panel shows, never per frame.
+  function statsSnapshot(video) {
+    const view = session?.view || blockedView;
+    // The size position() last measured, or the video's own box where nothing measures it.
+    const box = (view && view.box) || video.getBoundingClientRect();
+    const scale = window.devicePixelRatio || 1;
+    const fullscreen = document.fullscreenElement;
+    return {...snapshot(video),
+      screen: !fullscreen ? 'window'
+        : fullscreen === video || video.getRootNode().fullscreenElement === video ? 'video' : 'player',
+      covering: session?.view?.visible === true, blocker: blockerText(),
+      shownWidth: Math.round(box.width * scale), shownHeight: Math.round(box.height * scale)};
   }
   function reason(error) {
     if (error?.name === 'SecurityError') return t('frameUnreadable');
@@ -140,10 +212,10 @@
   // again after each of these delays.
   const retryDelays = [2000, 10000];
   const original = detail => Object.assign(Error(detail), {original: true});
-  function conclude(job, kind, detail, retry = false) {
+  function conclude(job, kind, detail, {retry = false, resumeRate} = {}) {
     if (session !== job) return;
     const attempts = lastFailure?.retrying && sameSource(lastFailure, job) ? lastFailure.attempts : 0;
-    lastFailure = {key: job.key, source: job.source, stream: job.stream, kind, detail, attempts, retrying: false,
+    lastFailure = {key: job.key, source: job.source, stream: job.stream, kind, detail, attempts, retrying: false, resumeRate,
       retryAt: retry && attempts < retryDelays.length ? performance.now() + retryDelays[attempts] : null};
     stop();
     reportOutcome();
@@ -155,8 +227,9 @@
   function fail(job, error) {
     // Frames that a page does not let us read stay unreadable, and a video or system the
     // engine or encoder cannot handle stays so.
+    if (error?.vfgInference && job.retryWithRife(t('vfgFailed'))) return;
     conclude(job, error?.original ? 'original' : 'error', reason(error),
-      !error?.original && !error?.permanent && error?.name !== 'SecurityError');
+      {retry: !error?.original && !error?.permanent && error?.name !== 'SecurityError'});
   }
   function discardWarm() {
     if (!warm) return;
@@ -220,6 +293,11 @@
       wakeEvents = new AbortController();
       // A quality change can also make a video eligible while no session is running.
       source.addEventListener('resize', check, {signal: wakeEvents.signal});
+      // The active session handles its own rate changes. After a prolonged overload
+      // there is no session, but the user can still release the speed-up.
+      source.addEventListener('ratechange', () => {
+        if (!session && source.playbackRate <= lastFailure?.resumeRate) check();
+      }, {signal: wakeEvents.signal});
       for (const event of ['playing', 'seeked', 'loadeddata']) {
         source.addEventListener(event, () => {
           if (event === 'playing' || source.readyState >= 3) stalledSource = null;
@@ -227,6 +305,7 @@
         }, {signal: wakeEvents.signal});
       }
     }
+    syncStats();
   }
   function validTarget(value) {
     return Number.isFinite(value) && value >= 1 && value <= 240 ? value : 'auto';
@@ -295,7 +374,7 @@
     return (times.length * snt - sn * st) / (times.length * snn - sn * sn);
   }
   function probeRefresh(now) {
-    if (targetPreference !== 'auto' || refreshProbe !== null || now - probedAt < 5000 ||
+    if ((targetPreference !== 'auto' && !statsEnabled) || refreshProbe !== null || now - probedAt < 5000 ||
         typeof requestAnimationFrame !== 'function') return;
     probedAt = now;
     let times = [];
@@ -320,7 +399,7 @@
       }
       slower = [];
       refreshHz = hz;
-      if (session?.cadence) session.setCadence(session.cadence);
+      if (targetPreference === 'auto' && session?.cadence) session.setCadence(session.cadence);
     };
     refreshProbe = requestAnimationFrame(step);
   }
@@ -518,7 +597,7 @@
       settleUntil = now + rateSettleMs;
       if (rate > from && (!sameSource(speedUp, this) || chosen)) {
         speedUp = {source: this.source, key: this.key, stream: this.stream, rate: from, since: now,
-          level: this.engine?.gpu?.level, cap: multipleCap};
+          levels: new WeakMap(), cap: multipleCap};
       }
       this.restoreSpeedUp(now);
       // The switch itself can cost a frame or two: judge the output afresh after it.
@@ -532,18 +611,23 @@
     // ran: undo at once what the higher speed cost, but not what was lowered before it.
     restoreSpeedUp(now) {
       if (!sameSource(speedUp, this) || this.rate > speedUp.rate) return;
-      const {level, cap} = speedUp;
+      const {levels, cap} = speedUp;
       speedUp = null;
       multipleCap = cap;
-      if (level === undefined) return;
-      const lower = gpu => {
-        if (!gpu || gpu.level <= level) return;
-        gpu.setLevel(level);
-        this.levelSince = now;
+      const lower = ({gpu}) => {
+        const level = levels.get(gpu);
+        if (this.disposed || level === undefined || !(gpu.level > level)) return;
+        try {
+          gpu.setLevel(level);
+          this.levelSince = now;
+        } catch (error) {
+          // Finish propagating the rate before retiring a failed device.
+          queueMicrotask(() => fail(this, error));
+        }
       };
       // A warm engine that a new session takes over is not yet its own.
-      if (this.engine) lower(this.engine.gpu);
-      else this.engineReady?.then(engine => lower(engine.gpu), () => {});
+      if (this.engine) lower(this.engine);
+      else this.engineReady?.then(lower, () => {});
     }
 
     // The output converts media time at the new speed, keeping its queue and clock.
@@ -588,14 +672,16 @@
       const next = rateFor(cadence, playbackRate, cap);
       const first = !this.cadence;
       // Only a speed-up passes the originals through, and only in a session that interpolates.
-      const passThrough = !first && !this.bypass && (
-        (next.limited && next.bypass && !rateFor(cadence, 1, cap).bypass) ||
-        (this.passThrough?.overload && sameSource(speedUp, this) && playbackRate > speedUp.rate));
+      const overload = this.passThrough?.overload && sameSource(speedUp, this) && playbackRate > speedUp.rate;
+      const passThrough = !first && !this.bypass &&
+        (overload || (next.limited && next.bypass && !rateFor(cadence, 1, cap).bypass));
       if (passThrough) {
         this.cadence = cadence;
         if (!refinement) this.stableSpan = null;
         this.followRate();
-        if (!this.passThrough) {
+        // Returning to the previous speed may end the overload on a slower monitor
+        // where the original still fills every refresh.
+        if (!this.passThrough || (this.passThrough.overload && !overload)) {
           this.passThrough = {since: performance.now(), overload: false};
           this.resetGrid = true;
         }
@@ -692,6 +778,7 @@
       const probe = new VideoFrame(this.source, {timestamp: 0});
       try {
         if (['pq', 'hlg', 'smpte2084', 'arib-std-b67'].includes(probe.colorSpace.transfer)) {
+          hdrSource = {source: this.source, key: this.key, stream: this.stream};
           throw original(t('hdrOriginal'));
         }
       } finally { probe.close(); }
@@ -914,7 +1001,7 @@
       const observe = () => {
         this.showRequest = null;
         if (this.disposed) return;
-        this.observePresentation(performance.now(), this.out.stats().presented);
+        this.observePresentation(performance.now(), this.out.stats());
         this.watchForPresentation();
       };
       if (this.video.requestVideoFrameCallback) this.showRequest = this.video.requestVideoFrameCallback(observe);
@@ -925,11 +1012,11 @@
       this.showRequest = null;
     }
 
-    observePresentation(now, total) {
+    observePresentation(now, {presented: total, interpolatedDraws = this.generated}) {
       if (!(total > (this.observed || 0))) return;
       this.lastPresentation = now;
       this.observed = total;
-      if (!this.shown && total >= 3 && this.generated > 0 && this.video.readyState >= 2) {
+      if (!this.shown && total >= 3 && interpolatedDraws > 0 && this.video.readyState >= 2) {
         this.view.show();
         this.shown = true;
         this.cancelShowRequest();
@@ -952,8 +1039,9 @@
         report('original', t('presentationBlocked'));
         return;
       }
-      const total = this.out.stats().presented;
-      this.observePresentation(now, total);
+      const stats = this.out.stats();
+      const {presented: total, interpolatedDraws = this.generated} = stats;
+      this.observePresentation(now, stats);
       if (now - this.sampleAt >= 1000) {
         // Frames on screen per second. A sample starts over at each speed change, so it spans one speed.
         this.outputFps = (total - this.lastTotal) * 1000 / (now - this.sampleAt);
@@ -968,10 +1056,18 @@
         // Fewer frames on screen than the source presents, or source frames that the pipeline
         // never got to, look worse than the original does.
         const presented = this.lastSequence - this.sampledSequence;
+        // A stream that only draws originals can keep up in total frames yet add
+        // nothing but delay. Require several settled samples, as for missed frames.
+        const noDraws = stats.interpolatedDraws !== undefined && interpolatedDraws === this.lastDraws;
+        this.lastDraws = interpolatedDraws;
         const behind = judge && this.shown && view.blockedSince == null && presented > 0 &&
-          (total - this.lastTotal < 0.9 * presented || this.skipped - this.sampledSkipped > 0.1 * presented);
+          (noDraws || total - this.lastTotal < 0.9 * presented || this.skipped - this.sampledSkipped > 0.1 * presented);
         this.behind = behind ? this.behind + 1 : 0;
-        if (this.frames) this.relieve(now, behind, judge);
+        if (this.frames) {
+          try { this.relieve(now, behind, judge); }
+          catch (error) { fail(this, error); return; }
+          if (this.disposed) return;
+        }
         this.sampledSequence = this.lastSequence;
         this.sampledSkipped = this.skipped;
         this.sampleAt = now;
@@ -985,11 +1081,13 @@
         report('warming', t('outputBuffering'));
         this.watchForPresentation();
       }
+      const resumeRate = sameSource(speedUp, this) && this.rate > speedUp.rate ? speedUp.rate : undefined;
       if (this.passThrough && now - this.passThrough.since > passThroughGraceMs) {
         // The speed stayed up: as for a speed that is up from the start, the original element
         // plays, or, where the GPU could not keep up at this speed, the original for this video.
-        if (this.passThrough.overload) conclude(this, 'original', t('originalFewerFrames'));
-        else {
+        if (this.passThrough.overload && resumeRate !== undefined) {
+          conclude(this, 'original', t('originalAtSpeed', this.rate), {resumeRate});
+        } else {
           // The next session takes the cadence and closes the engine at once. It starts after
           // the poll that called this one has set its timer, which it then replaces.
           stop(true);
@@ -999,7 +1097,7 @@
       }
       if (this.behind >= 3) {
         // Not keeping up at a speed that is up for now: pass the originals through until it comes down.
-        if (sameSource(speedUp, this) && this.rate > speedUp.rate) {
+        if (resumeRate !== undefined) {
           this.behind = 0;
           this.passThrough = {since: now, overload: true};
           this.resetGrid = true;
@@ -1012,18 +1110,17 @@
           now - this.lastPresentation > 8000) {
         if (this.retryWithRife(t('vfgOverloaded'))) return;
         fail(this, Error(t('outputStalled')));
-      } else if (!this.generated && !this.passThrough && !this.source.paused && this.source.readyState >= 3 &&
-          now - this.outputStarted > 6000) {
+      } else if (!interpolatedDraws && !this.passThrough && !this.source.paused && this.source.readyState >= 3 &&
+          now >= settleUntil && now - this.outputStarted > 6000) {
         if (this.retryWithRife(t('vfgOverloaded'))) return;
-        conclude(this, 'original', t('originalTooSlow'));
+        conclude(this, 'original', resumeRate === undefined ? t('originalTooSlow') : t('originalAtSpeed', this.rate), {resumeRate});
       }
     }
 
     // Frames that miss their refresh, or falling behind the source, call for less work. Where
     // the GPU is what falls short, flow is first estimated at a lower resolution; then, or at
     // once where the display or the page is what falls short, fewer frames are made per
-    // original. The original plays only when fewer frames reach the screen than the source
-    // has, as before. After 20 seconds without strain, the flow resolution comes back up one step.
+    // original. After 20 seconds without strain, the flow resolution comes back up one step.
     relieve(now, behind, judge) {
       const stats = this.out.stats(), frames = this.frames.stats();
       const written = stats.submitted - (this.sampledSubmitted ?? 0);
@@ -1046,6 +1143,11 @@
         this.strain = 0;
         this.levelSince = now;
         if (gpuBound && gpu.level < gpu.levels - 1) {
+          // A new engine can arrive mid-hold, including after a VFG load failure.
+          // Remember its own level only when it actually has to lower the resolution.
+          if (sameSource(speedUp, this) && this.rate > speedUp.rate && !speedUp.levels.has(gpu)) {
+            speedUp.levels.set(gpu, gpu.level);
+          }
           gpu.setLevel(gpu.level + 1);
           this.behind = 0;
           return;
@@ -1081,7 +1183,10 @@
         requestedFps: targetPreference,
         requestedOutputMode: outputMode, outputMode: this.outputMode, outputFallback: this.outputFallback,
         engineFallback: sameSource(vfgFallback, this) ? vfgFallback.detail : null,
-        modelName: this.engine?.modelName, backendName: this.engine?.backend, precision: this.engine?.precision};
+        modelName: this.engine?.modelName, backendName: this.engine?.backend, precision: this.engine?.precision,
+        // Frames made per original on an aligned grid; 0 off the grid and while originals play.
+        steps: this.passThrough || this.bypass ? 0 : this.steps ?? 0, skipped: this.skipped,
+        modelWidth: this.engine?.modelWidth, modelHeight: this.engine?.modelHeight, flowLevels: this.engine?.gpu?.levels};
       if (!this.out) return playback;
       const stats = this.out.stats();
       const lagMs = this.outputMode !== 'compatibility' ? stats.lagMs : stats.firstTimestampUs == null ? null
@@ -1090,8 +1195,9 @@
       return {...playback, outputFps: this.outputFps, presented: stats.presented,
         interpolationMs: this.interpolationMs, interpolationCount: totals.count,
         interpolationTotalMs: totals.totalMs,
-        generated: this.generated, codec: stats.codec, lagMs, leadMs: stats.leadMs, baseLeadMs: stats.baseLeadMs,
+        generated: stats.interpolatedDraws ?? this.generated, codec: stats.codec, lagMs, leadMs: stats.leadMs, baseLeadMs: stats.baseLeadMs,
         lateMs: stats.lateMs, gpuFrames: this.frames?.stats(), flowLevel: this.engine?.gpu?.level,
+        submitted: stats.submitted, dropped: stats.dropped, queue: stats.queue,
         ...(this.profile ? {profile: {...this.profile, engine: this.engine?.profile?.() ?? null}} : {})};
     }
 
@@ -1167,6 +1273,9 @@
       blockedView = null;
     }
     const key = sourceKey(source);
+    if (source.playbackRate <= lastFailure?.resumeRate && sameSource(lastFailure, {source, key, stream: source.srcObject})) {
+      lastFailure = null;
+    }
     if (lastFailure && !lastFailure.retrying && sameSource(lastFailure, {source, key, stream: source.srcObject})) {
       if (lastFailure.retryAt === null || performance.now() < lastFailure.retryAt) {
         stop();
@@ -1195,6 +1304,7 @@
   function check() {
     clearTimeout(timer);
     if (!enabled) return;
+    // watch(null) also hides the stats panel, which only ever shows over the video watched.
     if (!chrome.runtime?.id) { watch(null); stop(); NativeRifeSites.disconnect(); return; }
     if (disabledSites.has(site ??= currentSite())) {
       watch(null);
@@ -1215,10 +1325,17 @@
     }, options);
     window.addEventListener('pageshow', check, options);
   }
+  function isHdr(source) {
+    return !!source && hdrSource?.source === source &&
+      sameSource(hdrSource, {source, key: sourceKey(source), stream: source.srcObject});
+  }
+  // The state the popup and the stats panel show, with the session's statistics.
+  function snapshot(video = watched) {
+    return {...state, ...session?.stats(), refreshHz: refreshHz ?? undefined, hdr: isHdr(video),
+      visible: session?.view?.visible, width: video?.videoWidth, height: video?.videoHeight,
+      site: enabled ? site : undefined};
+  }
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
-    const snapshot = () => ({...state, ...session?.stats(),
-      visible: session?.view?.visible, width: watched?.videoWidth, height: watched?.videoHeight,
-      site: enabled ? site : undefined});
     if (message?.type === 'rife-status') reply(snapshot());
     if (message?.type === 'smoother-toolbar-refresh' && sender.id === chrome.runtime.id && enabled) {
       if (!toolbarPort && lastToolbar) {
@@ -1233,8 +1350,14 @@
     }
   });
   const defaults = {interpolationEnabled: false, targetFps: 'auto', alignFps: true, outputMode: 'canvasVideo',
-    interpolationEngine: 'rife', vfgRevision: null, skipResolution: SmootherResolution.defaultLimit, disabledSites: []};
+    interpolationEngine: 'rife', vfgRevision: null, skipResolution: SmootherResolution.defaultLimit, disabledSites: [],
+    statsOverlay: false};
   function applySettings(prefs) {
+    if ('statsOverlay' in prefs) {
+      statsEnabled = prefs.statsOverlay === true;
+      // Showing or hiding the stats panel leaves playback alone.
+      if (Object.keys(prefs).length === 1) return syncStats();
+    }
     if ('disabledSites' in prefs) {
       const sites = new Set(Array.isArray(prefs.disabledSites) ? prefs.disabledSites : []);
       // A change for another site leaves playback on this one alone.
@@ -1251,7 +1374,14 @@
     const nextEngine = 'interpolationEngine' in prefs
       ? (['vfg-small', 'vfg-high'].includes(prefs.interpolationEngine) ? prefs.interpolationEngine : 'rife')
       : interpolationEngine;
-    if (nextEngine !== interpolationEngine || ('vfgRevision' in prefs && nextEngine !== 'rife')) {
+    const engineChanged = nextEngine !== interpolationEngine || ('vfgRevision' in prefs && nextEngine !== 'rife');
+    const outputChanged = 'targetFps' in prefs || 'alignFps' in prefs || 'outputMode' in prefs;
+    if (!enabled || engineChanged || outputChanged) {
+      multipleCap = null;
+      if (!enabled) speedUp = null;
+      else if (speedUp) speedUp.cap = null;
+    }
+    if (engineChanged) {
       interpolationEngine = nextEngine;
       vfgFallback = null;
       stop(); // Never reuse an engine, including a paused one, with different weights.
@@ -1268,11 +1398,12 @@
         NativeRifeSites.disconnect();
         report('off', t('stateOff'));
       }
+      syncStats();
       return;
     }
     if (!pageEvents) watchPage();
     // Only changes to the output configuration need a fresh session if the source is still eligible.
-    if (session && ('targetFps' in prefs || 'alignFps' in prefs || 'outputMode' in prefs)) stop(true);
+    if (session && outputChanged) stop(true);
     check();
   }
   let startupChanges = {};

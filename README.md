@@ -56,6 +56,16 @@ node tests/ratechange.cjs <MP4 file with an audio track> <Chrome for Testing exe
 
 The rate-change test does what sites do for press-and-hold 2×: the page sets `playbackRate` from 1 to 2 and back, in holds and quick toggles. For each change it reports whether the session was rebuilt, how long the original video showed, the longest gap between picture updates and when interpolated frames came back. The clip has to be at least 63 seconds long, or 95 with `SMOOTHER_RATECHANGE_SCHEDULE=longhold`, which holds 2× for 36 seconds. Give another extension folder, such as a `git archive` of an earlier commit, to measure that version. `SMOOTHER_BENCH_HEADED` and `SMOOTHER_BENCH_MODES` work as in the benchmark, with the GPU stream as the default mode. `SMOOTHER_RATECHANGE_REPEAT` repeats the run, `SMOOTHER_RATECHANGE_OUT` writes the JSON to a file, `SMOOTHER_RATECHANGE_RAW=1` adds the frame logs, and `SMOOTHER_RATECHANGE_CONSOLE_CHECK=1` logs a deliberate error at the end to show that errors are caught.
 
+In the rate-change results, `outputFps` uses the browser's composition counter and `outputCallbackFps` counts callbacks per second. For GPU streams, `generatedWrittenFps` counts interpolations accepted by the queue and `generatedDrawnFps` counts those drawn to the canvas. The legacy `generatedFps` counts callbacks estimated to be interpolated. It cannot establish the fraction of interpolations displayed.
+
+```bash
+node tests/static-overlay.cjs <Chrome for Testing executable> [baseline git ref, default dev]
+```
+
+For changes to playback control or resource management, pass the previous commit and set `SMOOTHER_OVERLAY_EXPECT_IDENTICAL=1` to verify that every interpolated frame matches pixel for pixel.
+
+The static-overlay test makes 1080p clips at 120 fps with ffmpeg: burned-in subtitles, a logo and a caption over a moving background, the same background without them, and objects crossing a still background. It interpolates every fourth frame as a 30 fps source would be, compares the frames between with the real ones, and reports PSNR by region for the baseline and the working tree. It also saves strips of both originals and the three frames between. It needs ffmpeg and a Korean font (Malgun Gothic on Windows, or `SMOOTHER_OVERLAY_FONT` and `SMOOTHER_OVERLAY_FONT_THIN`). `SMOOTHER_OVERLAY_DIR` keeps the clips and results, `SMOOTHER_OVERLAY_BACKGROUND` pans over an image of your own instead of the fractal, and `SMOOTHER_OVERLAY_CRF` sets the x264 quality, 20 by default.
+
 The text of the interface is in `_locales`, in English and Korean. When you add or change a message, change it in both languages.
 
 </details>
@@ -70,6 +80,7 @@ The text of the interface is in `_locales`, in English and Korean. When you add 
 - When the current tab shows interpolated video, the toolbar icon displays the measured output FPS in green, rounded to the nearest whole number. It shows **…** until the first measurement. Hover over the icon to compare the source and output FPS or see why interpolation is inactive.
 - Gray **OFF** means global power is off. Blue **ON** means Smoother is waiting for playback or preparing interpolation. **–** means the original video is showing or interpolation is off on this site. **!** indicates an error.
 - The popup’s **Current tab** section also shows the playback status and frame rates. Turn off **Use on this site** to switch back to the original video and stop looking for videos on that site.
+- To check that interpolation is applied, turn on **Show stats on the video** under **Playback details** in the popup, or press **Ctrl+Shift+S** (**Command+Shift+S** on a Mac) on the page. A panel over the video shows its playback stats and stays visible in fullscreen, where the popup cannot open. Close it with the switch, the same shortcut or the close button on the panel when it shows one. Chrome assigns no shortcut when another extension already uses that combination. The popup shows the shortcut in use, and you can set or change it at `chrome://extensions/shortcuts`.
 - Open **Manage sites** in the popup. Choose **Turn back on** beside a domain or **Turn all back on** above the list to allow interpolation on every excluded site.
 - **Undo** restores the exclusions from your last **Turn all back on** action, even after you reopen **Manage sites**. Sites you set individually afterward keep their latest setting.
 

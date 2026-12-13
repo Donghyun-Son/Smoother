@@ -7,6 +7,14 @@
   const t = SmootherText;
   const nameFor = id => id === 'vfg-small' ? 'VFG Small' : 'VFG High';
   const unsupported = () => Object.assign(Error(t('webgpuUnavailable')), {code: 'unsupported'});
+  const tooLarge = () => Object.assign(Error(t('textureTooLarge')), {code: 'size'});
+  // Match computeVfgGeometry in vfg-small.js. Each of the largest workspace buffers
+  // takes 16 bytes per pixel after scaling the short side and padding both axes.
+  function smallBufferBytes(width, height) {
+    const scale = Math.min(1, 540 / Math.min(width, height));
+    const padded = side => Math.ceil(side * scale / 16) * 16;
+    return padded(width) * padded(height) * 16;
+  }
   const devices = new WeakMap();
   function deviceState(device) {
     if (!devices.has(device)) {
@@ -55,16 +63,15 @@
     // (https://crbug.com/369219127), so leave it out there.
     const options = navigator.userAgentData?.platform === 'Windows' ? {} : {powerPreference: 'high-performance'};
     const adapter = await navigator.gpu?.requestAdapter(options);
-    if (!adapter?.features.has('shader-f16') || typeof Float16Array === 'undefined' ||
-        Math.max(width, height) > adapter.limits.maxTextureDimension2D) throw unsupported();
+    if (!adapter?.features.has('shader-f16') || typeof Float16Array === 'undefined') throw unsupported();
+    if (Math.max(width, height) > adapter.limits.maxTextureDimension2D) throw tooLarge();
     const model = await SmootherModelClient.load(id);
     const shared = id === 'vfg-high';
     let pipeline = shared ? await SmootherVfgHigh.create(adapter, width, height, model) : null;
     const device = shared ? pipeline.device : await adapter.requestDevice({
       requiredFeatures: globalThis.SmootherGpuTimer?.features(adapter, ['shader-f16']) ?? ['shader-f16']});
     const state = deviceState(device);
-    const timer = globalThis.SmootherGpuTimer?.create(device) ?? null;
-    let closed = false, busy = false, failed = false, context, result, scoped = false;
+    let closed = false, busy = false, failed = false, context, result, timer, scoped = false;
     // The VideoFrame path's two slots, and engine.gpu's ring. A slot's version counts the writes
     // to its texture. `encoded` records the slots, and their versions, that High's cached
     // backbone features were computed from; any write to either slot makes them stale.
@@ -72,6 +79,9 @@
     let ring = [], encoded = null;
     const failedGpu = () => { failed = true; };
     const unavailable = () => closed || failed || state.lost;
+    function checkActive() {
+      if (unavailable()) throw Error(t('gpuLost'));
+    }
     device.addEventListener('uncapturederror', failedGpu);
     function resetInputs() {
       for (const slot of slots) slot.frame = null;
@@ -90,8 +100,18 @@
       if (closed) return;
       closed = true;
       device.removeEventListener('uncapturederror', failedGpu);
+      // A queued render can still be inside one of High's inference sessions. Its finally
+      // block releases the tensors and sessions after that call returns.
+      if (!busy) dispose();
+    }
+    function finishRender() {
+      busy = false;
+      if (closed) dispose();
+    }
+    function dispose() {
       resetInputs();
       releaseRing();
+      timer?.close();
       context?.unconfigure();
       for (const slot of slots) slot.texture.destroy();
       result?.destroy();
@@ -101,6 +121,13 @@
     }
 
     try {
+      const {limits} = device;
+      if (Math.max(width, height) > limits.maxTextureDimension2D) throw tooLarge();
+      if (!shared) {
+        const bytes = smallBufferBytes(width, height);
+        if (bytes > limits.maxStorageBufferBindingSize || bytes > limits.maxBufferSize) throw tooLarge();
+      }
+      timer = globalThis.SmootherGpuTimer?.create(device);
       device.pushErrorScope('validation');
       device.pushErrorScope('out-of-memory');
       scoped = true;
@@ -135,13 +162,13 @@
       }
       // High reruns its backbone unless the pair and the contents of both slots are those of the
       // last encode, in that order. Small ignores the hint and recomputes everything.
-      async function encodePair(encoder, a, b, fraction) {
+      async function encodePair(encoder, a, b, fraction, check = checkActive) {
         const versions = [a.version, b.version];
         const samePair = encoded?.a === a && encoded.b === b &&
           encoded.versions[0] === versions[0] && encoded.versions[1] === versions[1];
         // A failure part way through leaves the cached features in an unknown state.
         encoded = null;
-        await pipeline.encode(encoder, a.view, b.view, dest, fraction, samePair);
+        await pipeline.encode(encoder, a.view, b.view, dest, fraction, samePair, check);
         encoded = {a, b, versions};
       }
       // As in the RIFE adapter: the caller gets each frame once its work is submitted, and the
@@ -173,7 +200,7 @@
           // High submits preprocessing and its inference sessions on this queue before
           // appending its final warp. Small records all stages on this single encoder.
           await encodePair(encoder, a, b, fraction);
-          if (unavailable()) throw Error(t('gpuLost'));
+          checkActive();
           const render = encoder.beginRenderPass({colorAttachments: [{
             view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store',
             clearValue: [0, 0, 0, 1]
@@ -202,7 +229,7 @@
           frame?.close();
           resetInputs();
           throw error;
-        } finally { busy = false; }
+        } finally { finishRender(); }
       }
 
       // engine.gpu: one draw per format into targets of any size, sharing the result texture.
@@ -214,6 +241,7 @@
         const draw = await device.createRenderPipelineAsync({layout: 'auto',
           vertex: {module: scaledModule, entryPoint: 'vs'},
           fragment: {module: scaledModule, entryPoint: 'fs', targets: [{format}]}});
+        checkActive();
         const entry = {draw, bind: device.createBindGroup({layout: draw.getBindGroupLayout(0),
           entries: [{binding: 0, resource: dest}, {binding: 1, resource: sampler}]})};
         presenters.set(format, entry);
@@ -253,7 +281,7 @@
           // The ring may be released while a pipeline compiles or High awaits inference.
           // Submitting nothing then keeps destroyed textures out of the queue.
           const check = () => {
-            if (unavailable()) throw Error(t('gpuLost'));
+            checkActive();
             if (ring !== current) throw Error(t('engineClosed'));
           };
           busy = true;
@@ -261,7 +289,7 @@
             const {draw, bind} = presenters.get(format) ?? await presenter(format);
             check();
             const encoder = device.createCommandEncoder();
-            await encodePair(encoder, first, second, fraction);
+            await encodePair(encoder, first, second, fraction, check);
             check();
             const pass = encoder.beginRenderPass({colorAttachments: [{
               view: target, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1]
@@ -274,7 +302,7 @@
           } catch (error) {
             encoded = null;
             throw error;
-          } finally { busy = false; }
+          } finally { finishRender(); }
         },
         levels: 1,
         setLevel(level) {

@@ -231,7 +231,9 @@ function render(state) {
   showText('backend', backend);
   byId('stats').hidden = !diagnostics?.codec;
   if (byId('stats').hidden) return;
-  byId('rate').textContent = formatRate(state.inputFps) + ' → ' + formatRate(state.targetFps) + ' fps';
+  const speed = state.playbackRate ?? 1;
+  byId('rate').textContent = formatRate(state.inputFps) + ' → ' + formatRate(state.targetFps * speed) + ' fps' +
+    (speed === 1 ? '' : ' · ' + t('statsSpeed', formatRate(speed)));
   byId('actual').textContent = state.outputFps == null ? t('measuring') : state.outputFps.toFixed(1) + ' fps';
   byId('interpolation').textContent = state.interpolationMs == null ? t('measuring') : t('msPerFrame', state.interpolationMs.toFixed(1));
   byId('generated').textContent = t('frameCount', state.generated.toLocaleString());

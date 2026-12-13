@@ -39,7 +39,8 @@
     // The next original has to arrive before the intermediate frames can be
     // produced. Re-evaluate this delay on sustained changes of source cadence,
     // and lengthen it while frames are ready later than it allows.
-    let leadMs = 45, baseLeadMs = 45, maxLeadMs = 45, inputPeriodMs = 1000 / 30, framePeriodMs = 1000 / (fps * rate);
+    let leadMs = 45, baseLeadMs = 45, nominalLeadMs = 45, maxLeadMs = 45;
+    let inputPeriodMs = 1000 / 30, framePeriodMs = 1000 / (fps * rate);
     let slowest = [], slowestNow = -Infinity, intervalEnd = -Infinity, secondEnd = null;
     let levelNow = -Infinity, levelBefore = -Infinity, levelSince = -Infinity;
     let started = null, leadSettled = 0, quietUntil = -Infinity, glide = null, rateChanged = -Infinity;
@@ -184,6 +185,9 @@
       if (frame.preparing !== undefined) return frame.preparing;
       try {
         frame.preparing = prepare(frame) ?? null;
+        // A late frame may leave the queue without reaching writeDue. Observe failures
+        // when preparation starts so the controller can still replace a failed model.
+        frame.preparing?.catch(fail);
       } catch (error) {
         frame.preparing = null;
         fail(error);
@@ -312,6 +316,7 @@
       try {
         // A frame whose work has not started yet starts it now, late as it is.
         const preparing = prepare ? startPrepare(frame) : null;
+        if (closed) return delivered(frame);
         const timing = {refreshTime, refreshMs, sourceMs};
         pending = typeof preparing?.then === 'function'
           ? preparing.then(() => closed ? undefined : deliver(frame, timing))
@@ -342,12 +347,47 @@
       return !closed && frames.length + Number(writing) < capacity &&
         (timestampUs === undefined || (timestampUs > lastAccepted && dueInMs(timestampUs) >= -framePeriodMs));
     }
+    // At 4K the track holds three frames: just 12.5 ms at 120 FPS played at 2x. Playback
+    // can finish one pair while the next original waits, but the following one replaces it.
+    // If the producer is that far ahead while the queue is full, shorten the wait by at
+    // most one input period at a time. Leave half an input period for scheduling jitter.
+    // A source that already arrives late needs no cut. The canvas sets its own capacity.
+    function fitQueue(remaining) {
+      if (fixedCapacity != null || glide) return;
+      // A write may land half a refresh after its deadline. Leave a quarter refresh of
+      // slack in the fit so microsecond rounding cannot alternate sides of that boundary.
+      const refresh = refreshSynced() && !stalled ? refreshMs : 0;
+      if (leadMs + refresh / 2 <= capacity * framePeriodMs + 2 * inputPeriodMs) return;
+      const queued = capacity * framePeriodMs - refresh / 4;
+      const floor = Math.max(inputPeriodMs + 8, queued + 1.5 * inputPeriodMs);
+      const excess = remaining - queued - inputPeriodMs;
+      if (excess <= 0 || leadMs <= floor) return;
+      leadMs = Math.max(floor, leadMs - Math.min(excess, inputPeriodMs));
+      baseLeadMs = Math.min(baseLeadMs, leadMs);
+      // The time spent waiting for a slot was part of the old lateness samples. Measure
+      // again with the same upper limit so genuinely late arrivals can still lengthen it.
+      slowest = [];
+      slowestNow = levelNow = levelBefore = -Infinity;
+    }
     // With a high target/input ratio an entire source pair may exceed the safe
     // surface budget. Let the serial producer wait for one free surface, up to
     // its presentation deadline. No VideoFrame is allocated for a waiting tick.
     function waitForSlot(timestampUs) {
       if (canWrite(timestampUs)) return Promise.resolve(true);
-      if (closed || wakeProducer || !(timestampUs > lastAccepted && dueInMs(timestampUs) > 0)) return Promise.resolve(false);
+      if (closed || wakeProducer || !(timestampUs > lastAccepted)) return Promise.resolve(false);
+      const remaining = dueInMs(timestampUs);
+      if (!(remaining > 0)) {
+        // With no frames left, a later source may miss every shortened deadline. No
+        // write would reach settleLead to lengthen the wait. Restore the nominal wait
+        // only if it can still show this frame, leaving stale frames and rate changes alone.
+        if (!glide && !writing && !frames.length && leadMs < nominalLeadMs &&
+            remaining + nominalLeadMs - leadMs >= -framePeriodMs) {
+          leadMs = nominalLeadMs;
+          return Promise.resolve(true);
+        }
+        return Promise.resolve(false);
+      }
+      fitQueue(remaining);
       return new Promise(resolve => {
         let timeout;
         function finish(available) {
@@ -380,7 +420,7 @@
     // cut: whether a wait longer than the new limits allow goes down to them at once. Without,
     // it shortens as slowly as settleLead lets any wait shorten.
     function limit(base, cut = true) {
-      baseLeadMs = base;
+      nominalLeadMs = baseLeadMs = base;
       maxLeadMs = base + inputPeriodMs;
       leadMs = Math.max(baseLeadMs, cut ? Math.min(maxLeadMs, leadMs) : leadMs);
       // Deadlines moved: a waiting producer and the next write go by the new ones.
@@ -399,9 +439,12 @@
     function setInputFps(fpsIn) {
       if (closed || !Number.isFinite(fpsIn) || fpsIn <= 0) return;
       const first = !cadenceSet, before = first || fpsIn === inputRate ? null : periods();
+      const sameTrackRate = !first && fixedCapacity == null && Math.abs(fpsIn / inputRate - 1) < 0.002;
       cadenceSet = true;
       inputRate = fpsIn;
       const base = periods();
+      // A refinement of the same nominal rate must not undo fitQueue and block the producer again.
+      if (sameTrackRate && baseLeadMs < nominalLeadMs) return;
       // Frames of another cadence are ready at other times: measure again.
       if (first || (before !== null && Math.abs(base - before) > 2)) {
         slowest = [];

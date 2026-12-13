@@ -285,6 +285,87 @@ test('high-rate sources retain the shorter 45 ms deadline budget', async () => {
   sink.close();
 });
 
+// Like Playback, finish the current pair in order and keep only one newer original.
+// Even an immediate writer and free inference lose pairs if the wait fills the three
+// surfaces for longer than that pending original can stay in the producer.
+async function pace4K(delay, {hz = 240, steps = 2, speedUp = true, passThrough = false} = {}) {
+  const media = ms => 10000 + ms + (speedUp ? Math.min(4000, Math.max(0, ms - 1000)) : 0);
+  const fps = 60 * steps;
+  const f = fixture({width: 3840, height: 2160, fps, inputFps: 60, source: media,
+    immediateWrites: true, animationFrames: true});
+  const sink = await f.create('lowLatency');
+  let next = 0, pending = null, previous = null, work = null, lost = 0;
+  async function drain() {
+    while (pending !== null) {
+      const n = pending;
+      pending = null;
+      const originalsOnly = passThrough && f.now >= 1000 && f.now < 5000;
+      const first = !originalsOnly && previous !== null && n === previous + 1 ? steps * previous + 1 : steps * n;
+      for (let tick = first; tick <= steps * n; tick++) {
+        const ts = 10000000 + Math.round(tick * 1e6 / fps);
+        if (sink.canWrite(ts) || await sink.waitForSlot(ts)) sink.write({}, ts);
+      }
+      previous = n;
+    }
+  }
+  const base = [];
+  for (let refresh = 0; refresh < 6 * hz; refresh++) {
+    const now = refresh * 1000 / hz;
+    f.tick(now - f.now);
+    if (speedUp && (now === 1000 || now === 5000)) sink.setPlaybackRate(now === 1000 ? 2 : 1);
+    if (now === 2000) sink.setInputFps(60); // The same cadence should keep the fit.
+    if (media(now - delay(now)) >= 10000 + next * 1000 / 60 - 1e-6) {
+      if (pending !== null && now > 1500 && now < 5000) lost++;
+      pending = next++;
+      work ??= drain().finally(() => { work = null; });
+    }
+    f.refresh();
+    await settle();
+    assert(sink.stats().queue <= 3);
+    base.push(sink.stats().baseLeadMs);
+  }
+  sink.close();
+  await work;
+  assert(f.frames.every(frame => frame.closed));
+  return {lost, base, count: (from, to) => f.writtenAt.filter(t => t >= from && t < to).length};
+}
+
+test('4K direct output leaves room for the next original at 2x without retaining more surfaces', async () => {
+  for (const delay of [0, 25]) {
+    const {lost, base, count} = await pace4K(() => delay);
+    assert.equal(lost, 0, 'the pending original was overwritten at 2x');
+    assert.equal(base[200], 45);
+    assert.equal(base.at(-1), 45);
+    if (delay === 25) assert(base.every(ms => ms === 45));
+    assert(count(1500, 5000) >= 838, 'all but two of 840 frames written at 2x');
+  }
+});
+
+test('4K direct output recovers when source frames start arriving later than the shortened wait', async () => {
+  for (const ramp of [0, 500]) {
+    const {base, count} = await pace4K(now => now < 2000 ? 0 : ramp ? 32 * Math.min(1, (now - 2000) / ramp) : 32);
+    assert(base[450] < 30, 'the queue shortened its wait at 2x');
+    for (let t = 2500; t < 5000; t += 500) {
+      assert(count(t, t + 500) >= 118, `${count(t, t + 500)} frames at ${t} ms after a ${ramp} ms ramp`);
+    }
+    assert(count(5500, 6000) >= 59, 'normal playback resumes');
+  }
+});
+
+test('4K direct output keeps every original at 120 Hz during 2x pass-through', async () => {
+  for (const delay of [5, 10]) {
+    const {count} = await pace4K(() => delay, {hz: 120, passThrough: true});
+    assert.equal(count(1500, 3000), 180);
+  }
+});
+
+test('4K direct output keeps a steady 60 to 180 FPS cadence on a 180 Hz display', async () => {
+  for (const delay of [0, 4]) {
+    const {count} = await pace4K(() => delay, {hz: 180, steps: 3, speedUp: false});
+    assert.equal(count(1000, 5000), 720);
+  }
+});
+
 test('the default is compatibility, and unavailable direct output reports why it fell back', async () => {
   const f = fixture();
   f.context.MediaStreamTrackGenerator = undefined;

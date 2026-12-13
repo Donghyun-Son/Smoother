@@ -7,11 +7,12 @@ const {runInNewContext} = require('node:vm');
 const {text} = require('./text.cjs');
 const source = readFileSync(join(__dirname, '../engine/vfg.js'), 'utf8');
 
-function setup({supported = true, validationError = null, delayedRelease = false} = {}) {
+function setup({supported = true, validationError = null, delayedRelease = false, timer} = {}) {
   const copies = [], calls = [], captures = [], releases = [], loads = [];
   const textures = [], pairs = [], formats = [], targets = [], forgotten = [];
   let lost, uncaptured, complete, waiting, release, held, resume, clock = 0, submits = 0, waits = 0;
   const scope = {
+    SmootherGpuTimer: timer,
     SmootherText: text(), Float16Array, performance: {now: () => clock}, GPUTextureUsage: {TEXTURE_BINDING: 1, COPY_DST: 2, RENDER_ATTACHMENT: 4, STORAGE_BINDING: 8},
     SmootherModelClient: {async load(id) { loads.push(id); return {id}; }},
     OffscreenCanvas: class {
@@ -26,9 +27,10 @@ function setup({supported = true, validationError = null, delayedRelease = false
       close() { this.closed = true; }
     },
     navigator: {gpu: {getPreferredCanvasFormat: () => 'bgra8unorm', requestAdapter: async () => ({
-      limits: {maxTextureDimension2D: 8192}, features: new Set(supported ? ['shader-f16'] : []),
-      async requestDevice({requiredFeatures}) {
-        assert.deepEqual([...requiredFeatures], ['shader-f16']);
+      limits: {maxTextureDimension2D: 16384}, features: new Set(supported ? ['shader-f16'] : []),
+      async requestDevice(options) {
+        assert(!('requiredLimits' in options));
+        assert.deepEqual([...options.requiredFeatures], ['shader-f16']);
         return device;
       }
     })}}
@@ -40,6 +42,7 @@ function setup({supported = true, validationError = null, delayedRelease = false
     return made;
   }
   const device = {
+    limits: {maxTextureDimension2D: 8192, maxStorageBufferBindingSize: 128 * 1024 ** 2},
     lost: new Promise(resolve => { lost = resolve; }),
     addEventListener(_, fn) { uncaptured = fn; },
     removeEventListener(_, fn) { assert.equal(fn, uncaptured); },
@@ -90,7 +93,7 @@ function setup({supported = true, validationError = null, delayedRelease = false
   scope.SmootherVfgSmall = backend('vfg-small');
   scope.SmootherVfgHigh = backend('vfg-high');
   runInNewContext(source, scope);
-  return {create: id => scope.SmootherVfgEngine.create(1920, 1080, id), copies, calls, captures, loads, releases,
+  return {create: (id, w = 1920, h = 1080) => scope.SmootherVfgEngine.create(w, h, id), copies, calls, captures, loads, releases,
     device, textures, pairs, formats, targets, forgotten, submits: () => submits, waits: () => waits,
     error() { uncaptured(); }, lose() { lost(); }, release() { release(); }, at(ms) { clock = ms; },
     stall() { waiting = new Promise(resolve => { complete = resolve; }); }, complete() { complete(); },
@@ -133,6 +136,59 @@ test('unsupported hardware never reads the model and setup failures dispose part
   const fail = setup({validationError: Error('invalid shader')});
   await assert.rejects(fail.create('vfg-small'), /invalid shader/);
   assert.deepEqual(fail.releases, ['context', 'pipeline', 'device']);
+});
+
+test('VFG distinguishes adapter, device and Small workspace size limits from missing FP16', async () => {
+  for (const id of ['vfg-small', 'vfg-high']) {
+    const s = setup({delayedRelease: id === 'vfg-high'});
+    await assert.rejects(s.create(id, 1920, 17000), {code: 'size'});
+    assert.deepEqual(s.loads, []);
+    await assert.rejects(s.create(id, 9000, 1080), {code: 'size'});
+    assert.deepEqual(s.textures, []);
+    assert.deepEqual(s.releases, id === 'vfg-high' ? ['pipeline'] : ['device']);
+    if (id === 'vfg-high') s.release();
+  }
+  const small = setup();
+  small.device.limits.maxTextureDimension2D = 16384;
+  await assert.rejects(small.create('vfg-small', 16000, 540), {code: 'size'});
+  assert.deepEqual(small.textures, []);
+  const s = setup();
+  // 4K scales to 960 by 540 with a 16-pixel alignment border.
+  s.device.limits.maxStorageBufferBindingSize = 960 * 544 * 16;
+  (await s.create('vfg-small', 2160, 3840)).close();
+});
+
+test('a failed VFG setup releases its profiling timer, including on the shared High device', async () => {
+  for (const id of ['vfg-small', 'vfg-high']) {
+    let closed = 0;
+    const timer = {features: (_, features) => features, create: () => ({close() { closed++; }})};
+    const s = setup({validationError: Error('invalid shader'), delayedRelease: id === 'vfg-high', timer});
+    await assert.rejects(s.create(id), /invalid shader/);
+    assert.equal(closed, 1);
+    if (id === 'vfg-high') s.release();
+  }
+});
+
+test('closing High waits for a pending encode before freeing the runtime', async () => {
+  for (const gpu of [true, false]) {
+    const s = setup({delayedRelease: true}), engine = await s.create('vfg-high');
+    s.hold();
+    if (gpu) engine.gpu.createRing(2);
+    const pending = gpu ? engine.gpu.interpolate(0, 1, .5, {}, 'bgra8unorm')
+      : engine.interpolate(frame(), frame(), 1, .5);
+    await new Promise(setImmediate);
+    assert.equal(s.calls.length, 1);
+    if (gpu) engine.gpu.release();
+    engine.close();
+    engine.close();
+    assert.equal(engine.reusable, false);
+    assert(!s.releases.includes('pipeline'));
+    s.resume();
+    await assert.rejects(pending);
+    assert.equal(s.submits(), 0);
+    assert.deepEqual(s.releases, ['context', 'pipeline']);
+    s.release();
+  }
 });
 
 test('VFG checks sizes and fractions, keeps two frames on the GPU, and stops after a loss', async () => {

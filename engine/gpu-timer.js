@@ -20,13 +20,28 @@
     if (!always && !enabled()) return null;
     const totals = {count: 0, encodeMs: 0, waitMs: 0, gpuCount: 0, gpuMs: 0};
     const slots = 4;
-    let querySet = null, resolve = null, reads = [];
-    if (device.features?.has('timestamp-query')) {
-      querySet = device.createQuerySet({type: 'timestamp', count: 2 * slots});
-      // Each resolve has to start on a 256-byte boundary.
-      resolve = device.createBuffer({size: 256 * slots, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC});
-      reads = Array.from({length: slots}, () => ({busy: false,
-        buffer: device.createBuffer({size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST})}));
+    const reads = [];
+    let querySet = null, resolve = null, closed = false;
+    function close() {
+      if (closed) return;
+      closed = true;
+      querySet?.destroy();
+      resolve?.destroy();
+      for (const read of reads) read.buffer.destroy();
+    }
+    try {
+      if (device.features?.has('timestamp-query')) {
+        querySet = device.createQuerySet({type: 'timestamp', count: 2 * slots});
+        // Each resolve has to start on a 256-byte boundary.
+        resolve = device.createBuffer({size: 256 * slots, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC});
+        for (let i = 0; i < slots; i++) {
+          reads.push({busy: false,
+            buffer: device.createBuffer({size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST})});
+        }
+      }
+    } catch (error) {
+      close();
+      throw error;
     }
     let next = 0;
     function mark(encoder, index, end) {
@@ -34,27 +49,30 @@
       encoder.beginComputePass({timestampWrites: writes}).end();
     }
     return {
+      close,
       start() {
+        if (closed) return null;
         const call = {started: performance.now(), submitted: null, slot: -1, finished: false};
         if (querySet && !reads[next].busy) {
           call.slot = next;
-          next = (next + 1) % slots;
-          reads[call.slot].busy = true;
           const encoder = device.createCommandEncoder();
           mark(encoder, 2 * call.slot, false);
           device.queue.submit([encoder.finish()]);
+          reads[call.slot].busy = true;
+          next = (next + 1) % slots;
         }
         return call;
       },
       // Close the span in the encoder of the final submit.
       stop(call, encoder) {
-        if (call.slot < 0) return;
+        if (closed || call.slot < 0) return;
         mark(encoder, 2 * call.slot + 1, true);
         encoder.resolveQuerySet(querySet, 2 * call.slot, 2, resolve, 256 * call.slot);
         encoder.copyBufferToBuffer(resolve, 256 * call.slot, reads[call.slot].buffer, 0, 16);
       },
       submitted(call) { call.submitted = performance.now(); },
       done(call) {
+        if (closed) return;
         const now = performance.now();
         call.finished = true;
         totals.count++;
@@ -63,6 +81,7 @@
         if (call.slot < 0) return;
         const read = reads[call.slot];
         read.buffer.mapAsync(GPUMapMode.READ).then(() => {
+          if (closed) return;
           const [begin, end] = new BigUint64Array(read.buffer.getMappedRange());
           read.buffer.unmap();
           read.busy = false;

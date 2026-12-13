@@ -134,9 +134,14 @@
   async function create(adapter, width, height, model) {
     const {width: w, height: h} = model;
     const grid = geometry(width, height, w, h);
-    if (16 * w * h > adapter.limits.maxStorageBufferBindingSize) {
-      throw Object.assign(Error('VFG High graph exceeds device limits'), {code: 'size'});
+    function checkSize({limits}) {
+      const bytes = 16 * w * h; // Flow and the largest backbone outputs.
+      if (bytes > limits.maxStorageBufferBindingSize || bytes > limits.maxBufferSize ||
+          Math.max(width, height) > limits.maxTextureDimension2D) {
+        throw Object.assign(Error('VFG High graph exceeds device limits'), {code: 'size'});
+      }
     }
+    checkSize(adapter);
     const ort = await loadRuntime();
     let device;
     const sessions = [], buffers = [], tensors = [];
@@ -179,6 +184,7 @@
       const backbone = await open(model.backbone, ['imgs_pad'], names);
       device = ort.env.webgpu.device;
       if (!device?.features.has('shader-f16')) throw Object.assign(Error('WebGPU FP16 unavailable'), {code: 'unsupported'});
+      checkSize(device);
       const head = await open(model.flow, ['imgs_pad', ...names, 'timestep'], ['flow', 'mask']);
       if (device !== ort.env.webgpu.device) throw Error('VFG High sessions must share the same GPU device');
       const imgs = tensor([2, 3, h, w]);
@@ -232,17 +238,19 @@
       }
       return {
         device,
-        async encode(encoder, prev, curr, out, fraction, samePair) {
+        async encode(encoder, prev, curr, out, fraction, samePair, checkActive) {
           const [inputGroup, cutGroup, drawGroup] = bindings(prev, curr, out);
           if (!samePair) {
             const first = device.createCommandEncoder();
             dispatch(first, pack, inputGroup, w / 8, h / 8);
             device.queue.submit([first.finish()]);
             await backbone.run({imgs_pad: imgs}, features);
+            checkActive?.();
           }
           const time = new ort.Tensor('float16', new Float16Array([fraction]), [1, 1, 1, 1]);
           try { await head.run({imgs_pad: imgs, ...features, timestep: time}, maps); }
           finally { time.dispose(); }
+          checkActive?.();
           dispatch(encoder, check, cutGroup);
           dispatch(encoder, draw, drawGroup, Math.ceil(width / 8), Math.ceil(height / 8));
         },
