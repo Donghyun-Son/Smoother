@@ -36,6 +36,7 @@ const {createServer} = require('node:http');
 const {resolve, join, dirname, basename} = require('node:path');
 const {tmpdir} = require('node:os');
 const {setTimeout: delay} = require('node:timers/promises');
+const {outputCounts} = require('./ratechange-frames.cjs');
 
 // ---------------------------------------------------------------------------------------------
 // The schedule. Each step sets playbackRate (when it differs from the current rate) and holds
@@ -413,7 +414,7 @@ function analyse({env, clip, changes, statuses, finalStatus, probe, end, index})
     const shown = probe.outputFrames.filter(row => row[0] >= t && row[0] < dropWindowEnd && visibleAt(row[0]));
     let skipped = 0, repeated = 0, skippedFrames = 0;
     for (let k = 1; k < shown.length; k++) {
-      if (shown[k][6] !== shown[k - 1][6]) continue;
+      if (shown[k][6] !== shown[k - 1][6] || shown[k][3] - shown[k - 1][3] !== 1) continue;
       const step = shown[k][2] - shown[k - 1][2];
       if (step <= 0) repeated++;
       else if (nominalUs && step > 1.5 * nominalUs) { skipped++; skippedFrames += Math.round(step / nominalUs) - 1; }
@@ -463,7 +464,7 @@ function analyse({env, clip, changes, statuses, finalStatus, probe, end, index})
   const segments = bounds.slice(0, -1).map((from, i) => {
     const to = bounds[i + 1], seconds = (to - from) / 1000;
     const rate = i === 0 ? changes[0].from : changes[i - 1].to;
-    const outputs = probe.outputFrames.filter(row => row[0] >= from && row[0] < to);
+    const output = outputCounts(probe.outputFrames, samples, from, to);
     const written = probe.writes.filter(row => row[0] >= from && row[0] < to);
     let overlayMs = 0, state = visibleAt(from), cursor = from;
     for (const e of [...overlayEvents.filter(e => e.t >= from && e.t < to), {t: to, visible: state}]) {
@@ -472,8 +473,12 @@ function analyse({env, clip, changes, statuses, finalStatus, probe, end, index})
     }
     return {rate, fromMs: round(from), seconds: round(seconds, 2),
       pictureFps: round(updates.filter(u => u >= from && u < to).length / seconds),
-      outputFps: round(outputs.length / seconds),
-      generatedFps: round(outputs.filter(row => row[4]).length / seconds),
+      outputFps: round(output.presented / seconds),
+      outputCallbackFps: round(output.callbacks / seconds),
+      // Keep the old generatedFps field for comparisons. It counts tagged callbacks
+      // only and cannot identify the frames that reached composition between them.
+      generatedFps: round(output.tagged / seconds),
+      generatedDrawnFps: output.interpolatedDraws === null ? null : round(output.interpolatedDraws / seconds),
       writtenFps: round(written.length / seconds), generatedWrittenFps: round(written.filter(row => row[1]).length / seconds),
       overlayShare: round(overlayMs / (to - from), 3),
       expectedFps: expectedPeriod(rate) ? round(1000 / expectedPeriod(rate)) : null};
@@ -574,8 +579,8 @@ function printRun(run) {
       pad(c.lagBeforeMs, 8) + ' /' + pad(c.lagAfterMs, 6));
   }
   const t = run.totals, f = run.final;
-  console.error(`  segments (rate: picture fps / generated presented fps / generated written fps / overlay share): ` +
-    run.segments.map(s => `${s.rate}x ${s.pictureFps}/${s.generatedFps}/${s.generatedWrittenFps}/${s.overlayShare}`).join(', '));
+  console.error(`  segments (rate: picture fps / output fps / output callbacks per second / interpolated draws per second / overlay share): ` +
+    run.segments.map(s => `${s.rate}x ${s.pictureFps}/${s.outputFps}/${s.outputCallbackFps}/${s.generatedDrawnFps ?? '-'}/${s.overlayShare}`).join(', '));
   console.error(`  totals: session rebuilds ${t.sessionRebuilds}, engine rebuilds ${t.engineRebuilds}, outputs ${t.outputsCreated}, ` +
     `engines ${t.enginesCreated}, devices ${t.devicesRequested}, output dropped ${t.outputDropped}/${t.outputSubmitted}, ` +
     `source dropped ${t.sourceDropped}/${t.sourceTotal}`);

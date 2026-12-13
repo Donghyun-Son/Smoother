@@ -140,13 +140,22 @@
     // The extension intentionally hides its decoding source while its sibling shows the result.
     const decoding = video.hasAttribute('data-yt-rife-decoding');
     if (!video.checkVisibility({opacityProperty: !decoding, visibilityProperty: true})) return 0;
+    if (decoding) {
+      // The output shares this source's ancestors. Their opacity still matters when a
+      // carousel hides the whole player. A slot or display:contents parent has no box.
+      let parent = parentAcrossRoots(video);
+      while (parent && !parent.checkVisibility({opacityProperty: true})) {
+        if (getComputedStyle(parent).display !== 'contents') return 0;
+        parent = parentAcrossRoots(parent);
+      }
+    }
     const entry = intersections.get(video);
     if (entry && !entry.isIntersecting) return 0;
     const box = video.getBoundingClientRect();
     const width = Math.max(0, Math.min(innerWidth, box.right) - Math.max(0, box.left));
     const height = Math.max(0, Math.min(innerHeight, box.bottom) - Math.max(0, box.top));
-    // IO may keep its old coordinates while a fully visible player moves.
-    const rect = entry?.intersectionRect;
+    // A fully visible player can grow from 0 × 0 without crossing an IO threshold.
+    const rect = entry?.intersectionRatio === 1 ? null : entry?.intersectionRect;
     return Math.min(width, rect?.width ?? width) * Math.min(height, rect?.height ?? height);
   }
 

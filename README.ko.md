@@ -56,9 +56,13 @@ node tests/ratechange.cjs <오디오 트랙이 있는 MP4 파일> <Chrome for Te
 
 재생 속도 테스트는 사이트의 길게 눌러 2배속 재생을 흉내 냅니다. 페이지가 `playbackRate`를 1에서 2로 바꿨다가 되돌리는 동작을 길게 누르기와 짧은 반복으로 실행합니다. 변경마다 세션을 다시 만들었는지, 원래 영상이 보인 시간, 화면 갱신 사이의 가장 긴 공백, 보간 프레임이 돌아온 시점을 기록합니다. 영상은 63초 이상이어야 하고, 2배속을 36초 동안 유지하는 `SMOOTHER_RATECHANGE_SCHEDULE=longhold`에는 95초 이상이 필요합니다. 다른 확장 프로그램 폴더(예: 이전 커밋을 `git archive`로 푼 폴더)를 지정하면 그 버전을 측정합니다. `SMOOTHER_BENCH_HEADED`와 `SMOOTHER_BENCH_MODES`는 벤치마크와 같으며 기본 출력 방식은 GPU 스트림입니다. `SMOOTHER_RATECHANGE_REPEAT`는 측정을 반복하고, `SMOOTHER_RATECHANGE_OUT`은 JSON을 파일로 저장하며, `SMOOTHER_RATECHANGE_RAW=1`은 프레임 기록을 더하고, `SMOOTHER_RATECHANGE_CONSOLE_CHECK=1`은 끝에 일부러 오류를 기록해 오류가 수집되는지 보여 줍니다.
 
+배속 테스트의 `outputFps`는 브라우저의 합성 프레임 카운터를 사용합니다. `outputCallbackFps`는 초당 콜백 횟수입니다. GPU 스트림에서 `generatedWrittenFps`는 대기열이 받은 보간본, `generatedDrawnFps`는 캔버스에 그린 보간본을 셉니다. `generatedFps`는 보간본으로 추정한 콜백만 세므로 실제 표시율을 구하는 데 사용할 수 없습니다.
+
 ```bash
 node tests/static-overlay.cjs <Chrome for Testing 실행 파일> [기준 git ref, 기본값 dev]
 ```
+
+재생 제어나 자원 관리만 수정했다면 변경 전 커밋을 기준으로 지정하고 `SMOOTHER_OVERLAY_EXPECT_IDENTICAL=1`을 설정해 모든 보간 결과가 픽셀 단위로 같은지 확인할 수 있습니다.
 
 정지 자막 테스트는 ffmpeg로 120fps 1080p 클립을 만듭니다. 움직이는 배경 위에 영상에 박힌 자막·로고·캡션을 얹은 클립, 자막 없이 배경만 움직이는 클립, 정지 배경 위로 물체가 지나가는 클립입니다. 4프레임마다 하나를 입력으로 써서 30fps 영상처럼 보간하고, 그 사이의 실제 프레임과 비교한 PSNR을 영역별로 기준 버전과 현재 작업 트리에 대해 보고합니다. 원본 두 장과 그 사이 세 장을 나란히 놓은 비교 이미지도 남깁니다. ffmpeg와 한국어 글꼴(Windows의 맑은 고딕, 또는 `SMOOTHER_OVERLAY_FONT`·`SMOOTHER_OVERLAY_FONT_THIN`)이 필요합니다. `SMOOTHER_OVERLAY_DIR`은 클립과 결과를 둘 폴더, `SMOOTHER_OVERLAY_BACKGROUND`는 프랙털 대신 쓸 배경 이미지, `SMOOTHER_OVERLAY_CRF`는 x264 품질(기본 20)입니다.
 

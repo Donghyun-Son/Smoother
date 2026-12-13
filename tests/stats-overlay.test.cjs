@@ -259,7 +259,7 @@ test('update fills the rows, writes only changed text, and hides rows without da
     statsStatus: 'effectActive',
     statsScreen: 'statsScreenVideo',
     statsPicture: 'statsPictureInterpolated',
-    statsFrameRate: '23.98 → 48 fps · statsTarget(47.95) · ×2 · statsSpeed(1.5)',
+    statsFrameRate: '23.98 → 48 fps · statsTarget(71.93) · ×2 · statsSpeed(1.5)',
     statsDisplay: '240 Hz',
     statsResolution: '1920 × 1080 · statsShown(3840 × 2160) · statsModelInput(1920 × 1088) · statsFlowLevel(1,3)',
     statsModel: 'Practical-RIFE v4.25 · WebGPU · FP16',

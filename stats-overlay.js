@@ -189,11 +189,13 @@ dd[data-state="off"] { color: #fdd663; }
 
       const input = finite(s.inputFps) && s.inputFps > 0 ? number(s.inputFps, 2) : '';
       const output = finite(s.outputFps) && s.outputFps >= 0 ? number(s.outputFps, 1) : '';
+      // The target is per media second. Compare it with output measured per wall second.
+      const speed = finite(s.playbackRate) && s.playbackRate > 0 ? s.playbackRate : 1;
       write('rate', tight([
         input && output ? input + ' → ' + output + ' fps' : (input || output) && (input || output) + ' fps',
-        !s.passThrough && finite(s.targetFps) && s.targetFps > 0 && t('statsTarget', number(s.targetFps, 2)),
+        !s.passThrough && finite(s.targetFps) && s.targetFps > 0 && t('statsTarget', number(s.targetFps * speed, 2)),
         Number.isInteger(s.steps) && s.steps > 0 && '×' + s.steps,
-        finite(s.playbackRate) && s.playbackRate > 0 && s.playbackRate !== 1 && t('statsSpeed', number(s.playbackRate, 2)),
+        speed !== 1 && t('statsSpeed', number(speed, 2)),
         s.passThrough && t('statsPassThrough')]));
 
       write('display', finite(s.refreshHz) && s.refreshHz > 0 ? glue(number(s.refreshHz, 2) + ' Hz') : '');

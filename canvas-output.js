@@ -38,6 +38,7 @@
     }
     const device = frames.device;
     let context, pipeline, sampler, captured = null, track = null, shownCallback = null, presented = 0, lagMs = null;
+    let interpolatedDraws = 0;
     // Recent drawings, to tell which one a frame of the video showed.
     const drawn = [];
     const groups = new WeakMap();
@@ -77,6 +78,7 @@
       pass.end();
       device.queue.submit([encoder.finish()]);
       track.requestFrame();
+      if (frame.prepare) interpolatedDraws++;
       drawn.push({now: performance.now(), pts: frame.timestamp, sourceMs: sourceVideo.currentTime * 1000,
         rate: paced.playbackRate});
       if (drawn.length > 32) drawn.shift();
@@ -116,7 +118,7 @@
       video.play().catch(error => paced.fail(error));
     } catch (error) { paced.close(); throw error; }
     function stats() {
-      return {outputMode: 'canvasVideo', outputFallback: null, codec: 'WebGPU', ...paced.stats(), presented, lagMs};
+      return {outputMode: 'canvasVideo', outputFallback: null, codec: 'WebGPU', ...paced.stats(), presented, interpolatedDraws, lagMs};
     }
     // The stream plays as it is drawn: the <video> stays at rate 1 at any source rate.
     const {canWrite, write, close, setInputFps, setPlaybackRate, waitForSlot} = paced;

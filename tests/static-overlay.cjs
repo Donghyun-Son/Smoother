@@ -10,6 +10,7 @@
 // SMOOTHER_OVERLAY_BACKGROUND pans over an image of your own instead of the fractal.
 // SMOOTHER_OVERLAY_CRF sets the x264 quality, 20 by default; streaming sites look nearer 26-30.
 // SMOOTHER_OVERLAY_CANDIDATE tries an adapter file of your own instead of the working tree's.
+// SMOOTHER_OVERLAY_EXPECT_IDENTICAL=1 fails on any changed output pixel (for lifecycle fixes).
 // The report gives PSNR in dB by region: text is the overlays and 3 pixels around them, near
 // the ring out to 12 pixels, moving whatever changed between the truth and either input.
 // Regions ending in "change" come from the window where the subtitle changes.
@@ -96,7 +97,7 @@ function prepare(dir) {
 }
 
 // Runs in the extension page. BaseEngine and NewEngine are the two adapters.
-async function measure({url, clip, starts, change, stripStart, width, height, masked, boxes}) {
+async function measure({url, clip, starts, change, stripStart, width, height, masked, boxes, expectIdentical}) {
   const fetchBytes = async (kind, n) => new Uint8Array(await (await fetch(`${url}/${kind}/${n}`)).arrayBuffer());
   const videoFrame = (bytes, n) => new VideoFrame(bytes, {format: 'RGBA', codedWidth: width, codedHeight: height, timestamp: n * 8333});
   const pixels = width * height;
@@ -158,10 +159,17 @@ async function measure({url, clip, starts, change, stripStart, width, height, ma
           }
           const moving = dilate(motion, 2);
           if (text) for (let p = 0; p < pixels; p++) if (text[p]) moving[p] = 0;
+          let reference;
           for (const [name, engine] of Object.entries(engines)) {
             const frame = await engine.interpolate(frameA, frameB, (s + k) * 8333, fraction);
             const got = new Uint8Array(pixels * 4);
             try { await frame.copyTo(got, {format: 'RGBA', colorSpace: 'srgb'}); } finally { frame.close(); }
+            if (expectIdentical) {
+              if (name === 'baseline') reference = got;
+              else for (let i = 0; i < got.length; i++) {
+                if (got[i] !== reference[i]) throw Error(`${clip} frame ${s + k} changed at byte ${i}`);
+              }
+            }
             const region = s === change - 4 ? 'change' : '';
             add(name, 'all' + region, got, truth);
             add(name, 'moving' + region, got, truth, moving);
@@ -216,13 +224,13 @@ async function measure({url, clip, starts, change, stripStart, width, height, ma
   return {table, strips};
 }
 
-// GPU time of one interpolation of an encoded pair, at 1080p and at 4K, alternating the engines.
+// Three timesteps per pair. Advance the originals so the per-pair history work is included.
 async function timing({url, width, height}) {
   const bytes = async n => new Uint8Array(await (await fetch(`${url}/pan/${n}`)).arrayBuffer());
   const results = {};
   for (const [w, h] of [[width, height], [3840, 2160]]) {
     const frames = [];
-    for (const n of [112, 116]) {
+    for (const n of [108, 112, 116]) {
       const source = new VideoFrame(await bytes(n), {format: 'RGBA', codedWidth: width, codedHeight: height, timestamp: n * 8333});
       const canvas = new OffscreenCanvas(w, h);
       canvas.getContext('2d').drawImage(source, 0, 0, w, h);
@@ -234,7 +242,10 @@ async function timing({url, width, height}) {
       const engine = await (name === 'baseline' ? BaseEngine : NewEngine).create(w, h);
       try {
         const run = async count => {
-          for (let i = 0; i < count; i++) (await engine.interpolate(frames[0], frames[1], i, [.25, .5, .75][i % 3])).close();
+          for (let i = 0; i < count; i++) {
+            const pair = Math.floor(i / 3) % frames.length;
+            (await engine.interpolate(frames[pair], frames[(pair + 1) % frames.length], i, [.25, .5, .75][i % 3])).close();
+          }
         };
         await run(15);
         await new Promise(done => setTimeout(done, 200));
@@ -291,12 +302,16 @@ async function main() {
     if (candidate) await page.evaluate(readFileSync(candidate, 'utf8'));
     else await page.addScriptTag({url: 'engine/adapter.js'});
     await page.evaluate(() => { globalThis.NewEngine = YTRifeEngine; });
-    const report = {baseline: baselineRef};
+    const expectIdentical = process.env.SMOOTHER_OVERLAY_EXPECT_IDENTICAL === '1';
+    if (!candidate && baseline.trim() === readFileSync(join(root, 'engine', 'adapter.js'), 'utf8').replaceAll('\r\n', '\n').trim()) {
+      console.warn('The baseline and working adapters are identical. Pass a different git ref to compare changes.');
+    }
+    const report = {baseline: baselineRef, expectIdentical};
     // Around the thin bar and the square of the objects clip, where they are at stripStart.
     const boxes = {objects: [['bar', {x: 150, y: 360, w: 420, h: 360}], ['square', {x: 640, y: 380, w: 300, h: 200}]]};
     for (const clip of ['subtitles', 'pan', 'objects']) {
       const {table, strips} = await page.evaluate(measure,
-        {url, clip, starts, change, stripStart, width, height, masked: clip === 'subtitles', boxes: boxes[clip] ?? []});
+        {url, clip, starts, change, stripStart, width, height, masked: clip === 'subtitles', boxes: boxes[clip] ?? [], expectIdentical});
       report[clip] = table;
       for (const [name, base64] of Object.entries(strips)) {
         const file = join(dir, `strip-${name}.png`);

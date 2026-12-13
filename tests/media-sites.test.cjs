@@ -40,10 +40,10 @@ function discoveryPage() {
     getRootNode() { return this.root; }
     get shadowRoot() { hostChecks++; return null; }
     matches() { return false; }
+    checkVisibility({opacityProperty}) { return this.display !== 'contents' && (!opacityProperty || !this.transparent); }
   }
   class HTMLVideoElement extends HTMLElement {
     hasAttribute() { return false; }
-    checkVisibility() { return true; }
     getBoundingClientRect() { return {left: 0, top: 0, right: 100, bottom: 100}; }
   }
   const context = {
@@ -59,7 +59,7 @@ function discoveryPage() {
       constructor(callback) { geometry.push(entries => callback(entries, this)); }
       observe() {} unobserve() {} disconnect() {}
     },
-    AbortController, setTimeout() {}, clearTimeout() {}
+    AbortController, setTimeout() {}, clearTimeout() {}, getComputedStyle: element => ({display: element.display})
   };
   runInNewContext(readFileSync(join(__dirname, '..', 'media-sites.js'), 'utf8'), context);
   return {document, HTMLElement, HTMLVideoElement, mutations, geometry, listeners,
@@ -135,6 +135,44 @@ test('the video the user picked stays picked while the page is hidden, but not a
   assert.equal(discovery.findVideo(), small);
   discovery.disconnect();
   assert.equal(discovery.findVideo(), large);
+});
+
+test('a fully intersecting video can grow from zero without another intersection entry', () => {
+  const {document, HTMLVideoElement, geometry, discovery} = discoveryPage();
+  const video = new HTMLVideoElement('video', document);
+  let size = 0;
+  video.getBoundingClientRect = () => ({left: 0, top: 0, right: size, bottom: size, width: size, height: size});
+  assert.equal(discovery.findVideo(), null);
+  const observed = video.getBoundingClientRect();
+  geometry[0]([{target: video, isIntersecting: true, intersectionRatio: 1,
+    boundingClientRect: observed, intersectionRect: observed}]);
+  size = 300;
+  assert.equal(discovery.findVideo(), video);
+  const thumbnail = new HTMLVideoElement('video', document);
+  discovery.disconnect();
+  size = 40;
+  assert.equal(discovery.findVideo(), thumbnail);
+  const small = video.getBoundingClientRect();
+  geometry[1]([{target: video, isIntersecting: true, intersectionRatio: 1,
+    boundingClientRect: small, intersectionRect: small}]);
+  size = 300;
+  assert.equal(discovery.findVideo(), video);
+});
+
+test('only the decoding source itself may be transparent, including across display:contents', () => {
+  const {document, HTMLElement, HTMLVideoElement, discovery} = discoveryPage();
+  const slide = new HTMLElement('div', document);
+  const wrapper = new HTMLElement('span', slide);
+  wrapper.display = 'contents';
+  const source = new HTMLVideoElement('video', wrapper);
+  source.transparent = true;
+  source.hasAttribute = key => key === 'data-yt-rife-decoding';
+  const other = new HTMLVideoElement('video', document);
+  assert.equal(discovery.findVideo(), source);
+  slide.transparent = true;
+  assert.equal(discovery.findVideo(), other);
+  slide.transparent = false;
+  assert.equal(discovery.findVideo(), source);
 });
 
 test('discovery after disconnect uses current layout until its new intersection report arrives', () => {

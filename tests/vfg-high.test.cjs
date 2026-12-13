@@ -189,6 +189,31 @@ test('High rejects incompatible shapes and device limits without opening any ses
   normal.checkCleanup();
 });
 
+test('High checks the runtime device limit before opening the head or allocating tensors', async () => {
+  const s = setup();
+  const open = s.ort.InferenceSession.create;
+  s.ort.InferenceSession.create = async (...args) => {
+    const session = await open(...args);
+    s.ort.env.webgpu.device.limits = {maxStorageBufferBindingSize: 16 * model.width * model.height - 1};
+    return session;
+  };
+  await assert.rejects(s.create(), {code: 'size'});
+  assert.equal(s.sessions.length, 1);
+  assert.equal(s.buffers.length, 0);
+  s.checkCleanup();
+});
+
+test('High checks cancellation after each async inference before starting the next stage', async () => {
+  for (const stage of ['backbone', 'flow']) {
+    const s = setup(), pipeline = await s.create();
+    const check = () => { if (s.calls.at(-1) === stage) throw Error('cancelled'); };
+    await assert.rejects(pipeline.encode(s.encoder(), {}, {}, {}, 0.5, false, check), /cancelled/);
+    assert.equal(s.calls.at(-1), stage);
+    await pipeline.destroy();
+    s.checkCleanup();
+  }
+});
+
 test('High releases partially created sessions and buffers on invalid graphs and failed shader creation', async () => {
   for (const fail of ['head-open', 'wrong-names', 'compose']) {
     const s = setup({fail});

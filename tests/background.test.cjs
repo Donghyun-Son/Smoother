@@ -18,7 +18,7 @@ const extensionUrl = path => 'chrome-extension://' + extensionId + '/' + path;
 // whether the page scripts are already in it.
 async function background({enabled = false, granted = false, registered = false, tabs = [], locale = 'en'} = {}) {
   const local = {interpolationEnabled: enabled}, session = {}, events = {}, added = [], writes = [];
-  const browser = {granted, scripts: registered ? [{id: 'smoother'}] : [], now: 1000000};
+  const browser = {granted, scripts: registered ? [{id: 'smoother'}] : [], now: 1000000, installChecks: 0, probes: []};
   const listen = name => ({addListener(listener) { events[name] = listener; }});
   const toolbar = {}, badges = new Map(), paints = [];
   function action(tabId, key, value) {
@@ -42,7 +42,7 @@ async function background({enabled = false, granted = false, registered = false,
     },
     runtime: {id: extensionId, getURL: extensionUrl, onMessage: listen('message'), onConnect: listen('connect'),
       onInstalled: listen('installed'), onStartup: listen('startup')},
-    management: {async getSelf() { return {installType: 'normal'}; }},
+    management: {async getSelf() { browser.installChecks++; return {installType: 'normal'}; }},
     permissions: {onAdded: listen('added'), onRemoved: listen('removed'), async contains() { return browser.granted; }},
     storage: {
       onChanged: listen('changed'),
@@ -78,13 +78,18 @@ async function background({enabled = false, granted = false, registered = false,
       async executeScript({target, func, files}) {
         const tab = tabs.find(entry => entry.id === target.tabId);
         if (tab.restricted) throw Error('Cannot access the contents of the page.');
-        if (func) return tab.frames.map((loaded, frameId) => ({frameId, result: loaded}));
+        if (func) {
+          browser.probes.push(tab.id);
+          if (tab.loading) await tab.loading;
+          return tab.frames.map((loaded, frameId) => ({frameId, result: loaded}));
+        }
         added.push({tab: tab.id, frames: Array.from(target.frameIds), files: Array.from(files)});
         for (const frameId of target.frameIds) tab.frames[frameId] = true;
         return [];
       }
     },
     tabs: {
+      onUpdated: listen('updated'),
       async query(filter) { browser.query = filter; return tabs; },
       async sendMessage(tabId, message) { browser.refresh = {tabId, type: message.type}; }
     }
@@ -167,6 +172,63 @@ test('turning the effect on registers the page scripts and adds them to the fram
   await b.store({interpolationEnabled: true});
   assert.equal(b.browser.scripts.length, 1);
   assert.equal(b.added.length, 3);
+});
+
+test('Chrome updates renew scripts without reimporting deleted local models', async () => {
+  const b = await background({enabled: true, granted: true});
+  await b.fire('installed', {reason: 'chrome_update'});
+  assert.equal(b.browser.scripts.length, 1);
+  assert.equal(b.browser.installChecks, 0);
+  await b.fire('installed', {reason: 'install'});
+  await b.fire('installed', {reason: 'update'});
+  assert.equal(b.browser.installChecks, 2);
+});
+
+test('a loading tab cannot delay power off or receive a late injection', async () => {
+  let finish;
+  const loading = new Promise(resolve => { finish = resolve; });
+  const b = await background({granted: true, tabs: [{id: 1, frames: [false], loading}, {id: 2, frames: [false]}]});
+  await b.store({interpolationEnabled: true});
+  assert.deepEqual(b.browser.probes, [1, 2]);
+  assert.deepEqual(b.added.map(entry => entry.tab), [2]);
+  await b.store({interpolationEnabled: false});
+  assert.equal(b.toolbar.text, 'OFF');
+  assert.equal(b.browser.scripts.length, 0);
+  finish();
+  await settle();
+  assert.deepEqual(b.added.map(entry => entry.tab), [2]);
+});
+
+test('a rapid off and on replaces a pending probe even if the registration stayed in place', async () => {
+  let finish;
+  const tab = {id: 1, frames: [false], loading: new Promise(resolve => { finish = resolve; })};
+  const b = await background({granted: true, tabs: [tab]});
+  await b.store({interpolationEnabled: true});
+  tab.loading = null;
+  await Promise.all([b.store({interpolationEnabled: false}), b.store({interpolationEnabled: true})]);
+  finish();
+  await settle();
+  assert.deepEqual(b.added.map(entry => entry.tab), [1]);
+});
+
+test('only an unfrozen tab with power and access gets a check for missing scripts', async () => {
+  const tab = {id: 7, url: 'https://example.test/', frames: [true, false]};
+  const b = await background({enabled: true, granted: true, tabs: [tab]});
+  const update = change => b.fire('updated', tab.id, change, tab);
+  await update({status: 'complete'});
+  await update({frozen: true});
+  assert.deepEqual(b.browser.probes, []);
+  await update({frozen: false});
+  assert.deepEqual(b.browser.probes, [7]);
+  assert.deepEqual(b.added.map(entry => entry.frames), [[1]]);
+  await update({frozen: false});
+  assert.equal(b.added.length, 1);
+  b.browser.granted = false;
+  await update({frozen: false});
+  b.browser.granted = true;
+  await b.store({interpolationEnabled: false});
+  await update({frozen: false});
+  assert.deepEqual(b.browser.probes, [7, 7]);
 });
 
 test('the page scripts load each after what it needs, and the package holds every one of them', async () => {

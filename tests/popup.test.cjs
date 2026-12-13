@@ -308,6 +308,9 @@ test('the popup shows playback figures in the language of the browser', async ()
   assert.deepEqual(shown(en), {rate: '29.97 → 59.94 fps', actual: '59.9 fps', interpolation: '12.3 ms/frame',
     generated: (1234).toLocaleString() + ' frames', codec: 'Compatibility · avc1.42e02a', delay: '95 ms'});
   const ko = await popup({interpolationEnabled: true}, {...state, outputMode: 'lowLatency', interpolationMs: null}, 'ko');
+  const faster = await popup({interpolationEnabled: true}, {...state, playbackRate: 2, outputFps: 119.88});
+  assert.equal(faster.element('rate').textContent, '29.97 → 119.88 fps · 2× speed');
+  assert.equal(faster.element('actual').textContent, '119.9 fps');
   assert.equal(ko.element('status-title').textContent, '보간 적용 중');
   assert.deepEqual(shown(ko), {rate: '29.97 → 59.94 fps', actual: '59.9 fps', interpolation: '측정 중',
     generated: (1234).toLocaleString() + '장', codec: '저지연 · 동영상 트랙', delay: '95 ms'});

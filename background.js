@@ -79,23 +79,39 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   return true;
 });
 
-// Pages that are already open get the scripts now, in the frames that do not have them.
-async function addToOpenTabs() {
-  const tabs = await chrome.tabs.query({url: sites.origins, discarded: false});
-  // A restored tab may still be waiting for document_idle. Let the others start independently.
-  await Promise.all(tabs.map(async tab => {
-    try {
-      const frames = await chrome.scripting.executeScript({target: {tabId: tab.id, allFrames: true},
-        func: () => globalThis.SmootherLoaded === true});
-      const missing = frames.filter(frame => frame.result !== true).map(frame => frame.frameId);
-      if (missing.length) {
-        await chrome.scripting.executeScript({target: {tabId: tab.id, frameIds: missing}, files: scripts});
-      }
-    } catch { /* A page that extensions may not touch, or a frame that has gone. */ }
-  }));
+// A tab can wait for document_idle indefinitely. Do not hold up registration changes
+// while waiting for it, and discard late results once power or site access is lost.
+let accessRevision = 0;
+async function addToTab(tabId, revision) {
+  if (revision !== accessRevision) return;
+  try {
+    const frames = await chrome.scripting.executeScript({target: {tabId, allFrames: true},
+      func: () => globalThis.SmootherLoaded === true});
+    const missing = frames.filter(frame => frame.result !== true).map(frame => frame.frameId);
+    if (missing.length && revision === accessRevision) {
+      await chrome.scripting.executeScript({target: {tabId, frameIds: missing}, files: scripts});
+    }
+  } catch { /* A page that extensions may not touch, or a frame that has gone. */ }
 }
 
+async function addToOpenTabs(revision) {
+  const tabs = await chrome.tabs.query({url: sites.origins, discarded: false});
+  for (const tab of tabs) addToTab(tab.id, revision);
+}
+
+// A page cached before first enable has no scripts to handle pageshow. Chrome 132+
+// reports a thaw when restoring it. Only check that tab, never ordinary navigations.
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+  if (change.frozen !== false || !/^https?:/.test(tab.url)) return;
+  const revision = accessRevision;
+  Promise.all([chrome.storage.local.get({interpolationEnabled: false}), chrome.permissions.contains(sites)])
+    .then(([prefs, granted]) => {
+      if (prefs.interpolationEnabled === true && granted) return addToTab(tabId, revision);
+    }).catch(error => console.warn('Smoother could not restore the tab.', error));
+});
+
 async function apply({renew = false, checkTabs = false} = {}) {
+  const revision = accessRevision;
   const [{interpolationEnabled}, granted, registered] = await Promise.all([
     chrome.storage.local.get({interpolationEnabled: false}),
     chrome.permissions.contains(sites),
@@ -123,7 +139,7 @@ async function apply({renew = false, checkTabs = false} = {}) {
     }
     // A saved registration covers future navigations. Restored pages can already have
     // loaded with the previous script list, or before registration finished.
-    if (changed || checkTabs) await addToOpenTabs();
+    if (changed || checkTabs) await addToOpenTabs(revision);
   } else if (registered.length) {
     await chrome.scripting.unregisterContentScripts({ids: [id]});
   }
@@ -138,8 +154,9 @@ function sync(options) {
   return pending;
 }
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener(({reason} = {}) => {
   sync({renew: true});
+  if (reason !== 'install' && reason !== 'update') return;
   SmootherModelStore.installLocal().then(results => {
     for (const {id, error} of results) {
       if (error) console.warn(`Smoother could not import ${id} from local-models.`, error);
@@ -147,9 +164,16 @@ chrome.runtime.onInstalled.addListener(() => {
   }, error => console.warn('Smoother could not read local-models.', error));
 });
 chrome.runtime.onStartup.addListener(() => sync({checkTabs: true}));
-chrome.permissions.onRemoved.addListener(() => sync());
+chrome.permissions.onRemoved.addListener(() => {
+  accessRevision++;
+  sync();
+});
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes.interpolationEnabled) sync();
+  if (area !== 'local' || !changes.interpolationEnabled) return;
+  const enabled = changes.interpolationEnabled.newValue === true;
+  if (!enabled) accessRevision++;
+  // A quick off/on can cancel pending probes without ever losing the registration.
+  sync({checkTabs: enabled});
 });
 // The shortcut works where the popup cannot open, as in fullscreen. Pages show the stats
 // panel while the stored setting is on. One key press can arrive twice a few milliseconds

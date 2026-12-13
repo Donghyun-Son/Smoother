@@ -289,6 +289,7 @@
       try {
         return await createOnAdapter(adapter, ["shader-f16"], width, height, weights, index);
       } catch (error) {
+        if (error.permanent) throw error;
         // A driver can advertise f16 but fail to compile one of the kernels.
         // An adapter may only grant one device, so get another for the FP32 path.
         const fallback = await requestAdapter();
@@ -303,16 +304,25 @@
     const device = await adapter.requestDevice({
       requiredFeatures: globalThis.SmootherGpuTimer?.features(adapter, requiredFeatures) ?? requiredFeatures,
     });
+    let engine;
     try {
+      // A device can grant smaller limits than the adapter advertises. The static-overlay
+      // history is bound as one storage buffer, four bytes per source pixel.
+      const limits = device.limits, historyBytes = width * height * 4;
+      if (Math.max(width, height) > limits.maxTextureDimension2D ||
+          historyBytes > limits.maxStorageBufferBindingSize || historyBytes > limits.maxBufferSize) {
+        throw permanent(t("textureTooLarge"));
+      }
       device.pushErrorScope("validation");
       device.pushErrorScope("out-of-memory");
-      const engine = buildEngine(device, width, height, weights, index);
+      engine = buildEngine(device, width, height, weights, index);
       const memoryError = await device.popErrorScope();
       const validationError = await device.popErrorScope();
       if (memoryError || validationError) throw new Error((memoryError || validationError).message);
       return engine;
     } catch (error) {
-      device.destroy();
+      if (engine) engine.close();
+      else device.destroy();
       throw error;
     }
   }
@@ -548,9 +558,13 @@
     // encodes it once, and interpolated frames go straight into the caller's texture. Nothing
     // here waits for the GPU; the queue orders every use of the shared buffers.
     function releaseRing() {
-      for (const slot of ring) slot.texture.destroy();
+      for (const slot of ring) {
+        slot.texture.destroy();
+        network.releaseFrameTensor(slot.tensor);
+      }
       ring = [];
       pairs = new Map();
+      historyOf = null;
     }
     function available() {
       if (closed || gpuError) throw new Error(gpuError || t("engineClosed"));
@@ -563,12 +577,17 @@
       createRing(count) {
         available();
         releaseRing();
-        ring = Array.from({ length: count }, () => {
-          const texture = inputTexture();
-          const slot = { texture, view: texture.createView() };
-          attach(slot);
-          return slot;
-        });
+        try {
+          for (let i = 0; i < count; i++) {
+            const slot = { texture: inputTexture() };
+            ring.push(slot);
+            slot.view = slot.texture.createView();
+            attach(slot);
+          }
+        } catch (error) {
+          releaseRing();
+          throw error;
+        }
         return ring.map(({ texture, view }) => ({ texture, view }));
       },
       ingest(encoder, i) {
@@ -626,6 +645,7 @@
         closed = true;
         for (const slot of slots) slot.input = null;
         releaseRing();
+        timer?.close();
         context.unconfigure();
         device.destroy();
       },

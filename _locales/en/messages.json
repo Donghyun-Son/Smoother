@@ -226,7 +226,7 @@
     "message": "Couldn’t run VFG. Using RIFE."
   },
   "vfgSize": {
-    "message": "The VFG High model doesn’t support this video size or aspect ratio. Using RIFE."
+    "message": "The selected VFG model doesn’t support this video size or aspect ratio. Using RIFE."
   },
   "vfgOverloaded": {
     "message": "VFG couldn’t keep up with playback. Using RIFE."
@@ -480,7 +480,7 @@
     "message": "WebGPU is unavailable. Check the browser's graphics acceleration."
   },
   "textureTooLarge": {
-    "message": "The video is larger than the GPU's maximum texture size."
+    "message": "The video resolution exceeds this GPU device’s limits."
   },
   "modelFileInvalid": {
     "message": "Check the $1 model file.",

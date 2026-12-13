@@ -568,6 +568,14 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       return this.#tensor(this.width * this.height * FRAME_VEC4 * 16);
     }
 
+    // Ring slots can go away while their network stays warm at the same resolution.
+    releaseFrameTensor(frame) {
+      const index = this.owned.indexOf(frame);
+      if (index < 0) return;
+      this.owned.splice(index, 1);
+      frame.destroy();
+    }
+
     /** Steps turning rgb, a vec4f tensor of the input size, into a frame tensor with features. */
     planEncode(rgb, frame) {
       const head = this.layers.head;

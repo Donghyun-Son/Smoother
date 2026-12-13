@@ -63,17 +63,28 @@
     const sampler = device.createSampler({magFilter: 'linear', minFilter: 'linear'});
     const slots = gpu.createRing(ringSize).map(({view}, index) => ({index, view, refs: 0}));
     const pool = [];
+    // The output can drop its ring handle before the GPU has read the source.
+    // Bound the number of decoder frames independently of the output queue.
+    let heldFrames = 0;
     let closed = false, captured = 0, skipped = 0;
     // Settles once the last asynchronous render was submitted; null while none is pending.
     let tail = null;
     const cost = costTracker(8);
     // ONNX Runtime's device, which VFG High uses, may have no timestamp queries.
-    const timer = device.features?.has('timestamp-query')
-      ? globalThis.SmootherGpuTimer?.create(device, {always: true, onSample: cost.add}) ?? null : null;
-    // The benchmark also times each capture, with the engine's encoding of the frame.
+    let timer, captureTimer;
     const captureGpu = {count: 0, totalMs: 0};
-    const captureTimer = globalThis.SmootherGpuTimer?.create(device,
-      {onSample: ms => { captureGpu.count++; captureGpu.totalMs += ms; }}) ?? null;
+    try {
+      if (device.features?.has('timestamp-query')) {
+        timer = globalThis.SmootherGpuTimer?.create(device, {always: true, onSample: cost.add});
+      }
+      // The benchmark also times each capture, with the engine's encoding of the frame.
+      captureTimer = globalThis.SmootherGpuTimer?.create(device,
+        {onSample: ms => { captureGpu.count++; captureGpu.totalMs += ms; }});
+    } catch (error) {
+      timer?.close();
+      gpu.release();
+      throw error;
+    }
 
     function sourceHandle(slot, timestamp) {
       slot.refs++;
@@ -89,16 +100,38 @@
     // encode it. Returns null when every texture is still in use; the frame is then skipped.
     function capture(timestamp) {
       if (closed) return null;
+      if (heldFrames >= slots.length) { skipped++; return null; }
       const slot = slots.find(candidate => candidate.refs === 0);
       if (!slot) { skipped++; return null; }
       const call = captureTimer?.start();
-      const external = device.importExternalTexture({source: video});
+      let frame;
+      try {
+        // Importing the video directly can give black strips under load. Pin the
+        // decoded frame through submission, even when this session closes first.
+        frame = new VideoFrame(video, {timestamp});
+        upload(slot, call, frame);
+        if (call) captureTimer.submitted(call);
+        const done = device.queue.onSubmittedWorkDone();
+        heldFrames++;
+        const release = () => { frame.close(); heldFrames--; };
+        done.then(release, release);
+        if (call) done.then(() => captureTimer.done(call), () => captureTimer.failed(call));
+      } catch (error) {
+        frame?.close();
+        captureTimer?.failed(call);
+        throw error;
+      }
+      captured++;
+      return sourceHandle(slot, timestamp);
+    }
+    function upload(slot, call, source) {
+      const external = device.importExternalTexture({source});
       const encoder = device.createCommandEncoder();
       const pass = encoder.beginRenderPass({colorAttachments: [{
         view: slot.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1]
       }]});
       pass.setPipeline(capturePipeline);
-      // An external texture is valid only in this task: its bindings cannot be kept.
+      // The external texture belongs to this capture. Never reuse its bindings.
       pass.setBindGroup(0, device.createBindGroup({layout: capturePipeline.getBindGroupLayout(0),
         entries: [{binding: 0, resource: external}, {binding: 1, resource: sampler}]}));
       pass.draw(3);
@@ -106,12 +139,6 @@
       gpu.ingest(encoder, slot.index);
       if (call?.slot >= 0) captureTimer.stop(call, encoder);
       device.queue.submit([encoder.finish()]);
-      if (call) {
-        captureTimer.submitted(call);
-        device.queue.onSubmittedWorkDone().then(() => captureTimer.done(call), () => captureTimer.failed(call));
-      }
-      captured++;
-      return sourceHandle(slot, timestamp);
     }
 
     function acquireOutput() {
@@ -126,7 +153,7 @@
     }
     function releaseOutput(entry) {
       entry.busy = false;
-      if (closed || pool.length > 8) {
+      if (!closed && pool.length > 8) {
         pool.splice(pool.indexOf(entry), 1);
         entry.texture.destroy();
       }
@@ -136,11 +163,16 @@
     // inputs stay in the ring until the render is submitted; the output texture until the last
     // handle closes, which the presenting draw follows on the queue.
     function interpolated(a, b, timestamp, fraction) {
-      const job = {a: a.retain(a.timestamp), b: b.retain(b.timestamp), refs: 0, output: null, ready: undefined};
+      const job = {a: a.retain(a.timestamp), b: b.retain(b.timestamp), refs: 0, output: null, ready: undefined, rendering: false};
       function releaseInputs() {
         job.a?.close();
         job.b?.close();
         job.a = job.b = null;
+        job.rendering = false;
+        if (!job.refs && job.output) {
+          releaseOutput(job.output);
+          job.output = null;
+        }
       }
       // Renders start in order. An engine that submits asynchronously, as VFG High does while
       // ONNX Runtime runs, takes the next one only after the last was submitted.
@@ -151,22 +183,39 @@
         // Timestamp queries bracket the render on the queue; a span that cannot be timed
         // (all readbacks pending) counts by the clock instead.
         const call = timer?.start();
-        const submitted = gpu.interpolate(job.a.slot.index, job.b.slot.index, fraction, job.output.view, format);
-        const finish = () => {
+        function failed(error) {
           releaseInputs();
-          if (call?.slot >= 0) {
-            const encoder = device.createCommandEncoder();
-            timer.stop(call, encoder);
-            device.queue.submit([encoder.finish()]);
+          timer?.failed(call);
+          // Only a model failure can be helped by switching to RIFE. Keep capture,
+          // timing and canvas errors on the regular output retry path.
+          if (engine.isVfg) throw Object.assign(Error(t('vfgFailed'), {cause: error}), {vfgInference: true});
+          throw error;
+        }
+        let submitted;
+        try { submitted = gpu.interpolate(job.a.slot.index, job.b.slot.index, fraction, job.output.view, format); }
+        catch (error) { return failed(error); }
+        function finish() {
+          releaseInputs();
+          if (closed) return;
+          try {
+            if (call?.slot >= 0) {
+              const encoder = device.createCommandEncoder();
+              timer.stop(call, encoder);
+              device.queue.submit([encoder.finish()]);
+            }
+            if (call) timer.submitted(call);
+            device.queue.onSubmittedWorkDone().then(() => {
+              if (call) timer.done(call);
+              if (!(call?.slot >= 0)) cost.record(started, performance.now());
+            }, () => timer?.failed(call));
+          } catch (error) {
+            timer?.failed(call);
+            throw error;
           }
-          if (call) timer.submitted(call);
-          device.queue.onSubmittedWorkDone().then(() => {
-            if (call) timer.done(call);
-            if (!(call?.slot >= 0)) cost.record(started, performance.now());
-          }, () => timer?.failed(call));
-        };
+        }
         if (typeof submitted?.then === 'function') {
-          return submitted.then(finish, error => { releaseInputs(); throw error; });
+          job.rendering = true;
+          return submitted.then(finish, failed);
         }
         finish();
         return undefined;
@@ -191,10 +240,9 @@
           close() {
             if (!open) return;
             open = false;
-            if (--job.refs) return;
-            releaseInputs();
-            if (job.output) releaseOutput(job.output);
-            job.output = null;
+            // Dropping a late frame cannot free textures an asynchronous submit still uses.
+            job.refs--;
+            if (!job.refs && !job.rendering) releaseInputs();
           }
         };
       }
@@ -226,6 +274,8 @@
       close() {
         if (closed) return;
         closed = true;
+        timer?.close();
+        captureTimer?.close();
         for (const entry of pool.splice(0)) entry.texture.destroy();
         gpu.release();
       }

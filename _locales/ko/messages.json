@@ -226,7 +226,7 @@
     "message": "VFG를 실행할 수 없어 RIFE를 사용합니다."
   },
   "vfgSize": {
-    "message": "VFG High 모델에서 이 영상의 해상도나 화면 비율을 지원하지 않아 RIFE를 사용합니다."
+    "message": "선택한 VFG 모델에서 이 영상의 해상도나 화면 비율을 지원하지 않아 RIFE를 사용합니다."
   },
   "vfgOverloaded": {
     "message": "VFG가 재생 속도를 따라가지 못해 RIFE를 사용합니다."
@@ -480,7 +480,7 @@
     "message": "WebGPU를 사용할 수 없습니다. 브라우저 그래픽 가속을 확인하세요."
   },
   "textureTooLarge": {
-    "message": "입력 영상이 GPU의 최대 텍스처 크기를 초과했습니다."
+    "message": "영상 해상도가 현재 GPU 장치의 처리 한도를 초과했습니다."
   },
   "modelFileInvalid": {
     "message": "$1 모델 파일을 확인해 주세요.",

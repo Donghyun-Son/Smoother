@@ -119,6 +119,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
         setPlaybackRate(rate) { (options.rates ??= []).push(rate); },
         resize(width, height) { options.shownSize = [width, height]; },
         stats: () => ({outputMode: mode, presented: presented ?? writes.length, submitted: writes.length,
+          interpolatedDraws: faults.interpolatedDraws,
           dropped: faults.dropped ?? 0,
           ...(['lowLatency', 'canvas', 'canvasVideo'].includes(mode) ? {lagMs: 20, queue: 2} : {firstTimestampUs})}),
         close() {},
@@ -138,6 +139,10 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
         if (faults.vfgWait) await faults.vfgWait;
         if (faults.vfgStart) throw faults.vfgStart;
         const engine = await context.YTRifeEngine.create(w, h);
+        // VFG has a single fixed level and no level getter.
+        if (engine.gpu) engine.gpu = {levels: 1, setLevel(level) {
+          if (level !== 0) throw RangeError('VFG has a single flow level');
+        }};
         const interpolate = engine.interpolate;
         return Object.assign(engine, {isVfg: true, modelName: this.nameFor(id), async interpolate(...args) {
           if (faults.vfgRun) throw faults.vfgRun;
@@ -1609,6 +1614,222 @@ test('not keeping up at a higher speed passes originals through instead of givin
   assert.equal(p.outputs.length, 1);
   assert.equal(p.engines.length, 1);
   assert.deepEqual(p.outputs[0].rates, [1.5, 2, 1.5]);
+});
+
+test('a long overload gives the player back to the page only until the previous speed returns', async () => {
+  const {p, feed, second} = await monitored();
+  const speed = rate => { p.source.playbackRate = rate; p.event('ratechange'); };
+  speed(1.5);
+  p.advance(31000);
+  speed(2);
+  await second();
+  let shown = p.writes.length;
+  for (let i = 0; i < 3; i++) { p.present(shown += 40); await second(); }
+  assert.equal(p.status().passThrough, 'overload');
+  p.present(null);
+  p.advance(30001); await second(); await settle();
+  assert.equal(p.status().kind, 'original');
+  assert(p.engines[0].closed);
+  speed(1.75); p.poll(); await feed(20);
+  assert.equal(p.engines.length, 1);
+  speed(1.5);
+  await feed(30); p.poll();
+  assert.equal(p.status().kind, 'running');
+  assert.equal(p.engines.length, 2);
+  assert.equal(p.outputs[1].playbackRate, 1.5);
+});
+
+// Use the real speed listener, controller and timers. A burst of missed refreshes forces
+// one overload adjustment after two settled samples.
+async function gpuPlayer(prefs = {}) {
+  const p = await player(120, prefs, true, {hz: 240});
+  p.faults.gpu = true;
+  p.faults.renderMs = 40;
+  let n = 0;
+  const feed = async (count = 30) => {
+    for (let i = 0; i < count; i++) { p.frame(Math.round(++n * 1e6 / 30)); await settle(); }
+  };
+  const strain = async () => {
+    p.faults.dropped = (p.faults.dropped ?? 0) + 1000;
+    p.advance(1001); await feed(); p.poll();
+  };
+  const speed = rate => { p.source.playbackRate = rate; p.event('ratechange'); };
+  await feed(); p.reveal();
+  return {p, feed, strain, speed};
+}
+
+test('a speed hold restores only the active engine’s own flow adjustments', async () => {
+  const {p, feed, strain, speed} = await gpuPlayer();
+  await strain(); await strain();
+  assert.equal(p.engines[0].gpu.level, 1);
+  speed(2);
+  p.change('interpolationEngine', 'vfg-small');
+  p.advance(700); await feed(); p.reveal();
+  assert.equal(p.status().modelName, 'VFG Small');
+  speed(1);
+  assert.deepEqual(p.outputs.at(-1).rates, [1]);
+  speed(2);
+  p.change('interpolationEngine', 'rife');
+  p.advance(700); await feed(); p.reveal();
+  await strain(); await strain();
+  assert.equal(p.engines.at(-1).gpu.level, 1);
+  speed(1);
+  assert.equal(p.engines.at(-1).gpu.level, 0);
+  assert.deepEqual(p.outputs.at(-1).rates, [1]);
+});
+
+test('a slower monitor can take over from an overload without losing the next speed change', async () => {
+  const p = await player('auto', {}, true, {hz: 240});
+  p.refresh();
+  let n = 0;
+  const feed = async () => {
+    for (let i = 0; i < 45; i++) { p.frame(Math.round(++n * 1e6 / 45)); await settle(); }
+    p.advance(1001); p.poll(); p.refresh();
+  };
+  const speed = rate => { p.source.playbackRate = rate; p.event('ratechange'); };
+  await feed();
+  speed(1.5); p.advance(31000);
+  speed(2); await feed();
+  let shown = p.writes.length;
+  for (let i = 0; i < 3; i++) { p.present(shown += 25); await feed(); }
+  assert.equal(p.status().passThrough, 'overload');
+  p.present(null);
+  p.display.hz = 60;
+  for (let i = 0; i < 3; i++) { p.advance(5000); await feed(); }
+  speed(1.5);
+  assert.equal(p.status().passThrough, 'speed');
+  p.advance(31000); await feed(); await settle();
+  assert.equal(p.status().kind, 'original');
+  speed(1); await feed(); await feed();
+  assert.equal(p.status().kind, 'running');
+});
+
+test('a flow change failure does not interrupt rate propagation or the retry timer', async () => {
+  const {p, strain, speed} = await gpuPlayer();
+  speed(2);
+  await strain(); await strain(); await strain();
+  assert.equal(p.engines[0].gpu.level, 1);
+  p.engines[0].gpu.setLevel = () => { throw Error('device lost'); };
+  speed(1);
+  assert.deepEqual(p.outputs[0].rates, [2, 1]);
+  await settle();
+  const active = await gpuPlayer();
+  await active.strain();
+  active.p.engines[0].gpu.setLevel = () => { throw Error('device lost'); };
+  await active.strain();
+  assert.equal(active.p.status().kind, 'waiting');
+  assert.match(active.p.status().detail, /device lost/);
+  active.p.advance(2000); active.p.poll(); await active.feed(); active.p.poll();
+  assert.equal(active.p.status().kind, 'running');
+  assert.equal(active.p.engines.length, 2);
+});
+
+test('a drop cap survives a pause but a new target, mode, engine or power cycle re-evaluates it', async () => {
+  for (const [key, value] of [['targetFps', 180], ['outputMode', 'lowLatency'],
+    ['interpolationEngine', 'vfg-small'], ['interpolationEnabled', false]]) {
+    const {p, strain, feed, speed} = await gpuPlayer();
+    p.faults.renderMs = 1;
+    await strain(); await strain(); await settle();
+    assert(Math.abs(p.status().targetFps - 90) < .01);
+    p.source.paused = true; p.event('pause'); await settle();
+    p.source.paused = false; p.event('playing'); await settle(); await feed();
+    assert(Math.abs(p.status().targetFps - 90) < .01);
+    speed(2);
+    p.change(key, value);
+    if (key === 'interpolationEnabled') p.change(key, true);
+    p.advance(700); await feed();
+    speed(1); p.advance(700); await feed();
+    assert(Math.abs(p.status().targetFps - (key === 'targetFps' ? 180 : 120)) < .01, key);
+  }
+});
+
+test('only a deferred VFG inference error retries with RIFE and a stale error cannot stop it', async () => {
+  const {p, feed} = await gpuPlayer({interpolationEngine: 'vfg-high'});
+  const reject = p.outputs[0].onError;
+  const failure = Object.assign(Error('model failed'), {vfgInference: true});
+  reject(failure);
+  await feed(); p.reveal();
+  assert.equal(p.status().modelName, 'Practical-RIFE v4.25');
+  assert.equal(p.status().engineFallback, text()('vfgFailed'));
+  reject(failure);
+  assert.equal(p.status().kind, 'running');
+  assert.equal(p.faults.vfgCreates, 1);
+  const other = await gpuPlayer({interpolationEngine: 'vfg-small'});
+  other.p.outputs[0].onError(Error('stream failed'));
+  assert.equal(other.p.status().kind, 'waiting');
+  assert.match(other.p.status().detail, /stream failed/);
+});
+
+test('accepted interpolations do not cover the source until the canvas actually draws one', async () => {
+  const p = await player(60, {}, true, {hz: 120});
+  p.faults.gpu = true;
+  p.faults.interpolatedDraws = 0;
+  for (let i = 0; i < 20; i++) { p.frame(Math.round(i * 1e6 / 30)); await settle(); }
+  p.reveal(); p.poll();
+  assert(p.gpuFrames[0].mids.length > 0);
+  assert.equal(p.status().kind, 'warming');
+  assert.equal(p.status().generated, 0);
+  p.faults.interpolatedDraws = 1;
+  p.frame(666667); await settle(); p.reveal();
+  assert.equal(p.status().kind, 'running');
+  assert.equal(p.status().generated, 1);
+});
+
+test('a stream that stops drawing interpolations can recover after a short gap or a speed hold', async () => {
+  const {p, feed, speed} = await speeding(240, {gpu: true});
+  p.faults.interpolatedDraws = 10;
+  const sample = async () => { await feed(30); p.advance(1001); p.poll(); };
+  speed(2);
+  await sample(); // The rate is settling.
+  await sample(); await sample();
+  assert.equal(p.status().kind, 'running');
+  p.faults.interpolatedDraws++;
+  await sample();
+  assert.equal(p.status().kind, 'running');
+  await sample(); await sample(); await sample();
+  assert.equal(p.status().passThrough, 'overload');
+  speed(1);
+  p.faults.interpolatedDraws++;
+  await sample();
+  assert.equal(p.status().kind, 'running');
+  assert.equal(p.engines.length, 1);
+});
+
+test('a hold before the first interpolation is drawn cannot permanently disable normal playback', async () => {
+  for (const automatic of [false, true]) {
+    const p = await player(automatic ? 'auto' : 60, {}, true, {hz: 60});
+    p.faults.gpu = true;
+    p.faults.interpolatedDraws = 0;
+    p.refresh();
+    let n = 0;
+    const feed = async () => {
+      for (let i = 0; i < 30; i++) { p.frame(Math.round(++n * 1e6 / 30)); await settle(); }
+      p.advance(1001); p.poll();
+    };
+    await feed();
+    p.source.playbackRate = 2; p.event('ratechange');
+    for (let i = 0; i < 7; i++) await feed();
+    assert.equal(p.status().kind, 'original');
+    p.source.playbackRate = 1; p.event('ratechange'); p.poll();
+    p.faults.interpolatedDraws = 1;
+    await feed(); await feed();
+    assert.equal(p.status().kind, 'running');
+  }
+});
+
+test('a manual target still measures a changed display for the stats panel without retargeting', async () => {
+  const {p, feed} = await speeding(240, {gpu: true});
+  p.change('statsOverlay', true);
+  p.change('targetFps', 120);
+  await feed(10); p.reveal();
+  const outputs = p.outputs.length;
+  p.display.hz = 60;
+  for (let i = 0; i < 3; i++) {
+    p.advance(5100); await feed(30); p.poll(); p.refresh();
+  }
+  assert(Math.abs(p.status().refreshHz - 60) < .01);
+  assert(Math.abs(p.status().targetFps - 120) < .01);
+  assert.equal(p.outputs.length, outputs);
 });
 
 test('a speed change while the output starts reaches it once it exists', async () => {
