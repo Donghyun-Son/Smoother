@@ -14,7 +14,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 // The popup with stored settings, in front of a tab whose page reports the given state.
 // Chrome lists the extension's commands with the shortcut that is assigned to each.
 async function popup(stored, state, locale = 'en', grant = true, session = {}, siteReply = {ok: true},
-  commands = [{name: 'toggle-stats', shortcut: 'Alt+Shift+P'}]) {
+  commands = [{name: 'toggle-stats', shortcut: 'Alt+Shift+M'}]) {
   const elements = new Map(), changed = [], requests = [], siteRequests = [];
   const t = text(locale);
   let onMessage, refreshTick, accessAdded, accessRemoved, serial = 0, failNextSave = false;
@@ -438,7 +438,7 @@ test('the stats switch follows the stored setting, wherever it changes, and says
   assert.equal(toggle.checked, false);
   assert.equal(toggle.disabled, false);
   assert.equal(hint.hidden, false);
-  assert.equal(hint.textContent, text()('statsOverlayShortcut', 'Alt+Shift+P'));
+  assert.equal(hint.textContent, text()('statsOverlayShortcut', 'Alt+Shift+M'));
   await p.toggle('stats-overlay', true);
   assert.equal(p.stored.statsOverlay, true);
   // The panel's close button or the shortcut changes it in a page.
