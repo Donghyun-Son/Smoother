@@ -56,6 +56,12 @@ node tests/ratechange.cjs <MP4 file with an audio track> <Chrome for Testing exe
 
 The rate-change test does what sites do for press-and-hold 2×: the page sets `playbackRate` from 1 to 2 and back, in holds and quick toggles. For each change it reports whether the session was rebuilt, how long the original video showed, the longest gap between picture updates and when interpolated frames came back. The clip has to be at least 63 seconds long, or 95 with `SMOOTHER_RATECHANGE_SCHEDULE=longhold`, which holds 2× for 36 seconds. Give another extension folder, such as a `git archive` of an earlier commit, to measure that version. `SMOOTHER_BENCH_HEADED` and `SMOOTHER_BENCH_MODES` work as in the benchmark, with the GPU stream as the default mode. `SMOOTHER_RATECHANGE_REPEAT` repeats the run, `SMOOTHER_RATECHANGE_OUT` writes the JSON to a file, `SMOOTHER_RATECHANGE_RAW=1` adds the frame logs, and `SMOOTHER_RATECHANGE_CONSOLE_CHECK=1` logs a deliberate error at the end to show that errors are caught.
 
+```bash
+node tests/static-overlay.cjs <Chrome for Testing executable> [baseline git ref, default dev]
+```
+
+The static-overlay test makes 1080p clips at 120 fps with ffmpeg: burned-in subtitles, a logo and a caption over a moving background, the same background without them, and objects crossing a still background. It interpolates every fourth frame as a 30 fps source would be, compares the frames between with the real ones, and reports PSNR by region for the baseline and the working tree. It also saves strips of both originals and the three frames between. It needs ffmpeg and a Korean font (Malgun Gothic on Windows, or `SMOOTHER_OVERLAY_FONT` and `SMOOTHER_OVERLAY_FONT_THIN`). `SMOOTHER_OVERLAY_DIR` keeps the clips and results, `SMOOTHER_OVERLAY_BACKGROUND` pans over an image of your own instead of the fractal, and `SMOOTHER_OVERLAY_CRF` sets the x264 quality, 20 by default.
+
 The text of the interface is in `_locales`, in English and Korean. When you add or change a message, change it in both languages.
 
 </details>

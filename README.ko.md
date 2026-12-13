@@ -56,6 +56,12 @@ node tests/ratechange.cjs <오디오 트랙이 있는 MP4 파일> <Chrome for Te
 
 재생 속도 테스트는 사이트의 길게 눌러 2배속 재생을 흉내 냅니다. 페이지가 `playbackRate`를 1에서 2로 바꿨다가 되돌리는 동작을 길게 누르기와 짧은 반복으로 실행합니다. 변경마다 세션을 다시 만들었는지, 원래 영상이 보인 시간, 화면 갱신 사이의 가장 긴 공백, 보간 프레임이 돌아온 시점을 기록합니다. 영상은 63초 이상이어야 하고, 2배속을 36초 동안 유지하는 `SMOOTHER_RATECHANGE_SCHEDULE=longhold`에는 95초 이상이 필요합니다. 다른 확장 프로그램 폴더(예: 이전 커밋을 `git archive`로 푼 폴더)를 지정하면 그 버전을 측정합니다. `SMOOTHER_BENCH_HEADED`와 `SMOOTHER_BENCH_MODES`는 벤치마크와 같으며 기본 출력 방식은 GPU 스트림입니다. `SMOOTHER_RATECHANGE_REPEAT`는 측정을 반복하고, `SMOOTHER_RATECHANGE_OUT`은 JSON을 파일로 저장하며, `SMOOTHER_RATECHANGE_RAW=1`은 프레임 기록을 더하고, `SMOOTHER_RATECHANGE_CONSOLE_CHECK=1`은 끝에 일부러 오류를 기록해 오류가 수집되는지 보여 줍니다.
 
+```bash
+node tests/static-overlay.cjs <Chrome for Testing 실행 파일> [기준 git ref, 기본값 dev]
+```
+
+정지 자막 테스트는 ffmpeg로 120fps 1080p 클립을 만듭니다. 움직이는 배경 위에 영상에 박힌 자막·로고·캡션을 얹은 클립, 자막 없이 배경만 움직이는 클립, 정지 배경 위로 물체가 지나가는 클립입니다. 4프레임마다 하나를 입력으로 써서 30fps 영상처럼 보간하고, 그 사이의 실제 프레임과 비교한 PSNR을 영역별로 기준 버전과 현재 작업 트리에 대해 보고합니다. 원본 두 장과 그 사이 세 장을 나란히 놓은 비교 이미지도 남깁니다. ffmpeg와 한국어 글꼴(Windows의 맑은 고딕, 또는 `SMOOTHER_OVERLAY_FONT`·`SMOOTHER_OVERLAY_FONT_THIN`)이 필요합니다. `SMOOTHER_OVERLAY_DIR`은 클립과 결과를 둘 폴더, `SMOOTHER_OVERLAY_BACKGROUND`는 프랙털 대신 쓸 배경 이미지, `SMOOTHER_OVERLAY_CRF`는 x264 품질(기본 20)입니다.
+
 화면에 표시하는 문구는 `_locales`에 영어와 한국어로 들어 있습니다. 문구를 추가하거나 바꿀 때는 두 언어를 함께 고치세요.
 
 </details>
