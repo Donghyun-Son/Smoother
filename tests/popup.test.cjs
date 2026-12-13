@@ -549,6 +549,95 @@ test('the popup shows the assigned power key, including conflicts, and follows s
   }
 });
 
+test('RIFE auto optimization defaults to on and preserves manual choices in both languages', async () => {
+  const html = readFileSync(join(__dirname, '..', 'popup.html'), 'utf8');
+  assert.match(html, /<input id="rife-auto-optimize"[^>]*role="switch" aria-labelledby="rife-auto-label" aria-describedby="rife-auto-hint" aria-controls="rife-manual"/);
+  assert.match(html, /id="rife-auto-label" data-i18n="rifeAutoOptimize"/);
+  assert.match(html, /id="rife-auto-hint" data-i18n="rifeAutoOptimizeHelp"/);
+  assert.match(html, /<input id="rife-auto-optimize"[^>]* checked disabled>/);
+  assert.match(html, /<div id="rife-manual" hidden>/);
+  for (const locale of ['ko', 'en']) {
+    const prefs = {rifePerFrameMotion: false, rifeOverlayProtection: true, rifeSceneDetection: false};
+    const t = text(locale), p = await popup({...prefs}, null, locale);
+    const mode = (view, auto, count = 1) => {
+      const sw = view.element('rife-auto-optimize');
+      assert.equal(sw.disabled, false);
+      assert.equal(sw.checked, auto);
+      assert.equal(view.element('rife-manual').hidden, auto);
+      assert.equal(view.element('rife-auto-note').hidden, !auto);
+      assert.equal(view.element('rife-summary').textContent, auto ? t('rifeAutoOptimize') : t('rifeSettingsCount', count, 3));
+    };
+    const fresh = await popup({}, null, locale);
+    mode(fresh, true);
+    assert.deepEqual(fresh.stored, {});
+    mode(p, true);
+    assert.deepEqual(p.stored, prefs);
+    await p.toggle('rife-auto-optimize', false);
+    mode(p, false);
+    assert.deepEqual(p.stored, {...prefs, rifeAutoOptimize: false});
+    mode(await popup(p.stored, null, locale), false);
+    await p.toggle('rife-auto-optimize', true);
+    mode(p, true);
+    assert.deepEqual(p.stored, {...prefs, rifeAutoOptimize: true});
+    const reopened = await popup(p.stored, null, locale);
+    mode(reopened, true);
+    reopened.failNextSave();
+    await reopened.toggle('rife-auto-optimize', false);
+    mode(reopened, true);
+    assert.equal(reopened.element('fps-error').textContent, t('saveSettingsFailed'));
+    assert.deepEqual(reopened.stored, {...prefs, rifeAutoOptimize: true});
+    await reopened.setPrefs({rifeSceneDetection: true});
+    mode(reopened, true);
+    await reopened.toggle('rife-auto-optimize', false);
+    mode(reopened, false, 2);
+    assert.equal(reopened.element('rife-per-frame-motion').checked, false);
+    assert.equal(reopened.element('rife-overlay-protection').checked, true);
+    assert.equal(reopened.element('rife-scene-detection').checked, true);
+    await reopened.setPrefs({rifeAutoOptimize: undefined});
+    mode(reopened, true);
+    await reopened.setPrefs({rifeAutoOptimize: false});
+    mode(reopened, false, 2);
+    await reopened.setPrefs({rifeAutoOptimize: true});
+    mode(reopened, true);
+  }
+});
+
+test('RIFE manual switches default to on and save independently of the selected model', async () => {
+  const html = readFileSync(join(__dirname, '..', 'popup.html'), 'utf8');
+  const panel = html.match(/<details name="panels" id="rife-panel">[\s\S]*?<\/details>/)[0];
+  const options = [
+    ['rifePerFrameMotion', 'rife-per-frame-motion'],
+    ['rifeOverlayProtection', 'rife-overlay-protection'],
+    ['rifeSceneDetection', 'rife-scene-detection']
+  ];
+  for (const [key, id] of options) {
+    const input = panel.match(new RegExp('<input id="' + id + '"[^>]*>'))[0];
+    assert.match(input, /type="checkbox" role="switch"/);
+    const [, label, hint] = input.match(/aria-labelledby="([^"]+)" aria-describedby="([^"]+)"/);
+    assert(panel.includes('id="' + label + '" data-i18n="' + key + '"'));
+    assert(panel.includes('id="' + hint + '" data-i18n="' + key + 'Help"'));
+    for (const locale of ['en', 'ko']) {
+      const prefs = {interpolationEngine: 'vfg-small', rifeAutoOptimize: false};
+      const p = await popup({...prefs}, null, locale);
+      const sw = p.element(id), t = text(locale);
+      assert(sw.checked && !sw.disabled);
+      assert.equal(p.element('rife-summary').textContent, t('rifeSettingsCount', 3, 3));
+      await p.toggle(id, false);
+      assert.deepEqual(p.stored, {...prefs, [key]: false});
+      assert.equal(p.element('rife-summary').textContent, t('rifeSettingsCount', 2, 3));
+      const reopened = await popup(p.stored, null, locale);
+      for (const [, other] of options) assert.equal(reopened.element(other).checked, other !== id);
+      p.failNextSave();
+      await p.toggle(id, true);
+      assert(!sw.checked && !sw.disabled);
+      assert.equal(p.element('fps-error').textContent, t('saveSettingsFailed'));
+      await p.setPrefs({[key]: undefined});
+      assert.equal(sw.checked, true);
+      assert.equal(p.element('rife-summary').textContent, t('rifeSettingsCount', 3, 3));
+    }
+  }
+});
+
 test('the stats switch follows the stored setting, wherever it changes, and says which shortcut toggles it', async () => {
   const p = await popup({}, null);
   const toggle = p.element('stats-overlay'), hint = p.element('stats-shortcut');

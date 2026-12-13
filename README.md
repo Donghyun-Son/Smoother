@@ -89,6 +89,26 @@ The text of the interface is in `_locales`, in English and Korean. When you add 
 - Open **Manage sites** in the popup. Choose **Turn back on** beside a domain or **Turn all back on** above the list to allow interpolation on every excluded site.
 - **Undo** restores the exclusions from your last **Turn all back on** action, even after you reopen **Manage sites**. Sites you set individually afterward keep their latest setting.
 
+## RIFE settings
+
+**RIFE settings → Auto optimization** is on by default. Once you enable interpolation, RIFE starts with all three features enabled and adjusts the workload as you watch. **Target FPS → Auto (2×)** controls the interpolation ratio separately.
+
+If output falls below 98% of the display-adjusted target for two consecutive samples, RIFE reuses motion estimates. If needed it then disables subtitle protection. It skips motion sharing for a single intermediate. Scene detection stays on unless output falls below 92% of the target or the player falls behind the source. Quality returns one step at a time after about 12 seconds of stable playback. Ending a speed hold restores any extra reductions made during the hold. Press **Ctrl+Shift+S** to see active adjustments.
+
+Turn off auto optimization to adjust the three features below. Your saved manual settings and any choice to turn off auto optimization persist across updates. The settings also apply when RIFE takes over from VFG.
+
+- **Estimate motion for each frame** predicts motion at each requested time. Turn it off to estimate motion once at the midpoint of each pair and adjust displacement and blending for each intermediate frame. This saves GPU work but can distort fast motion or overlapping objects.
+- **Protect subtitles and logos** keeps text and logos embedded in the video steady. Turning it off skips the detection passes and frees the GPU memory they need.
+- **Detect scene changes** holds the preceding picture across a hard cut until the next original is due. Turning it off can blend unrelated scenes.
+
+With GPU stream and per-frame estimation, RIFE can process multiple times in parallel at aligned 3× to 5× interpolation ratios when GPU memory permits. For example, a 120 fps target on a 24 fps clip groups four intermediate times together. At double playback speed the target is 48 originals and 192 interpolations per second. Actual output depends on the hardware and display refresh rate.
+
+In the [RTX 5090 test with 4K 24 fps video at double speed](benchmarks/rtx5090-4k24-2x.json), browser composition averaged 157.1 fps with the previous implementation, 237.1–237.4 fps with parallel inference and 238.2 fps with shared motion. Each measurement covered a 36-second hold in headless Chromium with a synthetic clip. Set `SMOOTHER_RIFE_AUTO_OPTIMIZE=0` for manual comparisons in the rate-change test. Setting any of `SMOOTHER_RIFE_PER_FRAME_MOTION`, `SMOOTHER_RIFE_OVERLAY_PROTECTION` and `SMOOTHER_RIFE_SCENE_DETECTION` to `0` also selects manual mode and disables that feature.
+
+In the [live YouTube 4K 24 fps tests](benchmarks/rtx5090-youtube-4k24-2x.json), two videos averaged 221.2–223.2 fps with all three features enabled manually and 231.3–232.6 fps with auto optimization during 14 seconds at twice normal speed and a 120 fps target. Neither held 240 fps throughout. Separate 36-second trials ended when the player began waiting near 60 seconds of media time.
+
+Run `node tests/youtube-ratechange.cjs <Chrome for Testing executable> Ar62gUwmjz4 auto 14` to repeat a trial. Use `manual` for all three features on or `shared` for shared motion with both protections on. The other video ID is `3xEed2FQxO4`. The test stops on a quality change or playback interruption. Set `SMOOTHER_YOUTUBE_OUT` to a JSON path to save the samples and segment summaries.
+
 ## Optional VFG models (experimental)
 
 Smoother runs VFG Small and VFG High in the browser using WebGPU. Both require `shader-f16` and `Float16Array`. These are unofficial implementations. Their output may differ from the NVIDIA SDK.

@@ -131,6 +131,43 @@
   "playbackSettings": {
     "message": "재생 설정"
   },
+  "rifeSettings": {
+    "message": "RIFE 설정"
+  },
+  "rifeSettingsCount": {
+    "message": "$2개 중 $1개 켜짐",
+    "description": "$1 is the number of enabled RIFE settings, $2 is the total."
+  },
+  "rifeScope": {
+    "message": "VFG에서 RIFE로 전환할 때도 적용됩니다."
+  },
+  "rifeAutoOptimize": {
+    "message": "자동 최적화"
+  },
+  "rifeAutoOptimizeHelp": {
+    "message": "재생이 끊기지 않도록 기기 부하에 맞춰 기능을 켜고 끕니다."
+  },
+  "rifeAutoOptimizeActive": {
+    "message": "세 기능을 모두 켠 상태로 시작합니다. 끊김이 계속되면 한 단계씩 부하를 줄이고, 재생이 안정되면 다시 켭니다. 자동 최적화를 끄면 저장한 수동 설정으로 돌아갑니다."
+  },
+  "rifePerFrameMotion": {
+    "message": "프레임마다 움직임 계산"
+  },
+  "rifePerFrameMotionHelp": {
+    "message": "끄면 원본 두 장 사이의 움직임을 한 번만 계산해 GPU 부하를 줄입니다. 빠른 동작이 왜곡될 수 있습니다."
+  },
+  "rifeOverlayProtection": {
+    "message": "자막·로고 보호"
+  },
+  "rifeOverlayProtectionHelp": {
+    "message": "영상에 포함된 자막과 로고의 흔들림을 줄입니다."
+  },
+  "rifeSceneDetection": {
+    "message": "장면 전환 감지"
+  },
+  "rifeSceneDetectionHelp": {
+    "message": "장면이 바뀔 때 두 장면이 섞이지 않게 합니다."
+  },
   "playbackDetails": {
     "message": "재생 정보"
   },
@@ -711,6 +748,18 @@
   },
   "statsModel": {
     "message": "모델"
+  },
+  "statsRifeAllOn": {
+    "message": "모두 켜짐"
+  },
+  "statsRifeSharedMotion": {
+    "message": "움직임 재사용"
+  },
+  "statsRifeOverlayOff": {
+    "message": "자막·로고 보호 꺼짐"
+  },
+  "statsRifeDetectionOff": {
+    "message": "장면 감지 꺼짐"
   },
   "statsInterpolation": {
     "message": "보간 시간"

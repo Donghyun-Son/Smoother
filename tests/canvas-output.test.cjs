@@ -17,7 +17,7 @@ const near = (actual, expected, message) =>
 // what each draw samples, and whose captureStream() counts the frames asked for; GPU frame
 // handles of the kind gpu-frames.js makes; animation frames that run when the test says so;
 // and a source clock that runs with the system clock.
-function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playbackRate = 1, sourceStart = 10,
+function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playbackRate = 1, sourceStart = 10, hz = 60,
   visibility = 'visible', webgpu = true, aheadMs = 8, costMs = 0, capture = true, source} = {}) {
   let now = 0, timerId = 0, refreshes = 0, streamSource, current = 0;
   const animations = new Map(), timers = new Map(), events = new AbortController();
@@ -67,7 +67,7 @@ function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playback
   }
   const frames = {
     device, aheadMs: () => aheadMs, readyMs: frame => frame?.prepare ? costMs : 0,
-    baseLead: (input, output) => Math.max(30, input - output + 10),
+    baseLead: (input, output, delay = 0) => Math.max(30, input - output + delay + 10),
     original(ts) { return handle(ts, {refs: 0, view: {original: ts}}); },
     // async: a render whose submit waits, as VFG High's inference does.
     interpolated(ts, {async = false} = {}) {
@@ -133,9 +133,9 @@ function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playback
       now += ms;
       for (const [id, t] of timers) if (t.due <= now) { timers.delete(id); t.fn(); }
     },
-    // The next refresh of a 60 Hz display; its animation frames get the time of the refresh.
+    // The animation frames get the time of the refresh.
     refresh(late = 0) {
-      const time = ++refreshes * 1000 / 60;
+      const time = ++refreshes * 1000 / hz;
       this.tick(time + late - now);
       const callbacks = [...animations.values()];
       animations.clear();
@@ -297,6 +297,77 @@ test('the time an interpolated frame takes to render lengthens the wait; an orig
     g.tick(16.667);
   }
   assert.equal(plain.stats().leadMs, plain.stats().baseLeadMs);
+});
+
+test('24 → 120 learns from late originals before the first intermediates can enter the queue', async () => {
+  const f = fixture({width: 3840, height: 2160, fps: 120, inputFps: 24, hz: 240, costMs: 5});
+  const sink = await f.create();
+  let warm;
+  // A new original each ten refreshes, one source interval behind the media clock.
+  // Just as in playback, reject past deadlines before allocating the handle.
+  for (let tick = 1; tick <= 4 * 240; tick++) {
+    f.refresh();
+    if (tick % 10) continue;
+    const end = tick / 2 - 5;
+    const time = i => 10000000 + Math.round(i * 1e6 / 120);
+    sink.observeSource(time(end));
+    for (let i = Math.max(0, end - 4); i <= end; i++) {
+      const ts = time(i);
+      if (!sink.canWrite(ts)) continue;
+      const handle = i === end ? f.frames.original(ts) : f.frames.interpolated(ts);
+      assert(sink.write(handle, ts));
+      handle.close();
+    }
+    if (tick === 240) warm = sink.stats();
+  }
+  assert(warm.submitted >= 100, 'the earliest intermediate must stop missing its deadline');
+  assert(warm.dropped < 5);
+  assert.equal(warm.leadReadyAt, Infinity);
+  assert.equal(sink.stats().submitted - warm.submitted, 360);
+  assert.equal(sink.stats().dropped, warm.dropped);
+  assert(sink.stats().leadReadyAt >= 3000 && sink.stats().leadReadyAt < 4000);
+  sink.close();
+  assert(f.handles.every(h => h.closed));
+});
+
+test('startup ignores an isolated stall, scales delays by speed and bounds the wait', async () => {
+  const f = fixture({fps: 120, inputFps: 24, playbackRate: 2});
+  const sink = await f.create();
+  const base = sink.stats().baseLeadMs;
+  const observe = delay => {
+    f.tick(1000 / 48);
+    sink.observeSource(Math.round(1e7 + 2000 * (f.now - delay)));
+  };
+  for (const delay of [0, 0, 18, 0, 0]) observe(delay);
+  near(sink.stats().leadMs, base, 'single late original');
+  for (let i = 0; i < 5; i++) observe(15);
+  assert(Math.abs(sink.stats().leadMs - f.frames.baseLead(1000 / 48, 1000 / 240, 15)) < .001);
+  for (let i = 0; i < 5; i++) observe(100);
+  near(sink.stats().leadMs, base + 1000 / 48, 'one extra input period at most');
+  sink.close();
+});
+
+test('a speed change clears startup samples and a slow first render cannot set the startup delay', async () => {
+  const f = fixture({fps: 120, inputFps: 60, visibility: 'hidden', source: ms => 10000 + 2 * ms});
+  let extra = 0;
+  const base = f.frames.baseLead;
+  f.frames.baseLead = (...args) => base(...args) + extra;
+  const sink = await f.create();
+  for (let i = 0; i < 4; i++) sink.observeSource(10000000 - (4 - i) * 10000);
+  sink.setPlaybackRate(2);
+  const before = sink.stats().baseLeadMs;
+  // No animation frames here. Drive the source at 2x from the change, including
+  // several very late frames in the half second the clock takes to settle.
+  const arrive = delay => {
+    f.tick(25);
+    sink.observeSource(1e7 + 2000 * (f.now - delay));
+  };
+  for (let i = 0; i < 18; i++) arrive(40);
+  near(sink.stats().leadMs, before, 'rate transition');
+  extra = 60;
+  for (let i = 0; i < 6; i++) arrive(5);
+  near(sink.stats().leadMs, before + 5, 'only the new source delay is added');
+  sink.close();
 });
 
 test('the GPU stream falls back to compatibility without GPU frames, a canvas or WebGPU', async () => {

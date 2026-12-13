@@ -20,6 +20,9 @@
 // SMOOTHER_BENCH_MODES        output modes, comma-separated (default canvasVideo).
 // SMOOTHER_BENCH_TARGET       target FPS (default auto, which is what decides whether 2x has room
 //                             for interpolated frames on this display).
+// SMOOTHER_RIFE_AUTO_OPTIMIZE=0  use the manual RIFE switches instead of the default automatic mode.
+// SMOOTHER_RIFE_PER_FRAME_MOTION, SMOOTHER_RIFE_OVERLAY_PROTECTION, SMOOTHER_RIFE_SCENE_DETECTION
+//                             setting any to 0 selects manual mode and disables that feature.
 // SMOOTHER_RATECHANGE_REPEAT  runs per mode, each in a fresh browser (default 1).
 // SMOOTHER_RATECHANGE_OUT     write the JSON there instead of stdout.
 // SMOOTHER_RATECHANGE_RAW=1   include the probe's raw logs in the JSON.
@@ -76,6 +79,12 @@ const headed = process.env.SMOOTHER_BENCH_HEADED === '1';
 const target = process.env.SMOOTHER_BENCH_TARGET ? Number(process.env.SMOOTHER_BENCH_TARGET) : 'auto';
 if (target !== 'auto' && !(target >= 1 && target <= 240)) throw Error('SMOOTHER_BENCH_TARGET must be between 1 and 240.');
 const modes = (process.env.SMOOTHER_BENCH_MODES || 'canvasVideo').split(',').map(mode => mode.trim()).filter(Boolean);
+const rifeSettings = {
+  rifePerFrameMotion: process.env.SMOOTHER_RIFE_PER_FRAME_MOTION !== '0',
+  rifeOverlayProtection: process.env.SMOOTHER_RIFE_OVERLAY_PROTECTION !== '0',
+  rifeSceneDetection: process.env.SMOOTHER_RIFE_SCENE_DETECTION !== '0'
+};
+rifeSettings.rifeAutoOptimize = process.env.SMOOTHER_RIFE_AUTO_OPTIMIZE !== '0' && Object.values(rifeSettings).every(Boolean);
 const repeat = Math.max(1, Number(process.env.SMOOTHER_RATECHANGE_REPEAT || 1));
 const raw = process.env.SMOOTHER_RATECHANGE_RAW === '1';
 const neededSeconds = (SETTLE_MS + SCHEDULE.reduce((sum, step) => sum + step.ms * step.rate, 0)) / 1000 + 12;
@@ -210,9 +219,9 @@ async function trial(mode, ext, index, temp) {
     }
     if (!id) throw Error('Test extension did not load.');
     await ctl.goto('chrome-extension://' + id + '/probe-controller.html');
-    await ctl.evaluate(([outputMode, targetFps]) => chrome.storage.local.set({
-      interpolationEnabled: true, targetFps, alignFps: true, outputMode, interpolationEngine: 'rife'
-    }), [mode, target]);
+    await ctl.evaluate(([outputMode, targetFps, settings]) => chrome.storage.local.set({
+      interpolationEnabled: true, targetFps, alignFps: true, outputMode, interpolationEngine: 'rife', ...settings
+    }), [mode, target, rifeSettings]);
     await ctl.waitForFunction(async () => !chrome.scripting || (await chrome.scripting.getRegisteredContentScripts()).length > 0);
     if (!ext.staticScripts) await ctl.evaluate(() => chrome.runtime.sendMessage({type: 'smoother-ratechange-ready'}));
     await page.goto('http://127.0.0.1:' + server.address().port);
@@ -604,7 +613,7 @@ async function main() {
         runs.push(run);
       }
     }
-    const output = {clip: resolve(file), extension, headless: !headed, targetPreference: target, modes,
+    const output = {clip: resolve(file), extension, headless: !headed, targetPreference: target, modes, rifeSettings,
       summary: Object.fromEntries(modes.map(mode => [mode, summarise(runs.filter(r => r.env.mode === mode))])), runs};
     const text = JSON.stringify(output, null, 2);
     if (process.env.SMOOTHER_RATECHANGE_OUT) fs.writeFileSync(process.env.SMOOTHER_RATECHANGE_OUT, text);

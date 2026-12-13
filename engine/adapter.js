@@ -84,6 +84,24 @@
       return f / vec4f(vec2f(size.model), vec2f(size.model));
     }`;
 
+  // With one inference per pair the network's coordinates refer to the midpoint.
+  // Trace a requested pixel back to that grid, then scale the two displacements
+  // by the distances to the originals. At t = 0.5 this is the regular RIFE warp.
+  const motionShader = (perFrameMotion, autoOptimize) => FLOW_AT + (perFrameMotion && !autoOptimize ? `
+    fn sampleAt(uv: vec2f) -> Corners { return cornersAt(uv); }
+    fn offsets(c: Corners) -> vec4f { return flowAt(c); }` : `
+    fn sampleAt(uv: vec2f) -> Corners {
+      let c = cornersAt(uv);
+      if (${autoOptimize ? "(size.flags & 1u) == 0u || " : ""}size.t == 0.5) { return c; }
+      let f = flowAt(c);
+      return cornersAt(uv - (size.t - 0.5) * (f.zw - f.xy));
+    }
+    fn offsets(c: Corners) -> vec4f {
+      let f = flowAt(c);
+      ${autoOptimize ? "if ((size.flags & 1u) == 0u) { return f; }" : ""}
+      return vec4f(f.xy * (2. * size.t), f.zw * (2. * (1. - size.t)));
+    }`);
+
   // Static overlays such as burned-in subtitles and logos are thinner than the flow's pixels, so
   // over a moving background they take its motion and shake between the originals and the
   // interpolated frames. Four passes keep them in place. Thresholds are mean absolute
@@ -103,6 +121,16 @@
     fn main(@builtin(global_invocation_id) id: vec3u) {
       let dims = textureDimensions(frameA);
       if (any(id.xy >= dims)) { return; }
+      let luma = vec3f(0.299, 0.587, 0.114);
+      let i = id.y * dims.x + id.x;
+      let a = textureLoad(frameA, vec2i(id.xy), 0).rgb;
+      let b = textureLoad(frameB, vec2i(id.xy), 0).rgb;
+      let older = 1. - smoothstep(0.04, 0.1, abs(unpack4x8unorm(history[i]).z - dot(b, luma)));
+      // Both confidences vanish when the older original disagrees. Still advance the luma.
+      if (older == 0.) {
+        history[i] = pack4x8unorm(vec4f(0., 0., dot(a, luma), 0.));
+        return;
+      }
       var inPlace = 0.;
       for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
@@ -111,11 +139,6 @@
         }
       }
       inPlace /= 9.;
-      let luma = vec3f(0.299, 0.587, 0.114);
-      let i = id.y * dims.x + id.x;
-      let a = textureLoad(frameA, vec2i(id.xy), 0).rgb;
-      let b = textureLoad(frameB, vec2i(id.xy), 0).rgb;
-      let older = 1. - smoothstep(0.04, 0.1, abs(unpack4x8unorm(history[i]).z - dot(b, luma)));
       let inPatch = (1. - smoothstep(0.03, 0.08, inPlace)) * older;
       let pixel = (1. - smoothstep(0.03, 0.08, dot(abs(a - b), vec3f(1. / 3.)))) * older;
       history[i] = pack4x8unorm(vec4f(inPatch, pixel, dot(a, luma), 0.));
@@ -126,8 +149,8 @@
   // holds a static overlay. A flat static background is left alone: the flow may carry a moving
   // object across it, and holding it there would erase that object. Values run from 0 to 1,
   // how sure the test is.
-  const CORE_SHADER = `
-    struct Size { model: vec2u, t: f32 };
+  const coreShader = (perFrameMotion, autoOptimize) => `
+    struct Size { model: vec2u, t: f32, flags: u32 };
     @group(0) @binding(0) var<uniform> size: Size;
     @group(0) @binding(1) var frameA: texture_2d<f32>;
     @group(0) @binding(2) var frameB: texture_2d<f32>;
@@ -135,14 +158,50 @@
     @group(0) @binding(4) var<storage, read> flow: array<vec4f>;
     @group(0) @binding(5) var core: texture_storage_2d<rgba8unorm, write>;
     @group(0) @binding(6) var<storage, read> history: array<u32>;
-    ${FLOW_AT}
+    ${motionShader(perFrameMotion, autoOptimize)}
     @compute @workgroup_size(8, 8)
     fn main(@builtin(global_invocation_id) id: vec3u) {
       let dims = textureDimensions(frameA);
       if (any(id.xy >= dims)) { return; }
+      // Test the zero factors of s before sampling the warped patches. Always overwrite
+      // the previous interpolation's core, including where the result is zero.
+      let held = unpack4x8unorm(history[id.y * dims.x + id.x]).x;
+      if (held == 0.) {
+        textureStore(core, id.xy, vec4f(0., 0., 0., 1.));
+        return;
+      }
+      // An overlay is a region several pixels across. A moving pattern that matches itself by
+      // chance does so along thin lines, which fill only part of the five by five pixels around.
+      var region = 0.;
+      for (var y = -2; y <= 2; y++) {
+        for (var x = -2; x <= 2; x++) {
+          let q = vec2u(clamp(vec2i(id.xy) + vec2i(x, y), vec2i(0), vec2i(dims) - vec2i(1)));
+          region += unpack4x8unorm(history[q.y * dims.x + q.x]).x;
+        }
+      }
+      region /= 25.;
+      if (region <= 0.35) {
+        textureStore(core, id.xy, vec4f(0., 0., 0., 1.));
+        return;
+      }
+      // Luma range within four pixels, every other pixel: the inside of a thick stroke still sees its outline.
+      var low = 1.;
+      var high = 0.;
+      for (var y = -2; y <= 2; y++) {
+        for (var x = -2; x <= 2; x++) {
+          let q = clamp(vec2i(id.xy) + vec2i(x, y) * 2, vec2i(0), vec2i(dims) - vec2i(1));
+          let luma = dot(textureLoad(frameA, q, 0).rgb, vec3f(0.299, 0.587, 0.114));
+          low = min(low, luma);
+          high = max(high, luma);
+        }
+      }
+      if (high - low <= 0.08) {
+        textureStore(core, id.xy, vec4f(0., 0., 0., 1.));
+        return;
+      }
       let texel = 1. / vec2f(dims);
       let uv = (vec2f(id.xy) + 0.5) * texel;
-      let f = flowAt(cornersAt(uv));
+      let f = offsets(sampleAt(uv));
       var inPlace = 0.;
       var alongFlow = 0.;
       for (var y = -1; y <= 1; y++) {
@@ -157,28 +216,6 @@
       }
       inPlace /= 9.;
       alongFlow /= 9.;
-      let held = unpack4x8unorm(history[id.y * dims.x + id.x]).x;
-      // An overlay is a region several pixels across. A moving pattern that matches itself by
-      // chance does so along thin lines, which fill only part of the five by five pixels around.
-      var region = 0.;
-      for (var y = -2; y <= 2; y++) {
-        for (var x = -2; x <= 2; x++) {
-          let q = vec2u(clamp(vec2i(id.xy) + vec2i(x, y), vec2i(0), vec2i(dims) - vec2i(1)));
-          region += unpack4x8unorm(history[q.y * dims.x + q.x]).x;
-        }
-      }
-      region /= 25.;
-      // Luma range within four pixels, every other pixel: the inside of a thick stroke still sees its outline.
-      var low = 1.;
-      var high = 0.;
-      for (var y = -2; y <= 2; y++) {
-        for (var x = -2; x <= 2; x++) {
-          let q = clamp(vec2i(id.xy) + vec2i(x, y) * 2, vec2i(0), vec2i(dims) - vec2i(1));
-          let luma = dot(textureLoad(frameA, q, 0).rgb, vec3f(0.299, 0.587, 0.114));
-          low = min(low, luma);
-          high = max(high, luma);
-        }
-      }
       let s = held * smoothstep(0.35, 0.6, region) * smoothstep(0.08, 0.16, alongFlow - inPlace) *
         smoothstep(0.08, 0.2, high - low);
       textureStore(core, id.xy, vec4f(s, 0., 0., 1.));
@@ -194,6 +231,13 @@
     fn main(@builtin(global_invocation_id) id: vec3u) {
       let dims = textureDimensions(core);
       if (any(id.xy >= dims)) { return; }
+      let here = unpack4x8unorm(history[id.y * dims.x + id.x]).y;
+      let center = textureLoad(core, vec2i(id.xy), 0).r;
+      // The normalized core is at most one, so near * here cannot exceed here.
+      if (center >= here) {
+        textureStore(still, id.xy, vec4f(center, 0., 0., 1.));
+        return;
+      }
       var near = 0.;
       for (var y = -2; y <= 2; y++) {
         for (var x = -2; x <= 2; x++) {
@@ -201,38 +245,43 @@
           near = max(near, textureLoad(core, q, 0).r);
         }
       }
-      let here = unpack4x8unorm(history[id.y * dims.x + id.x]).y;
-      let s = max(textureLoad(core, vec2i(id.xy), 0).r, near * here);
+      let s = max(center, near * here);
       textureStore(still, id.xy, vec4f(s, 0., 0., 1.));
     }`;
 
   // Output: where the map is sure, blend the originals in place. Elsewhere a frame's sample that
   // lands on a static overlay would drag a copy of it along with the background, so that frame
   // gives way to the other one.
-  const outputShader = `
-    struct Size { model: vec2u, t: f32 };
+  const outputShader = ({perFrameMotion, sceneDetection, overlayProtection, autoOptimize}) => `
+    struct Size { model: vec2u, t: f32, flags: u32 };
     @group(0) @binding(0) var<uniform> size: Size;
     @group(0) @binding(1) var frameA: texture_2d<f32>;
     @group(0) @binding(2) var frameB: texture_2d<f32>;
     @group(0) @binding(3) var sampling: sampler;
     @group(0) @binding(4) var<storage, read> flow: array<vec4f>;
     @group(0) @binding(5) var<storage, read> mask: array<f32>;
-    @group(0) @binding(6) var<storage, read> isCut: u32;
-    @group(0) @binding(7) var still: texture_2d<f32>;
+    ${sceneDetection ? "@group(0) @binding(6) var<storage, read> isCut: u32;" : ""}
+    ${overlayProtection ? `@group(0) @binding(${sceneDetection ? 7 : 6}) var still: texture_2d<f32>;` : ""}
     struct Vertex { @builtin(position) position: vec4f, @location(0) uv: vec2f };
     @vertex fn vs(@builtin(vertex_index) i: u32) -> Vertex {
       let uv = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
       return Vertex(vec4f(uv.x * 2. - 1., 1. - uv.y * 2., 0., 1.), uv);
     }
-    ${FLOW_AT}
+    ${motionShader(perFrameMotion, autoOptimize)}
     @fragment fn fs(@location(0) uv: vec2f) -> @location(0) vec4f {
-      if (isCut != 0u) { return vec4f(textureSampleLevel(frameA, sampling, uv, 0.).rgb, 1.); }
-      let c = cornersAt(uv);
-      let f = flowAt(c);
+      ${sceneDetection ? `if (${autoOptimize ? "(size.flags & 4u) == 0u && " : ""}isCut != 0u) {
+        return vec4f(textureSampleLevel(frameA, sampling, uv, 0.).rgb, 1.);
+      }` : ""}
+      let c = sampleAt(uv);
+      let f = offsets(c);
       let logits = mix(mix(mask[c.i00], mask[c.i10], c.w.x), mix(mask[c.i01], mask[c.i11], c.w.x), c.w.y);
       let a = textureSampleLevel(frameA, sampling, uv + f.xy, 0.).rgb;
       let b = textureSampleLevel(frameB, sampling, uv + f.zw, 0.).rgb;
-      let m = 1.0 / (1.0 + exp(-logits));
+      // Bias the midpoint mask towards the closer original when sharing motion.
+      let m = 1.0 / (1.0 + exp(-logits)${autoOptimize ? " * select(1., size.t / (1. - size.t), (size.flags & 1u) != 0u)"
+        : perFrameMotion ? "" : " * (size.t / (1. - size.t))"});
+      ${autoOptimize ? "if ((size.flags & 2u) != 0u) { return vec4f(a * m + b * (1. - m), 1.); }" : ""}
+      ${overlayProtection ? `
       // A sample within half a pixel of an overlay already carries part of its edge.
       let sa = min(1., 2. * textureSampleLevel(still, sampling, uv + f.xy, 0.).r);
       let sb = min(1., 2. * textureSampleLevel(still, sampling, uv + f.zw, 0.).r);
@@ -240,7 +289,8 @@
       // Each frame's share passes to the other where its own sample is on an overlay, and to
       // the in-place blend where both are. Without overlays this is the network's blend.
       let moved = a * ((1. - sa) * (m + (1. - m) * sb)) + b * ((1. - sb) * (1. - m + m * sa)) + inPlace * (sa * sb);
-      return vec4f(mix(moved, inPlace, textureSampleLevel(still, sampling, uv, 0.).r), 1.);
+      return vec4f(mix(moved, inPlace, textureSampleLevel(still, sampling, uv, 0.).r), 1.);`
+        : "return vec4f(a * m + b * (1. - m), 1.);"}
     }`;
 
   function group(device, pipeline, entries) {
@@ -259,7 +309,13 @@
   // A failure that trying again cannot change, so playback does not retry it.
   const permanent = (message) => Object.assign(new Error(message), { permanent: true });
 
-  async function create(width, height, requestedModel = modelId) {
+  async function create(width, height, requestedModel = modelId, batchSize = 1, settings = {}) {
+    // Automatic playback keeps the full set of resources for instant switches.
+    // Manual playback still omits disabled stages and their allocations entirely.
+    const autoOptimize = settings.autoOptimize === true;
+    const {perFrameMotion = true, overlayProtection = true, sceneDetection = true} = autoOptimize ? {} : settings;
+    if (!perFrameMotion || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > 4) batchSize = 1;
+    const effects = {perFrameMotion, overlayProtection, sceneDetection, autoOptimize, requestedBatchSize: batchSize};
     if (requestedModel !== modelId) {
       throw permanent(t("modelUnsupported"));
     }
@@ -285,22 +341,35 @@
       throw permanent(t("modelFileInvalid", modelName));
     }
     const weights = new Float32Array(bytes);
+    // Extra scratch space or a batched shader may be unavailable. Keep the same
+    // model and precision and try one time at a time on a fresh device.
+    const build = async (adapter, features) => {
+      if (batchSize > 1) {
+        try { return await createOnAdapter(adapter, features, width, height, weights, index, batchSize, effects); }
+        catch (error) {
+          if (error.permanent) throw error;
+          adapter = await requestAdapter();
+          if (!adapter) throw error;
+        }
+      }
+      return createOnAdapter(adapter, features, width, height, weights, index, 1, effects);
+    };
     if (adapter.features.has("shader-f16") && typeof Float16Array !== "undefined") {
       try {
-        return await createOnAdapter(adapter, ["shader-f16"], width, height, weights, index);
+        return await build(adapter, ["shader-f16"]);
       } catch (error) {
         if (error.permanent) throw error;
         // A driver can advertise f16 but fail to compile one of the kernels.
         // An adapter may only grant one device, so get another for the FP32 path.
         const fallback = await requestAdapter();
         if (!fallback) throw error;
-        return createOnAdapter(fallback, [], width, height, weights, index);
+        return build(fallback, []);
       }
     }
-    return createOnAdapter(adapter, [], width, height, weights, index);
+    return build(adapter, []);
   }
 
-  async function createOnAdapter(adapter, requiredFeatures, width, height, weights, index) {
+  async function createOnAdapter(adapter, requiredFeatures, width, height, weights, index, batchSize, effects) {
     const device = await adapter.requestDevice({
       requiredFeatures: globalThis.SmootherGpuTimer?.features(adapter, requiredFeatures) ?? requiredFeatures,
     });
@@ -310,12 +379,12 @@
       // history is bound as one storage buffer, four bytes per source pixel.
       const limits = device.limits, historyBytes = width * height * 4;
       if (Math.max(width, height) > limits.maxTextureDimension2D ||
-          historyBytes > limits.maxStorageBufferBindingSize || historyBytes > limits.maxBufferSize) {
+          (effects.overlayProtection && (historyBytes > limits.maxStorageBufferBindingSize || historyBytes > limits.maxBufferSize))) {
         throw permanent(t("textureTooLarge"));
       }
       device.pushErrorScope("validation");
       device.pushErrorScope("out-of-memory");
-      engine = buildEngine(device, width, height, weights, index);
+      engine = buildEngine(device, width, height, weights, index, batchSize, effects);
       const memoryError = await device.popErrorScope();
       const validationError = await device.popErrorScope();
       if (memoryError || validationError) throw new Error((memoryError || validationError).message);
@@ -330,7 +399,10 @@
   // Flow sample counts, from the default down to what an overloaded GPU can still keep up with.
   const flowSamples = [640 * 384, 448 * 256, 320 * 192];
 
-  function buildEngine(device, width, height, weights, index) {
+  function buildEngine(device, width, height, weights, index, batchSize, effects) {
+    const {perFrameMotion, overlayProtection, sceneDetection, autoOptimize} = effects;
+    let optimizationLevel = 0, activeOptimizationLevel = 0;
+    let shareMotion = !perFrameMotion, activeShareMotion = shareMotion;
     // Distinct model sizes only: a small video has fewer levels.
     const levels = flowSamples.map((samples) => inferenceSize(width, height, samples))
       .filter((size, i, all) => i === all.findIndex((other) => other[0] === size[0] && other[1] === size[1]));
@@ -341,16 +413,20 @@
     const format = navigator.gpu.getPreferredCanvasFormat();
     context.configure({ device, format, colorSpace: "srgb", alphaMode: "opaque" });
     const network = new globalThis.FrameBoostRife.RifeNetwork(device, weights, index);
-    let lastFraction = 0.5; // configure() initializes each timestep uniform to 0.5.
+    // The largest block input has seven groups of four activations per pixel.
+    // Never raise the device limits to accommodate a batch.
+    const limit = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize ?? Infinity);
+    if (modelWidth * modelHeight * 28 * network.activationBytes * batchSize > limit) batchSize = 1;
+    let lastFraction = 0.5, cachedTimes = null;
     const compute = (code) => device.createComputePipeline({
       layout: "auto", compute: { module: device.createShaderModule({ code }), entryPoint: "main" },
     });
     const prepare = compute(prepareShader);
-    const cut = compute(cutShader());
-    const historyPipeline = compute(HISTORY_SHADER);
-    const corePipeline = compute(CORE_SHADER);
-    const growPipeline = compute(GROW_SHADER);
-    const shader = device.createShaderModule({ code: outputShader });
+    const cut = sceneDetection && compute(cutShader());
+    const historyPipeline = overlayProtection && compute(HISTORY_SHADER);
+    const corePipeline = overlayProtection && compute(coreShader(perFrameMotion, autoOptimize));
+    const growPipeline = overlayProtection && compute(GROW_SHADER);
+    const shader = device.createShaderModule({ code: outputShader(effects) });
     // One output pipeline per target format: the canvas of the VideoFrame path, and whatever the
     // GPU path renders into.
     const outputs = new Map();
@@ -366,18 +442,22 @@
     }
     const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
     const size = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    const cutFlag = device.createBuffer({ size: 4, usage: GPUBufferUsage.STORAGE });
+    const cutFlag = sceneDetection && device.createBuffer({ size: 4, usage: GPUBufferUsage.STORAGE });
     // The static-overlay maps, written for each interpolated frame and read by its draw; the
     // queue keeps them in order.
     const mapView = () => device.createTexture({
       size: [width, height], format: "rgba8unorm",
       usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
     }).createView();
-    const coreView = mapView(), stillView = mapView();
+    const coreView = overlayProtection && mapView(), stillView = overlayProtection && mapView();
     // Kept from one pair of originals to the next, four packed bytes per pixel.
-    const history = device.createBuffer({ size: width * height * 4, usage: GPUBufferUsage.STORAGE });
-    // The last pair added to the history: both slots, each with its count of pictures drawn into it.
-    let historyOf = null;
+    const history = overlayProtection && device.createBuffer({
+      size: width * height * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    // Slots are reused. Their generation counts distinguish different pictures
+    // at the same two indices, even if subtitle protection is disabled.
+    let previousPair = null, hasHistory = false;
+    const midpoint = [0.5];
     let rgb = null;
     const inputTexture = () => device.createTexture({
       size: [width, height], format: "rgba8unorm",
@@ -403,33 +483,42 @@
       if (!pair) {
         pair = {
           infer: network.planInfer(a.tensor, b.tensor),
-          cut: group(device, cut, [
-            { buffer: size }, { buffer: a.tensor }, { buffer: b.tensor }, { buffer: network.flow }, { buffer: cutFlag },
-          ]),
-          history: group(device, historyPipeline, [a.view, b.view, { buffer: history }]),
-          core: group(device, corePipeline, [
-            { buffer: size }, a.view, b.view, sampler, { buffer: network.flow }, coreView, { buffer: history },
-          ]),
-          grow: group(device, growPipeline, [coreView, { buffer: history }, stillView]),
-          draws: new Map(),
+          history: overlayProtection && group(device, historyPipeline, [a.view, b.view, { buffer: history }]),
+          grow: overlayProtection && group(device, growPipeline, [coreView, { buffer: history }, stillView]),
+          slices: [],
         };
         if (!pairs.has(a)) pairs.set(a, new Map());
         pairs.get(a).set(b, pair);
       }
       return pair;
     }
-    function drawOf(pair, a, b, target) {
-      if (!pair.draws.has(target)) {
-        pair.draws.set(target, group(device, outputPipeline(target), [
-          { buffer: size }, a.view, b.view, sampler, { buffer: network.flow },
-          { buffer: network.mask }, { buffer: cutFlag }, stillView,
+    // The cut detector, subtitle protection and final warp must all see the
+    // same timestep. The model grid is aligned to 64 pixels on both axes.
+    function sliceOf(pair, a, b, index, target) {
+      const pixels = modelWidth * modelHeight;
+      const flow = { buffer: network.flow, offset: index * pixels * 16, size: pixels * 16 };
+      const slice = pair.slices[index] ??= {
+        cut: sceneDetection && group(device, cut, [
+          { buffer: size }, { buffer: a.tensor }, { buffer: b.tensor }, flow, { buffer: cutFlag },
+        ]),
+        core: overlayProtection && group(device, corePipeline, [
+          { buffer: size }, a.view, b.view, sampler, flow, coreView, { buffer: history },
+        ]),
+        draws: new Map(),
+      };
+      if (!slice.draws.has(target)) {
+        slice.draws.set(target, group(device, outputPipeline(target), [
+          { buffer: size }, a.view, b.view, sampler, flow,
+          { buffer: network.mask, offset: index * pixels * 4, size: pixels * 4 },
+          ...(sceneDetection ? [{ buffer: cutFlag }] : []), ...(overlayProtection ? [stillView] : []),
         ]));
       }
-      return pair.draws.get(target);
+      return slice;
     }
     function configureModel() {
       [modelWidth, modelHeight] = levels[level];
-      network.configure(modelWidth, modelHeight);
+      network.configure(modelWidth, modelHeight, 1, batchSize);
+      cachedTimes = null;
       lastFraction = 0.5;
       device.queue.writeBuffer(size, 0, new Uint32Array([modelWidth, modelHeight]));
       device.queue.writeBuffer(size, 8, new Float32Array([lastFraction]));
@@ -457,38 +546,64 @@
       slot.drawn = (slot.drawn ?? 0) + 1;
       encodeSlot(pass, slot);
     }
-    function setTime(fraction) {
+    // Flow, cut test, static map and the warp into `view`, with `pass` already holding the inputs' encoding.
+    function synthesize(encoder, pass, a, b, view, target, fraction, times) {
+      const pair = pairOf(a, b);
+      const pictures = [a, a.drawn, b, b.drawn];
+      const samePair = previousPair?.every((item, i) => item === pictures[i]);
+      // A batch may still have queued draws. Change policy only at a pair
+      // boundary so its remaining times keep using the same flow and mask.
+      if (!samePair && (activeOptimizationLevel !== optimizationLevel || activeShareMotion !== shareMotion)) {
+        if (activeOptimizationLevel >= 2 && optimizationLevel < 2) resetHistory();
+        activeOptimizationLevel = optimizationLevel;
+        activeShareMotion = shareMotion;
+        // One spare word in the size uniform controls both the core and final warp.
+        const flags = (shareMotion ? 1 : 0) | (optimizationLevel >= 2 ? 2 : 0) | (optimizationLevel >= 3 ? 4 : 0);
+        device.queue.writeBuffer(size, 12, new Uint32Array([flags]));
+      }
+      // A dropped frame might have been the first in the batch. Start inference
+      // on the first frame actually requested, then select each result in turn.
+      const precise = !activeShareMotion;
+      const plan = precise ? times : midpoint;
+      const index = precise && times ? times.indexOf(fraction) : 0;
+      if (index < 0 || plan?.length > batchSize) throw Error(t("fractionInvalid"));
+      const infer = !plan || plan !== cachedTimes || !samePair;
+      if (infer) {
+        if (plan) {
+          if (plan !== cachedTimes) network.setTimes(plan);
+        } else if (cachedTimes || fraction !== lastFraction) network.setTime(fraction);
+        network.run(pass, pair.infer, plan?.length ?? 1);
+        cachedTimes = plan;
+      }
       if (fraction !== lastFraction) {
-        network.setTime(fraction);
         device.queue.writeBuffer(size, 8, new Float32Array([fraction]));
         lastFraction = fraction;
       }
-    }
-    // Flow, cut test, static map and the warp into `view`, with `pass` already holding the inputs' encoding.
-    function synthesize(encoder, pass, a, b, view, target) {
-      const pair = pairOf(a, b);
-      network.run(pass, pair.infer);
-      pass.setPipeline(cut);
-      pass.setBindGroup(0, pair.cut);
-      pass.dispatchWorkgroups(1);
-      const steps = [[corePipeline, pair.core], [growPipeline, pair.grow]];
-      // Later times between the same two pictures add nothing to the history.
-      const pictures = [a, a.drawn, b, b.drawn];
-      if (!historyOf?.every((item, i) => item === pictures[i])) {
-        steps.unshift([historyPipeline, pair.history]);
-        historyOf = pictures;
+      const slice = sliceOf(pair, a, b, index, target);
+      if (sceneDetection && activeOptimizationLevel < 3 && (precise || infer)) {
+        pass.setPipeline(cut);
+        pass.setBindGroup(0, slice.cut);
+        pass.dispatchWorkgroups(1);
       }
-      for (const [pipeline, bindings] of steps) {
-        pass.setPipeline(pipeline);
-        pass.setBindGroup(0, bindings);
-        pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
+      if (overlayProtection && activeOptimizationLevel < 2) {
+        const steps = [[corePipeline, slice.core], [growPipeline, pair.grow]];
+        if (!samePair) {
+          steps.unshift([historyPipeline, pair.history]);
+          hasHistory = true;
+        }
+        for (const [pipeline, bindings] of steps) {
+          pass.setPipeline(pipeline);
+          pass.setBindGroup(0, bindings);
+          pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
+        }
       }
+      previousPair = pictures;
       pass.end();
       const render = encoder.beginRenderPass({ colorAttachments: [{
         view, loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1],
       }] });
       render.setPipeline(outputPipeline(target));
-      render.setBindGroup(0, drawOf(pair, a, b, target));
+      render.setBindGroup(0, slice.draws.get(target));
       render.draw(3);
       render.end();
     }
@@ -523,8 +638,7 @@
         const a = slots[previousSlot], b = slots[1 - previousSlot];
         if (a.input !== previous) prepareFrame(pass, a, previous);
         if (b.input !== current) prepareFrame(pass, b, current);
-        setTime(fraction);
-        synthesize(encoder, pass, a, b, context.getCurrentTexture().createView(), format);
+        synthesize(encoder, pass, a, b, context.getCurrentTexture().createView(), format, fraction);
         if (call) timer.stop(call, encoder);
         device.queue.submit([encoder.finish()]);
         timer?.submitted(call);
@@ -557,6 +671,15 @@
     // The GPU-resident path: playback draws each source frame into a ring texture, the engine
     // encodes it once, and interpolated frames go straight into the caller's texture. Nothing
     // here waits for the GPU; the queue orders every use of the shared buffers.
+    // Re-enabling subtitle protection starts a fresh history after skipped pairs.
+    function resetHistory() {
+      previousPair = null;
+      if (!hasHistory) return;
+      hasHistory = false;
+      const encoder = device.createCommandEncoder();
+      encoder.clearBuffer(history);
+      device.queue.submit([encoder.finish()]);
+    }
     function releaseRing() {
       for (const slot of ring) {
         slot.texture.destroy();
@@ -564,13 +687,30 @@
       }
       ring = [];
       pairs = new Map();
-      historyOf = null;
+      previousPair = null;
     }
     function available() {
       if (closed || gpuError) throw new Error(gpuError || t("engineClosed"));
     }
     const gpu = {
-      device,
+      device, batchSize, requestedBatchSize: effects.requestedBatchSize,
+      // 0 full quality, 1 share motion, 2 also skip overlay protection,
+      // 3 also skip scene detection. These are independent of the flow grid.
+      get optimizationLevel() { return optimizationLevel; },
+      get activeOptimizationLevel() { return activeOptimizationLevel; },
+      get shareMotion() { return shareMotion; },
+      get activeShareMotion() { return activeShareMotion; },
+      setOptimizationLevel(next, share = true) {
+        available();
+        if (!autoOptimize) return false;
+        if (!Number.isInteger(next) || next < 0 || next > 3) throw RangeError("Invalid RIFE optimization level");
+        // Sharing has no benefit when each pair needs only one intermediate.
+        const shared = next > 0 && share;
+        if (next === optimizationLevel && shareMotion === shared) return false;
+        optimizationLevel = next;
+        shareMotion = shared;
+        return true;
+      },
       get levels() { return levels.length; },
       get level() { return level; },
       get flowSize() { return [modelWidth, modelHeight]; },
@@ -597,15 +737,14 @@
         encodeSlot(pass, ring[i]);
         pass.end();
       },
-      interpolate(i, j, fraction, view, target) {
+      interpolate(i, j, fraction, view, target, times) {
         available();
         if (!(fraction > 0 && fraction < 1)) throw new Error(t("fractionInvalid"));
         const a = ring[i], b = ring[j];
         // A uniform write lands on the queue at once, so each frame is submitted before the next
         // one sets its time.
-        setTime(fraction);
         const encoder = device.createCommandEncoder();
-        synthesize(encoder, encoder.beginComputePass(), a, b, view, target);
+        synthesize(encoder, encoder.beginComputePass(), a, b, view, target, fraction, times);
         device.queue.submit([encoder.finish()]);
       },
       // A cheaper flow resolution. The slots' encodings depend on it, so encode the ring again.

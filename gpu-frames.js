@@ -32,10 +32,12 @@
     }
     return {
       add,
-      record(started, now) {
-        const ms = now - Math.max(started, lastDone);
+      completed(started, timed) {
+        // A full query ring makes the next frame use the clock. Even timed
+        // frames ahead of it must advance the end of its queue wait.
+        const now = performance.now();
+        if (!timed) add(now - Math.max(started, lastDone));
         lastDone = now;
-        add(ms);
       },
       high() {
         if (samples.length < 4) return seedMs;
@@ -162,7 +164,7 @@
     // An interpolated frame between two captured frames. Its handles share one render. The
     // inputs stay in the ring until the render is submitted; the output texture until the last
     // handle closes, which the presenting draw follows on the queue.
-    function interpolated(a, b, timestamp, fraction) {
+    function interpolated(a, b, timestamp, fraction, times) {
       const job = {a: a.retain(a.timestamp), b: b.retain(b.timestamp), refs: 0, output: null, ready: undefined, rendering: false};
       function releaseInputs() {
         job.a?.close();
@@ -192,7 +194,7 @@
           throw error;
         }
         let submitted;
-        try { submitted = gpu.interpolate(job.a.slot.index, job.b.slot.index, fraction, job.output.view, format); }
+        try { submitted = gpu.interpolate(job.a.slot.index, job.b.slot.index, fraction, job.output.view, format, times); }
         catch (error) { return failed(error); }
         function finish() {
           releaseInputs();
@@ -205,8 +207,8 @@
             }
             if (call) timer.submitted(call);
             device.queue.onSubmittedWorkDone().then(() => {
+              cost.completed(started, call?.slot >= 0);
               if (call) timer.done(call);
-              if (!(call?.slot >= 0)) cost.record(started, performance.now());
             }, () => timer?.failed(call));
           } catch (error) {
             timer?.failed(call);
@@ -260,11 +262,12 @@
       readyMs: frame => frame?.prepare ? cost.high() + 1 : 0,
       // The shortest wait for a frame: the next original arrives up to an input interval less
       // one output interval after the first in-between that needs it, or a full interval when
-      // the output grid does not line up with the originals, and then that frame has to render.
-      baseLead(inputPeriodMs, framePeriodMs) {
+      // the output grid does not line up with the originals. Allow for receipt of that
+      // original after its media time and for the render before applying the 30 ms floor.
+      baseLead(inputPeriodMs, framePeriodMs, sourceDelayMs = 0) {
         const ratio = inputPeriodMs / framePeriodMs, steps = Math.round(ratio);
         const gap = steps >= 1 && Math.abs(ratio - steps) < 0.01 ? inputPeriodMs - framePeriodMs : inputPeriodMs;
-        return Math.max(30, gap + cost.high() + 10);
+        return Math.max(30, sourceDelayMs + gap + cost.high() + 10);
       },
       // Rendered interpolated frames and their GPU time, for the interpolation time readout.
       timing: cost.totals,

@@ -131,6 +131,43 @@
   "playbackSettings": {
     "message": "Playback settings"
   },
+  "rifeSettings": {
+    "message": "RIFE settings"
+  },
+  "rifeSettingsCount": {
+    "message": "$1 of $2 on",
+    "description": "$1 is the number of enabled RIFE settings, $2 is the total."
+  },
+  "rifeScope": {
+    "message": "Also applies when RIFE takes over from VFG."
+  },
+  "rifeAutoOptimize": {
+    "message": "Auto optimization"
+  },
+  "rifeAutoOptimizeHelp": {
+    "message": "Turns features on and off to keep playback smooth."
+  },
+  "rifeAutoOptimizeActive": {
+    "message": "RIFE starts with all three features on. If playback keeps falling behind, it reduces the load in stages and restores features as playback stabilizes. Turn off auto optimization to use your saved settings again."
+  },
+  "rifePerFrameMotion": {
+    "message": "Estimate motion for each frame"
+  },
+  "rifePerFrameMotionHelp": {
+    "message": "Turn off to reuse one motion estimate per pair of source frames. This saves GPU work but can distort fast motion."
+  },
+  "rifeOverlayProtection": {
+    "message": "Protect subtitles and logos"
+  },
+  "rifeOverlayProtectionHelp": {
+    "message": "Keeps embedded subtitles and logos steady."
+  },
+  "rifeSceneDetection": {
+    "message": "Detect scene changes"
+  },
+  "rifeSceneDetectionHelp": {
+    "message": "Prevents frames from different scenes from blending."
+  },
   "playbackDetails": {
     "message": "Playback details"
   },
@@ -711,6 +748,18 @@
   },
   "statsModel": {
     "message": "Model"
+  },
+  "statsRifeAllOn": {
+    "message": "all on"
+  },
+  "statsRifeSharedMotion": {
+    "message": "shared motion"
+  },
+  "statsRifeOverlayOff": {
+    "message": "overlay protection off"
+  },
+  "statsRifeDetectionOff": {
+    "message": "cut detection off"
   },
   "statsInterpolation": {
     "message": "Interpolation time"

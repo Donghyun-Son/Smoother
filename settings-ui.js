@@ -61,6 +61,15 @@
   const output = document.getElementById('output-mode');
   const methods = document.querySelectorAll('[data-method]');
   const align = document.getElementById('align-fps');
+  const rifeAutoOptimize = document.getElementById('rife-auto-optimize');
+  const rifeManual = document.getElementById('rife-manual');
+  const rifeAutoNote = document.getElementById('rife-auto-note');
+  const rifeOptions = {
+    rifePerFrameMotion: document.getElementById('rife-per-frame-motion'),
+    rifeOverlayProtection: document.getElementById('rife-overlay-protection'),
+    rifeSceneDetection: document.getElementById('rife-scene-detection')
+  };
+  const rifeSummary = document.getElementById('rife-summary');
   const resolution = document.getElementById('skip-resolution');
   const resolutionWarning = document.getElementById('resolution-warning');
   for (const {width, height} of SmootherResolution.presets) {
@@ -80,7 +89,7 @@
   // The stats panel on the video. Pages without its switch leave it out.
   const statsOverlay = document.getElementById('stats-overlay');
   const controls = {interpolationEngine: engine, outputMode: output, alignFps: align, skipResolution: resolution,
-    ...statsOverlay && {statsOverlay}};
+    rifeAutoOptimize, ...rifeOptions, ...statsOverlay && {statsOverlay}};
   const selected = {};
   let saved;
 
@@ -130,6 +139,15 @@
       model.dataset.preferred = el.value === 'rife' ? SmootherModel.name : el.value === 'vfg-small' ? 'VFG Small' : 'VFG High';
       if (model.dataset.active !== 'true') model.textContent = model.dataset.preferred;
       showModelStatus();
+    } else if (key === 'rifeAutoOptimize' || Object.hasOwn(rifeOptions, key)) {
+      // Keep the manual choices in sync while automatic mode controls playback.
+      selected[key] = el.checked = value !== false;
+      const auto = selected.rifeAutoOptimize !== false;
+      rifeManual.hidden = auto;
+      rifeAutoNote.hidden = !auto;
+      const keys = Object.keys(rifeOptions);
+      rifeSummary.textContent = auto ? t('rifeAutoOptimize') :
+        t('rifeSettingsCount', keys.filter(name => selected[name] !== false).length, keys.length);
     } else if (key === 'alignFps') {
       selected[key] = el.checked = value !== false;
     } else if (key === 'statsOverlay') {
@@ -154,7 +172,7 @@
 
   for (const [key, el] of Object.entries(controls)) {
     el.addEventListener('change', async () => {
-      const value = el === align || el === statsOverlay ? el.checked : el === resolution ? Number(el.value) : el.value;
+      const value = typeof selected[key] === 'boolean' ? el.checked : el === resolution ? Number(el.value) : el.value;
       if (el === resolution) showResolutionInfo(value);
       el.disabled = true;
       try {
@@ -238,6 +256,7 @@
     }
   });
   chrome.storage.local.get({targetFps: 'auto', interpolationEngine: 'rife', outputMode: 'canvasVideo', alignFps: true,
+    rifeAutoOptimize: true, rifePerFrameMotion: true, rifeOverlayProtection: true, rifeSceneDetection: true,
     skipResolution: SmootherResolution.defaultLimit, statsOverlay: false}).then(prefs => {
     if (saved === undefined) show(prefs.targetFps);
     for (const key of Object.keys(controls)) {

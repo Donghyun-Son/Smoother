@@ -24,7 +24,7 @@
   // starts work that a queued frame needs before it can be shown, at prepareAheadMs() before
   // it is due and, at the latest, when it is shown; the GPU output renders interpolated frames
   // there. readyMs(image) is how long after it is written a frame is ready, and baseLead(input,
-  // output) the shortest wait, in milliseconds per frame period.
+  // output, sourceDelayMs) the shortest wait given those periods and the arrival delay, in ms.
   //
   // fps and inputFps count frames per second of media. The playback rate turns media time into
   // time on the system clock, and setPlaybackRate(rate) changes it while frames are queued: they
@@ -44,6 +44,8 @@
     let slowest = [], slowestNow = -Infinity, intervalEnd = -Infinity, secondEnd = null;
     let levelNow = -Infinity, levelBefore = -Infinity, levelSince = -Infinity;
     let started = null, leadSettled = 0, quietUntil = -Infinity, glide = null, rateChanged = -Infinity;
+    const startupMs = 2000, initialDelays = [];
+    let leadReadyAt = Infinity;
     // A change of rate that the source clock has not shown yet, and the last frame shown.
     let rateComing = null, shownTs = null;
     // The wait wanted before a change of rate held it to the limits of the new one.
@@ -447,6 +449,7 @@
       if (sameTrackRate && baseLeadMs < nominalLeadMs) return;
       // Frames of another cadence are ready at other times: measure again.
       if (first || (before !== null && Math.abs(base - before) > 2)) {
+        initialDelays.length = 0;
         slowest = [];
         slowestNow = levelNow = levelBefore = -Infinity;
         leadMs = base;
@@ -520,6 +523,7 @@
       // after a change. None of that says how late frames will be, and none of it may lengthen
       // the wait. What was measured before still holds: it is time on the system clock.
       quietUntil = now + 500;
+      initialDelays.length = 0;
       leadSettled = Math.max(leadSettled, quietUntil);
       // A change back before the clock showed the first one leaves nothing to change but what the
       // clock may have done meanwhile: follow it as closely as after a change.
@@ -598,6 +602,26 @@
       if (!((hole > 2.5 && starved) || (hole > 1.5 && again)) || !(dueInMs(ts, sourceMs) > 0)) return;
       glide = {picture: ts / 1000, at: now, pace: rate / 4};
     }
+    // During GPU stream startup the first intermediates can already be too late for
+    // canWrite, so their arrival never reaches settleLead. Sample once per original
+    // before that check. Keep this estimate out of the long-term high-water mark.
+    function observeSource(timestampUs) {
+      const now = performance.now();
+      started ??= now;
+      if (now - started >= startupMs || now < quietUntil || glide || rateComing) return;
+      const delay = (clockNow() - timestampUs / 1000) / rate;
+      if (!Number.isFinite(delay)) return;
+      initialDelays.push(delay);
+      if (initialDelays.length < 5) return;
+      const median = [...initialDelays].sort((a, b) => a - b)[2];
+      initialDelays.shift();
+      if (median <= 0) return;
+      // Slow first renders can inflate the GPU estimate too. Add at most the
+      // observed source delay to the original budget for this cadence.
+      const wanted = baseLead(inputPeriodMs, framePeriodMs, median);
+      leadMs = Math.max(leadMs, Math.min(maxLeadMs, baseLeadMs + median, wanted));
+      leadSettled = now;
+    }
     // The wait also has to cover how long after its place in the source a
     // frame is ready here: the next original has to be presented, captured and
     // interpolated first. Chromium presents a source frame some time before or
@@ -616,7 +640,7 @@
       started ??= now;
       // Starting up delays the first frames by more than playback does later, and so does a
       // change of playback rate for a moment.
-      if (now - started < 2000 || now < quietUntil) return;
+      if (now - started < startupMs || now < quietUntil) return;
       const late = (clockNow() - timestampUs / 1000) / rate + (readyMs?.(image) ?? 0);
       const margin = (refreshSynced() && !stalled ? refreshMs / 2 : 0) + 4;
       if (!(late + margin <= maxLeadMs + framePeriodMs)) return;
@@ -632,6 +656,7 @@
       slowestNow = Math.max(slowestNow, late);
       secondEnd ??= now + 1000;
       if (now >= secondEnd && slowest.length >= 8) {
+        if (leadReadyAt === Infinity) leadReadyAt = now;
         if (now - levelSince > 30000) {
           levelBefore = levelNow;
           levelNow = -Infinity;
@@ -667,11 +692,12 @@
     signal?.addEventListener('abort', close, {once: true});
     return {
       canWrite, write, close, fail, setInputFps, setPlaybackRate, waitForSlot,
+      observeSource: baseLead ? observeSource : undefined,
       get closed() { return closed; },
       get playbackRate() { return rate; },
       // The wait in effect, which differs from the one wanted while it glides after a change of rate.
       stats: () => ({submitted, dropped, queue: frames.length, leadMs: lead(), baseLeadMs,
-        lateMs: Math.max(levelNow, levelBefore)})
+        lateMs: Math.max(levelNow, levelBefore), leadReadyAt})
     };
   }
 

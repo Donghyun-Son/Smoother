@@ -5,6 +5,7 @@ const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {test} = require('node:test');
 const {runInNewContext} = require('node:vm');
+const {text: messages} = require('./text.cjs');
 
 const overlay = readFileSync(join(__dirname, '..', 'stats-overlay.js'), 'utf8');
 
@@ -21,7 +22,7 @@ function style() {
 
 // A page with one <video>. The top layer is a list in paint order: its last element is on top.
 // Listeners that the overlay adds to the document and window are counted while they live.
-function page({vw = 1280, vh = 720, rect = {left: 100, top: 50, width: 640, height: 360}} = {}) {
+function page({vw = 1280, vh = 720, rect = {left: 100, top: 50, width: 640, height: 360}, locale} = {}) {
   const p = {topLayer: [], frames: [], live: new Set(), rects: 0, points: [], roots: [], hit: undefined, now: 0,
     panel: {width: 240, height: 180}, rect, closes: 0, unslotted: null};
   // The hit test of a document or shadow root: what is at the point, the host by default.
@@ -132,7 +133,7 @@ function page({vw = 1280, vh = 720, rect = {left: 100, top: 50, width: 640, heig
 
   const context = {AbortController, performance: {now: () => p.now}};
   runInNewContext(overlay, context);
-  const text = (name, ...parts) => parts.length ? `${name}(${parts.join(',')})` : name;
+  const text = locale ? messages(locale) : (name, ...parts) => parts.length ? `${name}(${parts.join(',')})` : name;
   p.overlay = context.SmootherStatsOverlay.create({document: doc, window: win, text, onClose: () => p.closes++});
   Object.assign(p, {doc, win, viewport, created, sheets, Element,
     flush() { const frames = p.frames.splice(0); for (const frame of frames) frame?.(); return frames.filter(Boolean).length; },
@@ -303,6 +304,30 @@ test('update fills the rows, writes only changed text, and hides rows without da
   assert.equal(p.rows().statsStatus, 'effectOriginal · liveStream');
   assert.equal(p.rows().statsPicture, 'statsPictureOriginal');
   p.overlay.hide();
+});
+
+test('the model row only reports active RIFE optimizations, including recovery and single-intermediate playback', () => {
+  for (const locale of ['ko', 'en']) {
+    const p = page({locale}), t = messages(locale);
+    const model = [full.modelName, full.backendName, full.precision].join(' · ');
+    const check = (level, shared, settings) => {
+      p.overlay.update({...full, rifeOptimizationLevel: level, rifeSharedMotion: shared});
+      const expected = settings ? [model, t('rifeAutoOptimize'), ...settings.map(key => t(key))].join(' · ') : model;
+      assert.equal(p.rows()[t('statsModel')], expected);
+    };
+    check(0, false, ['statsRifeAllOn']);
+    check(1, true, ['statsRifeSharedMotion']);
+    check(2, true, ['statsRifeSharedMotion', 'statsRifeOverlayOff']);
+    check(3, true, ['statsRifeSharedMotion', 'statsRifeOverlayOff', 'statsRifeDetectionOff']);
+    check(3, false, ['statsRifeOverlayOff', 'statsRifeDetectionOff']);
+    check(2, false, ['statsRifeOverlayOff']);
+    check(0, false, ['statsRifeAllOn']);
+    for (const level of [null, undefined, -1, 4, '1', 1.5]) check(level, true);
+    p.overlay.update({...full, passThrough: 'speed', rifeOptimizationLevel: 1});
+    assert.equal(p.rows()[t('statsModel')], model);
+    p.overlay.update({...full, kind: 'warming', rifeOptimizationLevel: 1});
+    assert.equal(p.rows()[t('statsModel')], model);
+  }
 });
 
 test('number rows break only between segments, and sentences still wrap at their own spaces', () => {

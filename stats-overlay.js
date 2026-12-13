@@ -171,6 +171,16 @@ dd[data-state="off"] { color: #ffd18a; }
       return full === video || video.getRootNode?.()?.fullscreenElement === video ? 'video' : 'player';
     }
 
+    function rifeOptimization(s) {
+      const level = s.rifeOptimizationLevel;
+      if (!Number.isInteger(level) || level < 0 || level > 3 || s.kind !== 'running' || s.passThrough) return '';
+      // With only one intermediate frame there is no motion to share, even
+      // when the controller has turned off the other features.
+      return tight([t('rifeAutoOptimize'), level === 0 && t('statsRifeAllOn'),
+        (level === 1 || (level >= 2 && s.rifeSharedMotion === true)) && t('statsRifeSharedMotion'),
+        level >= 2 && t('statsRifeOverlayOff'), level === 3 && t('statsRifeDetectionOff')]);
+    }
+
     function render(s) {
       const headline = status(s);
       write('status', headline);
@@ -213,7 +223,8 @@ dd[data-state="off"] { color: #ffd18a; }
         // false also means not probed yet.
         s.hdr === true && 'HDR']));
 
-      write('model', join([...[string(s.modelName), string(s.backendName), string(s.precision)].map(glue), string(s.engineFallback)]));
+      write('model', join([tight([string(s.modelName), string(s.backendName), string(s.precision)]),
+        rifeOptimization(s), string(s.engineFallback)]));
 
       const mode = s.outputMode === 'lowLatency' ? t('outputDirectFrames')
         : s.outputMode === 'canvasVideo' ? t('outputCanvasVideo')
