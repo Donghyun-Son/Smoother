@@ -23,7 +23,7 @@
   },
   "commands": {
     "toggle-stats": {
-      "suggested_key": {"default": "Alt+Shift+M"},
+      "suggested_key": {"default": "Ctrl+Shift+S"},
       "description": "__MSG_commandToggleStats__"
     }
   },
