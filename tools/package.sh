@@ -15,7 +15,7 @@ files=(
   ui.css popup.html popup.css popup.js settings-ui.js
   sites.html sites.js sites.css
   models.html models.js models.css
-  icons/icon-16.png icons/icon-32.png icons/icon-48.png icons/icon-128.png
+  icons/smoother.svg icons/icon-16.png icons/icon-32.png icons/icon-48.png icons/icon-128.png
   store/privacy.html store/privacy.ko.html
 )
 
@@ -31,7 +31,7 @@ const uiPages = [manifest.action.default_popup, manifest.options_ui.page, "model
       [...read(file).matchAll(/\x27([\w\/.-]+\.js)\x27/g)].map(match => match[1])),
     ...Object.values(manifest.icons || {}),
     ...uiPages,
-    ...uiPages.flatMap(page => [...read(page).matchAll(/<(?:script|link)\b[^>]*?\s(?:src|href)="([^"]+)"/g)].map(match => match[1])),
+    ...uiPages.flatMap(page => [...read(page).matchAll(/<(?:script|link|img)\b[^>]*?\s(?:src|href)="([^"]+)"/g)].map(match => match[1])),
     manifest.default_locale && `_locales/${manifest.default_locale}/messages.json`,
     ...(manifest.web_accessible_resources || []).flatMap(entry => entry.resources),
   ].filter(Boolean);

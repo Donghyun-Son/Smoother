@@ -14,7 +14,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 // The popup with stored settings, in front of a tab whose page reports the given state.
 // Chrome lists the extension's commands with the shortcut that is assigned to each.
 async function popup(stored, state, locale = 'en', grant = true, session = {}, siteReply = {ok: true},
-  commands = [{name: 'toggle-stats', shortcut: 'Ctrl+Shift+S'}]) {
+  commands = [{name: 'toggle-stats', shortcut: 'Ctrl+Shift+S'}, {name: 'toggle-interpolation', shortcut: 'Alt+Shift+V'}]) {
   const elements = new Map(), changed = [], requests = [], siteRequests = [];
   const t = text(locale);
   let onMessage, refreshTick, accessAdded, accessRemoved, serial = 0, failNextSave = false;
@@ -22,16 +22,31 @@ async function popup(stored, state, locale = 'en', grant = true, session = {}, s
   const element = id => {
     if (!elements.has(id)) elements.set(id, Object.assign(new EventTarget(), {
       dataset: {}, textContent: '', hidden: false, checked: false, disabled: false, value: '', validity: {valid: true},
-      setAttribute(name, value) { this[name] = value; }, removeAttribute(name) { delete this[name]; }
+      setAttribute(name, value) { this[name] = value; }, removeAttribute(name) { delete this[name]; },
+      focus() { this.focused = true; }, select() {}, reportValidity() { return this.validity.valid; }
     }));
     return elements.get(id);
   };
   const options = [];
+  const html = readFileSync(join(__dirname, '..', 'popup.html'), 'utf8');
+  const presets = [...html.matchAll(/data-fps="(\w+)"/g)].map(([, fps]) => {
+    const button = element('preset-' + fps);
+    button.dataset.fps = fps;
+    return button;
+  });
+  const entries = {'[data-fps]': presets, '[data-engine]': [], '[data-method]': []};
+  for (const [, key, value] of html.matchAll(/data-(engine|method)="([\w-]+)"/g)) {
+    const entry = element(key + '-' + value);
+    entry.dataset[key] = value;
+    entries['[data-' + key + ']'].push(entry);
+  }
+  const opened = [];
   const models = {};
   element('skip-resolution').add = option => options.push(option);
   const context = {
     SmootherModelStore: {async list() { return models; }},
-    document: {getElementById: element, documentElement: {}, querySelectorAll: () => []},
+    document: {getElementById: element, documentElement: {},
+      querySelectorAll: selector => entries[selector] ?? []},
     Option: function(text, value) { return {text, value}; },
     crypto: {randomUUID: () => String(++serial)}, setInterval: fn => { refreshTick = fn; return 1; }, clearInterval() {},
     chrome: {
@@ -70,6 +85,7 @@ async function popup(stored, state, locale = 'en', grant = true, session = {}, s
       },
       commands: {async getAll() { return commands; }},
       tabs: {
+        async create({url}) { opened.push(url); },
         async query() { return [{id: 7}]; },
         async sendMessage(tabId, message) {
           if (!state) throw Error('No page script in this tab.');
@@ -93,7 +109,7 @@ async function popup(stored, state, locale = 'en', grant = true, session = {}, s
   for (const script of scripts) runInNewContext(script, context);
   await settle();
   return {
-    element, requests, siteRequests, session, stored, options, models,
+    element, requests, siteRequests, session, stored, options, models, opened,
     setPrefs: context.chrome.storage.local.set,
     failNextSave() { failNextSave = true; },
     async poll(next) { state = next; await refreshTick(); await settle(); },
@@ -186,6 +202,7 @@ test('the model page imports a file pair and reports failed replacements without
   assert.equal(get('.import span').textContent, t('replaceModel'));
   await select('wrong.onnx');
   assert.equal(get('save-error').textContent, t('vfgHighFilesInvalid'));
+  assert.equal(get('details').open, true);
   assert.equal(get('.remove').hidden, false);
   get('.remove').dispatchEvent(new Event('click'));
   await settle();
@@ -281,6 +298,47 @@ test('a resolution limit above 4K, or no limit, shows a warning', async () => {
   assert.equal(text('ko')('resolutionWarning'), '4K를 초과하면 오류가 발생할 수 있습니다.');
 });
 
+test('model help marks the preference even when a different model is playing', async () => {
+  const p = await popup({interpolationEnabled: true}, {kind: 'running', visible: true, modelName: 'Practical-RIFE v4.25'});
+  const models = ['rife', 'vfg-small', 'vfg-high'];
+  for (const interpolationEngine of [...models, 'unknown']) {
+    await p.setPrefs({interpolationEngine});
+    const selected = models.includes(interpolationEngine) ? interpolationEngine : 'rife';
+    for (const id of models) {
+      assert.equal(p.element('engine-' + id)['aria-current'], String(id === selected));
+    }
+    assert.equal(p.element('model').textContent, 'Practical-RIFE v4.25');
+  }
+});
+
+test('output help marks the selected method and resolution help follows the confirmed pixel limit', async () => {
+  for (const locale of ['ko', 'en']) {
+    const t = text(locale);
+    const p = await popup({}, null, locale);
+    const methods = ['canvasVideo', 'lowLatency', 'compatibility'];
+    for (const outputMode of methods) {
+      await p.setPrefs({outputMode});
+      for (const method of methods) {
+        assert.equal(p.element('method-' + method)['aria-current'], String(method === outputMode));
+      }
+    }
+    const limit = p.element('resolution-limit'), hint = p.element('resolution-hint');
+    assert.equal(limit.textContent, t('resolutionPixels', 2160, '8,294,400'));
+    await p.setPrefs({skipResolution: 1080});
+    assert.equal(limit.textContent, t('resolutionPixels', 1080, '2,073,600'));
+    assert.equal(hint.textContent, t('skipResolutionHint', 1920, 1080));
+    const select = p.element('skip-resolution');
+    p.failNextSave();
+    select.value = '0';
+    select.dispatchEvent(new Event('change'));
+    await settle();
+    assert.equal(limit.textContent, t('resolutionPixels', 1080, '2,073,600'));
+    await p.setPrefs({skipResolution: 0});
+    assert.equal(limit.textContent, t('noResolutionLimit'));
+    assert.equal(hint.textContent, t('unlimitedResolutionHint'));
+  }
+});
+
 test('playback details show source dimensions even when the resolution cutoff skips interpolation', async () => {
   const reason = text('ko')('originalResolutionLimit', 1080, 2560, 1920, 1080);
   const p = await popup({interpolationEnabled: true}, {kind: 'original', width: 1080, height: 2560, detail: reason}, 'ko');
@@ -313,7 +371,7 @@ test('the popup shows playback figures in the language of the browser', async ()
   assert.equal(faster.element('actual').textContent, '119.9 fps');
   assert.equal(ko.element('status-title').textContent, '보간 적용 중');
   assert.deepEqual(shown(ko), {rate: '29.97 → 59.94 fps', actual: '59.9 fps', interpolation: '측정 중',
-    generated: (1234).toLocaleString() + '장', codec: '저지연 · 동영상 트랙', delay: '95 ms'});
+    generated: (1234).toLocaleString() + '장', codec: '프레임 직접 출력', delay: '95 ms'});
   for (const [locale, label] of [['en', 'GPU stream'], ['ko', 'GPU 스트림']]) {
     const canvas = await popup({interpolationEnabled: true}, {...state, outputMode: 'canvasVideo', codec: 'WebGPU'}, locale);
     assert.equal(canvas.element('codec').textContent, label);
@@ -328,6 +386,7 @@ test('the output method keeps each choice the popup offers, and an unknown one r
   const p = await popup({outputMode: 'compatibility'}, null);
   const select = p.element('output-mode');
   assert.equal(select.value, 'compatibility');
+  assert.equal(p.element('settings-summary').textContent, 'RIFE · Compatibility');
   for (const value of values) {
     await p.setPrefs({outputMode: value});
     assert.equal(select.value, value);
@@ -340,6 +399,8 @@ test('the output method keeps each choice the popup offers, and an unknown one r
   await settle();
   assert.equal(p.stored.outputMode, 'compatibility');
   assert.equal(select.value, 'compatibility');
+  await p.setPrefs({interpolationEngine: 'vfg-small', outputMode: 'lowLatency'});
+  assert.equal(p.element('settings-summary').textContent, 'VFG Small · Direct frames');
 });
 
 test('the headline and live rates follow the visible output, including a yet-unmeasured rate', async () => {
@@ -391,7 +452,7 @@ test('polling idle frames does not re-announce an unchanged active player, and a
 test('power asks for access before enabling, and discloses data use when access is needed', async () => {
   const p = await popup({interpolationEnabled: false}, null);
   assert.equal(p.element('data-use').hidden, false);
-  assert.equal(p.element('enabled')['aria-describedby'], 'data-use');
+  assert.equal(p.element('enabled')['aria-describedby'], 'power-shortcut data-use');
   await p.toggle('enabled', true);
   // The note for the background script is there when Chrome asks, and gone after the answer.
   assert.deepEqual(p.requests, [{origins: ['https://*/*', 'http://*/*'], noted: true}]);
@@ -401,7 +462,7 @@ test('power asks for access before enabling, and discloses data use when access 
   assert.equal(p.stored.interpolationEnabled, false);
   assert.equal(p.requests.length, 1);
   assert.equal(p.element('data-use').hidden, true);
-  assert.equal(p.element('enabled')['aria-describedby'], undefined);
+  assert.equal(p.element('enabled')['aria-describedby'], 'power-shortcut');
   await p.revokeAccess();
   assert.equal(p.element('data-use').hidden, false);
 
@@ -434,6 +495,60 @@ test('power stays off during the permission prompt and ignores repeated activati
   assert.equal(power.ariaDisabled, 'false');
 });
 
+test('FPS presets, custom values and cancel all track the last confirmed target', async () => {
+  const p = await popup({}, null, 'ko');
+  const click = async name => { p.element(name).dispatchEvent(new Event('click')); await settle(); };
+  const input = p.element('target-fps');
+  assert.equal(p.element('preset-auto')['aria-pressed'], 'true');
+  await click('preset-120');
+  assert.equal(p.stored.targetFps, 120);
+  assert.equal(p.element('preset-120')['aria-pressed'], 'true');
+  await click('edit-fps');
+  assert.equal(input.value, '120');
+  assert.equal(input.disabled, false);
+  input.value = '75';
+  await click('edit-fps');
+  assert.equal(input.value, '120');
+  assert.equal(p.stored.targetFps, 120);
+  await click('edit-fps');
+  input.value = '59.94';
+  input.valueAsNumber = 59.94;
+  input.dispatchEvent(new Event('input'));
+  assert.equal(p.element('apply-fps').disabled, false);
+  p.element('fps-setting').dispatchEvent(new Event('submit'));
+  await settle();
+  assert.equal(p.stored.targetFps, 59.94);
+  assert.equal(p.element('custom-label').textContent, '59.94 fps');
+  assert.equal(p.element('fps-controls').hidden, true);
+  assert.equal(p.element('preset-120')['aria-pressed'], 'false');
+  p.failNextSave();
+  await click('preset-60');
+  assert.equal(p.element('custom-label').textContent, '59.94 fps');
+  assert.equal(p.element('fps-error').hidden, false);
+  await click('preset-auto');
+  assert.equal(p.stored.targetFps, 'auto');
+  assert.equal(p.element('fps-error').hidden, true);
+  await p.setPrefs({targetFps: 144});
+  assert.equal(p.element('preset-144')['aria-pressed'], 'true');
+});
+
+test('the popup shows the assigned power key, including conflicts, and follows shortcut changes to power', async () => {
+  const p = await popup({}, null);
+  assert.equal(p.element('power-shortcut').textContent, 'Alt+Shift+V');
+  p.element('edit-shortcuts').dispatchEvent(new Event('click'));
+  assert.deepEqual(p.opened, ['chrome://extensions/shortcuts']);
+  await p.setPrefs({interpolationEnabled: true});
+  assert.equal(p.element('enabled').ariaChecked, 'true');
+  await p.setPrefs({interpolationEnabled: false});
+  assert.equal(p.element('enabled').ariaChecked, 'false');
+  for (const shortcut of ['Ctrl+Shift+Y', '']) {
+    const ko = await popup({}, null, 'ko', true, {}, {ok: true}, [{name: 'toggle-interpolation', shortcut}]);
+    assert.equal(ko.element('power-shortcut').textContent, shortcut || text('ko')('shortcutUnset'));
+    assert.equal(ko.element('stats-shortcut').textContent, text('ko')('shortcutUnset'));
+    assert.equal(ko.element('power-shortcut').hidden, false);
+  }
+});
+
 test('the stats switch follows the stored setting, wherever it changes, and says which shortcut toggles it', async () => {
   const p = await popup({}, null);
   const toggle = p.element('stats-overlay'), hint = p.element('stats-shortcut');
@@ -441,7 +556,7 @@ test('the stats switch follows the stored setting, wherever it changes, and says
   assert.equal(toggle.checked, false);
   assert.equal(toggle.disabled, false);
   assert.equal(hint.hidden, false);
-  assert.equal(hint.textContent, text()('statsOverlayShortcut', 'Ctrl+Shift+S'));
+  assert.equal(hint.textContent, 'Ctrl+Shift+S');
   await p.toggle('stats-overlay', true);
   assert.equal(p.stored.statsOverlay, true);
   // The panel's close button or the shortcut changes it in a page.
@@ -460,10 +575,10 @@ test('the stats switch follows the stored setting, wherever it changes, and says
 
   const on = await popup({statsOverlay: true}, null, 'ko', true, {}, {ok: true}, [{name: 'toggle-stats', shortcut: 'Ctrl+Shift+Y'}]);
   assert.equal(on.element('stats-overlay').checked, true);
-  assert.equal(on.element('stats-shortcut').textContent, text('ko')('statsOverlayShortcut', 'Ctrl+Shift+Y'));
+  assert.equal(on.element('stats-shortcut').textContent, 'Ctrl+Shift+Y');
   // Chrome leaves the shortcut empty when none is set, or when the suggested one was taken.
   for (const commands of [[{name: '_execute_action', shortcut: 'Alt+S'}, {name: 'toggle-stats', shortcut: ''}], []]) {
     const none = await popup({}, null, 'en', true, {}, {ok: true}, commands);
-    assert.equal(none.element('stats-shortcut').textContent, text()('statsOverlayNoShortcut'));
+    assert.equal(none.element('stats-shortcut').textContent, text()('shortcutUnset'));
   }
 });

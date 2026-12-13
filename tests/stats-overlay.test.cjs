@@ -327,7 +327,7 @@ test('number rows break only between segments, and sentences still wrap at their
   assert.equal(text.statsStatus, 'effectOriginal' + separator + sentence);
   assert.equal(text.statsPicture, 'statsPictureOriginal' + separator + sentence);
   assert.equal(text.statsModel, 'RIFE' + separator + sentence);
-  assert.equal(text.outputMode, 'outputLowLatency' + separator + sentence);
+  assert.equal(text.outputMode, 'outputDirectFrames' + separator + sentence);
   p.overlay.hide();
 });
 

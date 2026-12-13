@@ -16,7 +16,7 @@
 //   ko    the panel text in Korean (--lang=ko), windowed and with the video fullscreen.
 //   csp   windowed, the page served with Content-Security-Policy: style-src 'none'.
 //   quick    (a), (b), (c) and documentElement fullscreen (r) with 4 s holds, the × per case, row
-//            wrapping, the command guard and the console; English.
+//            wrapping, the command guard, interpolation off/on and the console; English.
 //   koquick  (a) windowed in Korean: rows, wrapping, Delay wording.
 // SMOOTHER_STATS_PASSES  how many times the 8x pass-through case runs (default 5).
 //
@@ -601,7 +601,10 @@ async function trial(runName, ext, temp) {
       await page.click('#fs-video');
       await untilVisible(); await delay(3500); await untilVisible();
       await quickHold('(c) video fullscreen', async () => {
-        const p = await panel();
+        // The player's controls can disappear just before untilVisible returns.
+        // The overlay samples that change on its next 500 ms update.
+        let p = await panel();
+        if (row(p, 0) === texts.effectOriginal) { await delay(600); p = await panel(); }
         judgePlacement('(c) video fullscreen', p, {parent: 'documentElement', closeExpected: 'hidden'});
         judgeRows('(c) video fullscreen', p, texts.statsScreenVideo);
         judgeTop('(c) video fullscreen', await topLayer());
@@ -646,6 +649,24 @@ async function trial(runName, ext, temp) {
       await delay(1000);
       const after = await getStored(), cmdEvents = await worker.evaluate(() => globalThis.__commandEvents.splice(0));
       note('CDP key Ctrl+Shift+S: onCommand events and resulting state', {events: cmdEvents.length, before, after});
+      // Invoke Chrome's registered callback directly. Synthesized page keys don't reliably
+      // reach browser commands, even when a keyboard shortcut is assigned.
+      const bindings = await worker.evaluate(() => chrome.commands.getAll());
+      const power = bindings.find(c => c.name === 'toggle-interpolation');
+      const stats = bindings.find(c => c.name === 'toggle-stats');
+      check('Chrome assigned both commands distinct shortcuts', !!power?.shortcut && !!stats?.shortcut &&
+        power.shortcut !== stats.shortcut, bindings);
+      const togglePower = () => worker.evaluate(() =>
+        Promise.all(globalThis.__commandListeners.map(fn => fn('toggle-interpolation'))));
+      await togglePower();
+      await ctl.waitForFunction(async () => !(await chrome.scripting.getRegisteredContentScripts()).length);
+      await delay(500);
+      const stopped = await status();
+      check('interpolation command stops playback processing without changing the stats switch',
+        stopped?.kind === 'off' && await getStored() === after, pick(stopped));
+      await togglePower();
+      const resumed = await steady('interpolation command');
+      check('interpolation command resumes processing on the same video', await getStored() === after, resumed);
       return finish();
     }
 

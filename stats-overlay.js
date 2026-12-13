@@ -13,7 +13,7 @@
   // The panel starts this far inside the video's top-left corner, and keeps this far from the viewport's edges.
   const inset = 8, margin = 4;
   // The close button's centre, from the panel's top-right corner: its offset plus half its size.
-  const closeFromRight = 3 + 10, closeFromTop = 3 + 10;
+  const closeFromRight = 1 + 12, closeFromTop = 1 + 12;
   // Raises that answer other popovers opening, within this window; past them the next update() raises.
   const burstMs = 2000, burstRaises = 3;
   // A close button hidden for a cover is tested again after this many updates, about 5 s at one per 500 ms.
@@ -24,26 +24,28 @@
 
   const sheetText = `
 .panel {
-  position: relative; box-sizing: border-box; min-width: 220px; max-width: min(400px, calc(100vw - 8px));
-  padding: 5px 8px 7px; border-radius: 6px; background: rgba(16, 16, 16, 0.8); color: #eee;
+  position: relative; box-sizing: border-box; min-width: min(220px, calc(100vw - 8px)); max-width: min(400px, calc(100vw - 8px));
+  padding: 6px 10px 9px; border-radius: 9px; background: rgba(16, 16, 16, 0.88); color: #f5faff;
+  box-shadow: inset 0 0 0 1px #d9f1ff38, 0 2px 10px #00101e26;
   font: 11px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-variant-numeric: tabular-nums;
   text-align: start; pointer-events: none; user-select: none; -webkit-user-select: none; cursor: default;
 }
-.title { display: block; margin: 0 22px 3px 0; font-weight: 600; white-space: nowrap; }
+.title { display: block; margin: 0 18px 5px 0; font-size: 12px; font-weight: 650; color: #88f4d8; }
 .close {
-  all: unset; position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; border-radius: 4px;
-  font: 16px/20px system-ui, sans-serif; text-align: center; color: inherit; cursor: pointer; pointer-events: auto;
+  all: unset; position: absolute; top: 1px; right: 1px; width: 24px; height: 24px; border-radius: 7px;
+  font: 17px/24px system-ui, sans-serif; text-align: center; color: inherit; cursor: pointer; pointer-events: auto;
 }
 .close[hidden] { display: none; }
 .close:hover { background: rgba(255, 255, 255, 0.18); }
-.close:focus-visible { outline: 2px solid #8ab4f8; outline-offset: -2px; }
-.rows { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 1px 10px; margin: 0; }
+.close:focus-visible { outline: 2px solid #88f4d8; outline-offset: -2px; }
+.rows { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 1px 12px; margin: 0;
+  padding-top: 5px; border-top: 1px solid #d9f1ff38; }
 .row { display: contents; }
 .row[hidden] { display: none; }
-dt { margin: 0; color: #aaa; white-space: nowrap; }
+dt { margin: 0; color: #beced9; white-space: nowrap; }
 dd { margin: 0; word-break: keep-all; overflow-wrap: anywhere; }
-dd[data-state="on"] { color: #81c995; }
-dd[data-state="off"] { color: #fdd663; }
+dd[data-state="on"] { color: #88f4d8; }
+dd[data-state="off"] { color: #ffd18a; }
 @media (forced-colors: active) {
   .panel { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }
   dt, dd[data-state] { color: CanvasText; }
@@ -213,7 +215,7 @@ dd[data-state="off"] { color: #fdd663; }
 
       write('model', join([...[string(s.modelName), string(s.backendName), string(s.precision)].map(glue), string(s.engineFallback)]));
 
-      const mode = s.outputMode === 'lowLatency' ? t('outputLowLatency')
+      const mode = s.outputMode === 'lowLatency' ? t('outputDirectFrames')
         : s.outputMode === 'canvasVideo' ? t('outputCanvasVideo')
           : s.outputMode === 'compatibility'
             ? string(s.codec) ? t('outputCompatibility', s.codec) : t('outputCompatibilityOption') : '';

@@ -12,9 +12,24 @@
   <script defer src="sites.js"></script>
 </head>
 <body>
-  <header class="masthead">
-    <div class="brand"><img src="icons/icon-48.png" alt="" width="36" height="36"><span>Smoother</span></div>
-    <a id="privacy-link" href="store/privacy.html" data-i18n="privacyPolicy">Privacy policy</a>
+  <header>
+    <div class="masthead">
+      <div class="brand"><img src="icons/smoother.svg" alt="" width="34" height="34">Smoother</div>
+      <nav>
+        <a href="sites.html" aria-current="page">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+          <span data-i18n="manageSites">Manage sites</span>
+        </a>
+        <a href="models.html">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>
+          <span data-i18n="manageModels">Manage VFG models</span>
+        </a>
+      </nav>
+      <a id="privacy-link" href="store/privacy.html">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5z"/><path d="m9 12 2 2 4-4"/></svg>
+        <span data-i18n="privacyPolicy">Privacy policy</span>
+      </a>
+    </div>
   </header>
   <main>
     <div class="title-row">
@@ -24,7 +39,10 @@
       </div>
       <button type="button" id="enable-all" data-i18n="enableAllSites" hidden>Turn all back on</button>
     </div>
-    <p id="power-note" data-i18n="sitePowerNote" hidden>Global power is off. Restored sites can use interpolation when you turn it on.</p>
+    <p id="power-note" hidden>
+      <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.25"/></svg>
+      <span data-i18n="sitePowerNote">Global power is off. Restored sites can use interpolation when you turn it on.</span>
+    </p>
     <div id="undo-panel" hidden>
       <p id="undo-note" role="status"></p>
       <button type="button" id="undo-enable-all" aria-describedby="undo-note" data-i18n="undoBulkAction">Undo</button>
@@ -36,7 +54,13 @@
     </div>
     <ul id="sites-list" aria-labelledby="list-title" hidden></ul>
     <div id="empty" class="state" hidden>
-      <span class="empty-check" aria-hidden="true">✓</span>
+      <svg class="empty-icon" aria-hidden="true" viewBox="0 0 80 72">
+        <circle cx="36" cy="34" r="26"/>
+        <ellipse cx="36" cy="34" rx="12" ry="26"/>
+        <path d="M10 34h52M15 19q21 10 42 0M15 49q21-10 42 0"/>
+        <circle cx="56" cy="51" r="15"/>
+        <path d="m49 51 5 5 9-10"/>
+      </svg>
       <p class="empty-title" data-i18n="noDisabledSites">No sites turned off</p>
       <p class="empty-hint" data-i18n="noDisabledSitesHint">Sites appear here when you turn off “Use on this site” in the popup.</p>
     </div>

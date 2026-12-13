@@ -56,6 +56,7 @@ async function update(row, files) {
   } catch (problem) {
     feedback.textContent = '';
     error.textContent = problem.message || t('vfgStoreFailed');
+    if (files) row.querySelector('details').open = true;
   } finally {
     for (const button of buttons) button.ariaDisabled = 'false';
     busy = false;

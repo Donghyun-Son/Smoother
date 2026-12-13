@@ -8,7 +8,7 @@
 | --- | --- |
 | Package | `smoother-<version>.zip` from the [GitHub release](https://github.com/Donghyun-Son/Smoother/releases) of the version being submitted |
 | Store icon | [128×128 PNG](../icons/icon-128.png) |
-| Screenshots (1280×800) | Korean interface: [compatibility output](screenshots/web-interpolation-ko.png) · [low-latency output](screenshots/low-latency-ko.png). Screenshots of the English interface have not been made yet. |
+| Screenshots (1280×800) | Earlier Korean interface for reference only. [Compatibility](screenshots/web-interpolation-ko.png) · [Direct frames](screenshots/low-latency-ko.png). Screenshots of the English interface have not been made yet. |
 
 ## Store listing
 
@@ -24,7 +24,7 @@ The name and the summary come from `_locales` in the package, for each language.
 
 ### Detailed description
 
-Smoother estimates the motion between two consecutive frames of a web video and shows frames in between. Press the power button in the popup and play a video. The default target is twice the original FPS. You can set an FPS of your own, choose between compatibility output and low-latency output, and turn Smoother off for a single site.
+Smoother estimates the motion between two consecutive frames of a web video and shows frames in between. Press the power button in the popup and play a video. The default target is twice the original FPS. You can set your own target FPS, choose GPU stream, Direct frames or Compatibility, and turn Smoother off for a single site.
 
 The popup shows the source resolution, the original FPS, the target FPS, the FPS actually shown and the number of generated frames. A stats panel over the video, which you turn on in the popup or with a keyboard shortcut, shows playback stats and stays visible in fullscreen. The FPS actually shown depends on the GPU and on the video's resolution. Where the display's refresh rate is no higher than the original FPS, or where the interpolated video shows fewer frames than the original, the original plays.
 
@@ -53,7 +53,7 @@ When you declare the types of data used in the dashboard, compare each with the 
 ## Test instructions for reviewers
 
 1. Install the extension in Chrome 125 or later with WebGPU and graphics acceleration turned on. No sign-in or test account is needed.
-2. Read the note on data handling in the popup, press the power button and allow access to all sites when Chrome asks. Use the defaults in “Playback settings” (compatibility output and an automatic 2× target), then open this video in a new tab and play it. [25 fps SDR test video provided by the W3C](https://media.w3.org/2010/05/bunny/trailer.mp4)
+2. Read the note on data handling in the popup, press the power button and allow access to all sites when Chrome asks. Keep the defaults (GPU stream and an automatic 2× target), then open this video in a new tab and play it. [25 fps SDR test video provided by the W3C](https://media.w3.org/2010/05/bunny/trailer.mp4)
 3. Open the popup while the video is playing. Once “Interpolation active” appears, compare the 25 fps source with “Actual output”. Under “Playback details”, check that “Input → target” shows a target of about 50 fps and that the interpolated frame count increases.
 4. Turning interpolation off returns to the original playback. Close and reopen the popup to see that the setting stays off.
 

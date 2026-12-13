@@ -12,14 +12,14 @@
     "description": "The code of the language of this file. Do not translate."
   },
   "effectPower": {
-    "message": "Interpolation power",
+    "message": "Frame interpolation",
     "description": "Label of the switch that turns interpolation on for all sites."
   },
   "powerOn": {
-    "message": "Effect on"
+    "message": "On"
   },
   "powerOff": {
-    "message": "Effect off"
+    "message": "Off"
   },
   "toolbarOn": {
     "message": "Smoother · On\nPlayback status is unavailable in this tab. Open a video page or refresh this tab."
@@ -58,12 +58,6 @@
   },
   "toolbarFullscreen": {
     "message": "This player cannot show interpolated video in fullscreen mode."
-  },
-  "switchOn": {
-    "message": "On"
-  },
-  "switchOff": {
-    "message": "Off"
   },
   "currentTab": {
     "message": "Current tab"
@@ -140,8 +134,11 @@
   "playbackDetails": {
     "message": "Playback details"
   },
-  "restoreAuto": {
-    "message": "Reset to auto (2×)"
+  "customFps": {
+    "message": "Custom"
+  },
+  "cancelEdit": {
+    "message": "Cancel"
   },
   "dataUse": {
     "message": "Turning on interpolation requests access to all sites to find videos. Page and video addresses, player input, frames and captions stay on this device."
@@ -156,6 +153,18 @@
   "rifeOption": {
     "message": "RIFE (default)"
   },
+  "rifeHelp": {
+    "message": "Ready to use without extra files. Estimates motion at a lower resolution under heavy GPU load."
+  },
+  "vfgSmallHelp": {
+    "message": "Prioritizes speed. Motion estimation is limited to 540 pixels on the shorter side."
+  },
+  "vfgHighHelp": {
+    "message": "Targets finer motion detail. Needs more GPU power and a model that fits the video’s aspect ratio."
+  },
+  "vfgRequirements": {
+    "message": "Both VFG models need separate files and FP16 support."
+  },
   "activeModel": {
     "message": "Model in use"
   },
@@ -163,10 +172,16 @@
     "message": "Manage VFG models"
   },
   "modelInstructions": {
-    "message": "Choose both files for a model at once. Select the model in the popup under Playback settings."
+    "message": "Import both files together, then choose the model under Playback settings in the popup."
   },
   "modelRights": {
-    "message": "Only import files you have permission to use. Smoother keeps a copy in this browser profile. Removing a model leaves the original files intact."
+    "message": "Only import files you have permission to use. Smoother saves copies in this browser profile and leaves the originals intact."
+  },
+  "smallFileGuide": {
+    "message": "BIN + JSON file requirements"
+  },
+  "highFileGuide": {
+    "message": "ONNX file requirements"
   },
   "matchingHighFiles": {
     "message": "Both FP16 files must use the same resolution."
@@ -237,8 +252,8 @@
   "outputCompatibilityOption": {
     "message": "Compatibility"
   },
-  "outputLowLatencyOption": {
-    "message": "Low latency"
+  "outputDirectFrames": {
+    "message": "Direct frames"
   },
   "outputCanvasVideoOption": {
     "message": "GPU stream (default)"
@@ -246,8 +261,35 @@
   "outputCanvasVideo": {
     "message": "GPU stream"
   },
+  "settingHelp": {
+    "message": "Help"
+  },
+  "gpuStreamHelp": {
+    "message": "Streams the GPU canvas without encoding. This default method reduces frame copies."
+  },
+  "directFramesHelp": {
+    "message": "Writes frames one by one to a video track without encoding. Try it if GPU stream stutters."
+  },
+  "compatibilityHelp": {
+    "message": "Use this if the other methods fail. Encoding the video can add delay."
+  },
   "targetFps": {
     "message": "Target FPS"
+  },
+  "targetFpsHelp": {
+    "message": "How many frames to show per second"
+  },
+  "autoTargetHelp": {
+    "message": "Double the source rate, e.g. 30 → 60 fps."
+  },
+  "fixedTarget": {
+    "message": "Fixed"
+  },
+  "fixedTargetHelp": {
+    "message": "Choose a preset or enter 1–240 fps."
+  },
+  "actualFpsHelp": {
+    "message": "Actual output depends on your display and GPU."
   },
   "autoDouble": {
     "message": "Auto (2×)",
@@ -259,14 +301,38 @@
   "alignFps": {
     "message": "Align fixed target to a multiple of source FPS"
   },
+  "alignExample": {
+    "message": "Example with a 60 fps target"
+  },
+  "alignHelp": {
+    "message": "Only fixed targets very close to a whole multiple of the source FPS are adjusted. Auto (2×) is unaffected."
+  },
+  "alignOn": {
+    "message": "On"
+  },
+  "alignOff": {
+    "message": "Off"
+  },
+  "alignDoubled": {
+    "message": "At 29.97 fps, one new frame fits between each pair."
+  },
+  "alignUnchanged": {
+    "message": "At 24 fps, both 48 (2×) and 72 (3×) are too far from 60."
+  },
   "skipResolution": {
-    "message": "Maximum interpolation resolution"
+    "message": "Resolution limit"
   },
   "noResolutionLimit": {
     "message": "No limit"
   },
   "skipResolutionHint": {
-    "message": "Videos with more pixels per frame (width × height) than the selected resolution play as the original."
+    "message": "Videos above the pixel limit (width × height) play without interpolation. Both $1 × $2 and $2 × $1 fit this limit."
+  },
+  "resolutionPixels": {
+    "message": "$1p up to $2 pixels per frame"
+  },
+  "unlimitedResolutionHint": {
+    "message": "Smoother tries to interpolate videos of any resolution. Set a lower limit if high-resolution videos stutter."
   },
   "resolutionWarning": {
     "message": "Above 4K, errors may occur."
@@ -302,9 +368,6 @@
   "labelDelay": {
     "message": "Estimated video delay"
   },
-  "rtxHint": {
-    "message": "Check the status of RTX Video HDR and VSR in the NVIDIA app under System → Video."
-  },
   "noVideoPage": {
     "message": "Open a video page, or reload the current one."
   },
@@ -325,9 +388,6 @@
   "frameCount": {
     "message": "$1 frames",
     "description": "$1 is a number of frames."
-  },
-  "outputLowLatency": {
-    "message": "Low latency · video track"
   },
   "outputCompatibility": {
     "message": "Compatibility · $1",
@@ -508,11 +568,11 @@
     "message": "The video output size or target frame rate is invalid."
   },
   "fallbackDirectFailed": {
-    "message": "The low-latency track could not be opened, so compatibility output is used. $1",
+    "message": "Direct frames could not start, so compatibility output is used. $1",
     "description": "$1 is the message of the failure."
   },
   "fallbackDirectUnsupported": {
-    "message": "This browser does not support the low-latency track, so compatibility output is used."
+    "message": "This browser does not support Direct frames, so compatibility output is used."
   },
   "fallbackCanvasFailed": {
     "message": "The GPU stream could not be opened, so compatibility output is used. $1",
@@ -546,13 +606,13 @@
     "message": "Video playback error"
   },
   "directUnavailable": {
-    "message": "The low-latency video track cannot be opened in this environment."
+    "message": "Cannot open a video track for Direct frames in this environment."
   },
   "directFrameTooLarge": {
-    "message": "A frame at this resolution exceeds the low-latency queue's 96 MiB limit."
+    "message": "A frame at this resolution exceeds the 96 MiB queue limit for Direct frames."
   },
   "directPlaybackError": {
-    "message": "Low-latency video track playback error"
+    "message": "Video track playback error in Direct frames"
   },
   "canvasUnavailable": {
     "message": "The GPU stream cannot be opened in this environment."
@@ -697,17 +757,25 @@
     "message": "$1 ms behind audio",
     "description": "$1 is how far the picture on screen trails the audio, in milliseconds: the popup's estimated video delay."
   },
+  "commandToggleInterpolation": {
+    "message": "Turn frame interpolation on or off for all sites"
+  },
+  "editShortcuts": {
+    "message": "Edit shortcuts"
+  },
+  "backToPlayback": {
+    "message": "Back to interpolation status"
+  },
+  "shortcutUnset": {
+    "message": "No shortcut set"
+  },
+  "shortcutsManual": {
+    "message": "Open $1 to edit shortcuts."
+  },
   "commandToggleStats": {
     "message": "Show or hide playback stats on the video"
   },
   "statsOverlaySetting": {
     "message": "Show stats on the video"
-  },
-  "statsOverlayShortcut": {
-    "message": "Shortcut: $1",
-    "description": "$1 is the key combination, such as Ctrl+Shift+S."
-  },
-  "statsOverlayNoShortcut": {
-    "message": "No shortcut is set. You can set one at chrome://extensions/shortcuts."
   }
 }
