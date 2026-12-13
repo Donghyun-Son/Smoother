@@ -705,7 +705,7 @@
   },
   "statsOverlayShortcut": {
     "message": "단축키: $1",
-    "description": "$1 is the key combination, such as Alt+Shift+S."
+    "description": "$1 is the key combination, such as Alt+Shift+P."
   },
   "statsOverlayNoShortcut": {
     "message": "단축키가 없습니다. chrome://extensions/shortcuts에서 지정할 수 있습니다."

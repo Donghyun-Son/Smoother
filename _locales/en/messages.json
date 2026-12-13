@@ -705,7 +705,7 @@
   },
   "statsOverlayShortcut": {
     "message": "Shortcut: $1",
-    "description": "$1 is the key combination, such as Alt+Shift+S."
+    "description": "$1 is the key combination, such as Alt+Shift+P."
   },
   "statsOverlayNoShortcut": {
     "message": "No shortcut is set. You can set one at chrome://extensions/shortcuts."

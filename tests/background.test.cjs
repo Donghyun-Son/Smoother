@@ -605,7 +605,7 @@ test('one key press that arrives twice turns the stats panel on only once', asyn
 
 test('the manifest offers the stats shortcut with a localized description and asks for no more permissions', () => {
   const command = manifest.commands['toggle-stats'];
-  assert.equal(command.suggested_key.default, 'Alt+Shift+S');
+  assert.equal(command.suggested_key.default, 'Alt+Shift+P');
   const [, name] = command.description.match(/^__MSG_(\w+)__$/);
   for (const locale of ['en', 'ko']) assert(text(locale)(name));
   assert.deepEqual(Object.keys(manifest.commands), ['toggle-stats']);

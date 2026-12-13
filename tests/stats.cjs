@@ -642,10 +642,10 @@ async function trial(runName, ext, temp) {
       await worker.evaluate(() => globalThis.__commandEvents.splice(0));
       await page.bringToFront();
       const before = await getStored();
-      await page.keyboard.press('Alt+Shift+S');
+      await page.keyboard.press('Alt+Shift+P');
       await delay(1000);
       const after = await getStored(), cmdEvents = await worker.evaluate(() => globalThis.__commandEvents.splice(0));
-      note('CDP key Alt+Shift+S: onCommand events and resulting state', {events: cmdEvents.length, before, after});
+      note('CDP key Alt+Shift+P: onCommand events and resulting state', {events: cmdEvents.length, before, after});
       return finish();
     }
 
@@ -957,7 +957,7 @@ async function trial(runName, ext, temp) {
       hint: document.getElementById('stats-shortcut').textContent, hintHidden: document.getElementById('stats-shortcut').hidden}));
     const popupInitial = await sw();
     check('popup: switch reflects storage (off)', popupInitial.checked === false, popupInitial);
-    check('popup: hint shows the shortcut', !popupInitial.hintHidden && /Alt\+Shift\+S/i.test(popupInitial.hint), popupInitial);
+    check('popup: hint shows the shortcut', !popupInitial.hintHidden && /Alt\+Shift\+P/i.test(popupInitial.hint), popupInitial);
     await popup.evaluate(() => { document.getElementById('diagnostics-panel').open = true; });
     await popup.click('#stats-overlay');
     await delay(300);
@@ -987,10 +987,10 @@ async function trial(runName, ext, temp) {
       await page.bringToFront();
       await events();
       const before = await getStored();
-      await page.keyboard.press('Alt+Shift+S');
+      await page.keyboard.press('Alt+Shift+P');
       await delay(1000);
       const after = await getStored(), cmdEvents = await worker.evaluate(() => globalThis.__commandEvents.splice(0));
-      note('CDP key Alt+Shift+S (windowed) delivered as an extension command?', {delivered: cmdEvents.length > 0 || after !== before, commandEvents: cmdEvents,
+      note('CDP key Alt+Shift+P (windowed) delivered as an extension command?', {delivered: cmdEvents.length > 0 || after !== before, commandEvents: cmdEvents,
         pageKeys: (await events()).filter(e => e.type === 'doc-keydown').map(e => e.key)});
       if (after !== before) await setStats(before);
       await worker.evaluate(() => Promise.all(globalThis.__commandListeners.map(fn => fn('toggle-stats'))));
