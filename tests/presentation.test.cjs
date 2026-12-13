@@ -36,7 +36,10 @@ function page({videoWidth = 1920, videoHeight = 1080, parsed = false} = {}) {
       hasAttribute: name => attributes.has(name),
       attachShadow() { return (this.shadowRoot = element('#shadow-root')); },
       getBoundingClientRect: () => ({left: 0, top: 0, right: 640, bottom: 360, width: 640, height: 360}),
-      matches: () => false,
+      // Only the popover state is ever matched against.
+      matches(selector) { return selector === ':popover-open' && this.open === true; },
+      showPopover() { this.open = true; this.dispatchEvent(new Event('toggle')); },
+      hidePopover() { this.open = false; this.dispatchEvent(new Event('toggle')); },
       remove() { this.parentNode = null; }
     });
     if (tagName === 'video') el.addTextTrack = kind => (el.track = {kind, mode: 'disabled', cues: [],
@@ -65,12 +68,12 @@ function page({videoWidth = 1920, videoHeight = 1080, parsed = false} = {}) {
   }
   if (!parsed) delete VTTCue.prototype.getCueAsHTML;
   const context = {
-    AbortController, performance: {now: () => 0}, VTTCue,
+    AbortController, performance: {now: () => 0}, VTTCue, setTimeout: () => 0, clearTimeout() {},
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }
   };
   runInNewContext(presentation, context);
   const p = {
-    source, css, tracks, created,
+    source, css, tracks, created, doc, presentation: context.NativeRifePresentation,
     get host() { return host; },
     create: (...options) => context.NativeRifePresentation.create(source, () => {}, {blocked: false}, ...options),
     // Add a text track to the source, showing unless another mode is given.
@@ -134,4 +137,39 @@ test('cues that cannot be read leave the original visible', () => {
     assert.equal(view.visible, true);
     view.close();
   }
+});
+
+test('a stats panel in the top layer over a fullscreen video neither blocks the view nor counts as controls', () => {
+  const p = page();
+  p.doc.fullscreenElement = p.source;
+  const controls = p.presentation.watchControls(p.source, () => {});
+  const view = p.presentation.create(p.source, () => {}, controls);
+  view.show();
+  assert.equal(p.host.open, true);
+  assert.equal(view.blockedBy, null);
+  assert.equal(view.visible, true);
+  assert.deepEqual([view.box.width, view.box.height], [640, 360]);
+
+  // The panel is another manual popover, shown after the output's, and used with the pointer.
+  const panel = p.doc.createElement('div');
+  panel.setAttribute('data-smoother-stats', '');
+  panel.popover = 'manual';
+  panel.showPopover();
+  for (const type of ['pointerenter', 'pointermove', 'pointerdown', 'keydown']) {
+    panel.dispatchEvent(Object.assign(new Event(type), {pointerType: 'mouse', clientY: 350}));
+  }
+  p.doc.dispatchEvent(new Event('fullscreenchange'));
+  view.position();
+  assert.equal(controls.blocked, false);
+  assert.equal(p.host.open, true);
+  assert.equal(view.blockedBy, null);
+  assert.equal(view.visible, true);
+
+  // The same press on the video itself does reveal its controls.
+  p.source.dispatchEvent(Object.assign(new Event('pointermove'), {pointerType: 'mouse', clientY: 350}));
+  assert.equal(controls.blocked, true);
+  view.refresh();
+  assert.equal(view.blockedBy, 'controls');
+  controls.close();
+  view.close();
 });

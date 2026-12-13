@@ -96,7 +96,7 @@
     }
 
     let requested = false, visible = false, closed = false, layoutOK = false;
-    let blockedSince = null, blockedBy;
+    let blockedSince = null, blockedBy, box = null;
     let savedOpacity, savedPriority;
     const originalMarker = source.getAttribute(marker);
     let raf;
@@ -236,6 +236,7 @@
       placeFullscreenLayer(nativeFullscreen);
       const css = win.getComputedStyle(source);
       const rect = source.getBoundingClientRect();
+      box = rect;
       layoutOK = rect.width > 1 && rect.height > 1 && css.visibility === 'visible' && css.display !== 'none';
       if (!layoutOK) { refresh(); return; }
       if (visible && (source.style.getPropertyValue('opacity') !== '0' ||
@@ -321,7 +322,9 @@
       hide() { requested = false; refresh(); },
       get visible() { return visible; },
       get blockedBy() { return blockedBy; },
-      get blockedSince() { return blockedSince; }
+      get blockedSince() { return blockedSince; },
+      // The source's box in CSS pixels as position() last measured it, for the stats panel.
+      get box() { return box; }
     };
   }
 

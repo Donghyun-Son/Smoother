@@ -4,7 +4,8 @@
   // Scripts that arrive twice in a frame must not replace the observers in use.
   if (globalThis.NativeRifeSites) return;
 
-  const ownOutput = '#yt-rife-output, [data-native-rife-output]';
+  // The extension's own elements: the output, and the stats panel in the top layer.
+  const ownOutput = '#yt-rife-output, [data-native-rife-output], [data-smoother-stats]';
   const nativeShadowHosts = new Set('article aside blockquote body div footer h1 h2 h3 h4 h5 h6 header main nav p section span'.split(' '));
   const roots = new Map();
   const videos = new Set();
@@ -89,7 +90,7 @@
       for (const change of mutations) {
         if (!needsPruning) {
           for (const old of change.removedNodes) {
-            if (old.nodeType === Node.ELEMENT_NODE) { needsPruning = true; break; }
+            if (old.nodeType === Node.ELEMENT_NODE && !old.matches(ownOutput)) { needsPruning = true; break; }
           }
         }
         for (const added of change.addedNodes) {

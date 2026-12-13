@@ -32,6 +32,7 @@ async function background({enabled = false, granted = false, registered = false,
   const translate = text(locale);
   const chrome = {
     i18n: {getMessage: (name, parts = []) => translate(name, ...parts)},
+    commands: {onCommand: listen('command')},
     action: {
       async getBadgeText() { return toolbar.text || ''; },
       async setBadgeText({tabId, text}) { action(tabId, 'text', text); },
@@ -180,6 +181,9 @@ test('the page scripts load each after what it needs, and the package holds ever
   assert(follows('gpu-frames.js', 'direct-output.js'));
   assert(follows('canvas-output.js', 'gpu-frames.js'));
   assert(follows('native-output.js', 'canvas-output.js'));
+  // Playback shows the stats panel that the overlay script defines.
+  assert(follows('stats-overlay.js', 'presentation.js'));
+  assert(follows('playback.js', 'stats-overlay.js'));
   const packaged = readFileSync(join(__dirname, '..', 'tools', 'package.sh'), 'utf8').match(/\nfiles=\(([^)]*)\)/)[1];
   assert.deepEqual(files.filter(file => !packaged.split(/\s+/).includes(file)), []);
 });
@@ -552,4 +556,59 @@ test('access that the popup asked for turns the effect on, other access does not
 test('pages reach the model files only through a per-session address, not the extension ID', () => {
   assert.notEqual(manifest.web_accessible_resources.length, 0);
   for (const entry of manifest.web_accessible_resources) assert.equal(entry.use_dynamic_url, true);
+});
+
+test('the shortcut turns the stats panel on and off, and ignores other commands', async () => {
+  const b = await background();
+  await b.fire('command', 'toggle-stats');
+  assert.equal(b.local.statsOverlay, true);
+  b.browser.now += 1000;
+  await b.fire('command', 'another-command');
+  assert.equal(b.local.statsOverlay, true);
+  b.browser.now += 1000;
+  await b.fire('command', 'toggle-stats');
+  assert.equal(b.local.statsOverlay, false);
+  assert.deepEqual(b.writes, [{statsOverlay: true}, {statsOverlay: false}]);
+  // The panel's own close button may have turned it off in the meantime.
+  b.local.statsOverlay = false;
+  b.browser.now += 1000;
+  await b.fire('command', 'toggle-stats');
+  assert.equal(b.local.statsOverlay, true);
+});
+
+test('one key press that arrives twice turns the stats panel on only once', async () => {
+  const b = await background();
+  // Both at once, before either reads the setting.
+  await Promise.all([b.fire('command', 'toggle-stats'), b.fire('command', 'toggle-stats')]);
+  assert.equal(b.local.statsOverlay, true);
+  assert.deepEqual(b.writes, [{statsOverlay: true}]);
+  // Two milliseconds apart, as seen in Chromium.
+  b.browser.now += 1000;
+  await b.fire('command', 'toggle-stats');
+  b.browser.now += 2;
+  await b.fire('command', 'toggle-stats');
+  assert.equal(b.local.statsOverlay, false);
+  assert.deepEqual(b.writes, [{statsOverlay: true}, {statsOverlay: false}]);
+  // Another command does not start the window.
+  b.browser.now += 1000;
+  await b.fire('command', 'another-command');
+  b.browser.now += 2;
+  await b.fire('command', 'toggle-stats');
+  assert.equal(b.local.statsOverlay, true);
+  b.browser.now += 249;
+  await b.fire('command', 'toggle-stats');
+  assert.equal(b.local.statsOverlay, true);
+  b.browser.now += 1;
+  await b.fire('command', 'toggle-stats');
+  assert.equal(b.local.statsOverlay, false);
+});
+
+test('the manifest offers the stats shortcut with a localized description and asks for no more permissions', () => {
+  const command = manifest.commands['toggle-stats'];
+  assert.equal(command.suggested_key.default, 'Alt+Shift+S');
+  const [, name] = command.description.match(/^__MSG_(\w+)__$/);
+  for (const locale of ['en', 'ko']) assert(text(locale)(name));
+  assert.deepEqual(Object.keys(manifest.commands), ['toggle-stats']);
+  assert.deepEqual(manifest.permissions, ['storage', 'scripting']);
+  assert.equal(manifest.host_permissions, undefined);
 });

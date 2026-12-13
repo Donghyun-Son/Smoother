@@ -151,3 +151,36 @@ test('discovery after disconnect uses current layout until its new intersection 
   geometry[1](offscreen);
   assert.equal(discovery.findVideo(), null);
 });
+
+test('the stats panel coming and going, at the root or in a fullscreen player, is neither scanned nor pruned for', () => {
+  const {document, HTMLElement, HTMLVideoElement, mutations, discovery, hostChecks} = discoveryPage();
+  const source = new HTMLVideoElement('video', document);
+  const player = new HTMLElement('div', document);
+  // A video still tracked though detached shows whether a batch pruned the tracked set.
+  const probe = new HTMLVideoElement('video', document);
+  probe.getBoundingClientRect = () => ({left: 0, top: 0, right: 400, bottom: 400});
+  assert.equal(discovery.findVideo(), probe);
+  probe.isConnected = false;
+  // The panel's host carries data-smoother-stats; its content is in its own shadow root.
+  const panel = new HTMLElement('div', document);
+  panel.matches = () => true;
+  const checks = hostChecks();
+  const observed = mutations.get(document);
+  // Shown at the root, moved into the fullscreen player and back, then hidden.
+  observed([{target: document, addedNodes: [panel], removedNodes: []}]);
+  observed([{target: document, addedNodes: [], removedNodes: [panel]},
+    {target: player, addedNodes: [panel], removedNodes: []}]);
+  observed([{target: player, addedNodes: [], removedNodes: [panel]},
+    {target: document, addedNodes: [panel], removedNodes: []}]);
+  observed([{target: document, addedNodes: [], removedNodes: [panel]}]);
+  assert.equal(hostChecks(), checks);
+  probe.isConnected = true;
+  assert.equal(discovery.findVideo(), probe);
+
+  // Any other element removed still prunes the detached video.
+  probe.isConnected = false;
+  observed([{target: player, addedNodes: [], removedNodes: [new HTMLElement('div', player)]}]);
+  assert.equal(discovery.findVideo(), source);
+  probe.isConnected = true;
+  assert.equal(discovery.findVideo(), source);
+});

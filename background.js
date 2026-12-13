@@ -11,7 +11,8 @@ const sites = {origins: ['https://*/*', 'http://*/*']};
 SmootherToolbar.restore(sites.origins).catch(error => console.warn('Smoother could not restore its tab status.', error));
 const scripts = ['messages.js', 'resolution.js', 'engine/gpu-timer.js', 'engine/rife.js', 'engine/adapter.js',
   'engine/model-client.js', 'engine/vfg-small.js', 'engine/vfg-high.js', 'engine/vfg.js', 'direct-output.js',
-  'gpu-frames.js', 'canvas-output.js', 'native-output.js', 'media-sites.js', 'presentation.js', 'playback.js'];
+  'gpu-frames.js', 'canvas-output.js', 'native-output.js', 'media-sites.js', 'presentation.js', 'stats-overlay.js',
+  'playback.js'];
 const id = 'smoother';
 const managerPage = chrome.runtime.getURL('sites.html');
 const siteEditors = [chrome.runtime.getURL('popup.html'), managerPage];
@@ -149,6 +150,18 @@ chrome.runtime.onStartup.addListener(() => sync({checkTabs: true}));
 chrome.permissions.onRemoved.addListener(() => sync());
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.interpolationEnabled) sync();
+});
+// The shortcut works where the popup cannot open, as in fullscreen. Pages show the stats
+// panel while the stored setting is on. One key press can arrive twice a few milliseconds
+// apart, which would flip the setting back, so a repeat within 250 ms is ignored.
+let lastStatsToggle = -Infinity;
+chrome.commands.onCommand.addListener(async command => {
+  if (command !== 'toggle-stats') return;
+  const now = Date.now();
+  if (now - lastStatsToggle < 250) return;
+  lastStatsToggle = now;
+  const {statsOverlay} = await chrome.storage.local.get({statsOverlay: false});
+  await chrome.storage.local.set({statsOverlay: statsOverlay !== true});
 });
 chrome.permissions.onAdded.addListener(async () => {
   // The popup notes when it asks. Access that was granted some other way turns nothing on.
