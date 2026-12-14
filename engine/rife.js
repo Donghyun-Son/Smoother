@@ -41,7 +41,7 @@
   // finest blocks three times slower on an Apple M4. The groups are summed one after another
   // with the same loop as a single group: interleaving them, or even hoisting the input load
   // into a variable, lets the shader compiler round the sums differently.
-  function convShader({ inChannels, outChannels, stride, residual, half, floatInput, groups, linear }) {
+  function convShader({ inChannels, outChannels, stride, residual, half, floatInput, groups, linear, batched }) {
     const ic = group4(inChannels);
     const oc = group4(outChannels);
     const vector = half ? "vec4h" : "vec4f";
@@ -60,7 +60,8 @@ const IC = ${ic};
 const OC = ${oc};
 @compute @workgroup_size(${workgroup(linear)})
 fn main(@builtin(global_invocation_id) g: vec3u) {${pixelOf(linear)}
-  let o = i32(g.z)${groups > 1 ? ` * ${groups}` : ""};
+  let o = i32(g.z)${groups > 1 ? ` * ${groups}` : ""}${batched ? " % OC" : ""};
+  ${batched ? `let batchIndex = i32(g.z) / ${oc / groups};` : ""}
   let plane = d.inW * d.inH;
 ${each((k) => `  var ${acc(k)} = extra[${out(k)}];`)}
   var tap = 0;
@@ -69,16 +70,16 @@ ${each((k) => `  var ${acc(k)} = extra[${out(k)}];`)}
     for (var kx = -1; kx <= 1; kx++) {
       let sx = ox * ${stride} + kx;
       if (sx >= 0 && sy >= 0 && sx < d.inW && sy < d.inH) {
-        let at = sy * d.inW + sx;
+        let at = ${batched ? "batchIndex * IC * plane + " : ""}sy * d.inW + sx;
         let w = (o * 9 + tap) * IC;
 ${each((k) => `        for (var i = 0; i < IC; i++) { ${acc(k)} += vec4f(wt[w + ${k ? `${k * 9} * IC + ` : ""}i] * ${vector}(src[i * plane + at])); }`)}
       }
       tap++;
     }
   }
-${each((k) => `  ${residual ? `${acc(k)} = ${acc(k)} * extra[OC + ${out(k)}] + vec4f(src[(${out(k)}) * plane + oy * d.inW + ox]);` : ""}
+${each((k) => `  ${residual ? `${acc(k)} = ${acc(k)} * extra[OC + ${out(k)}] + vec4f(src[(${batched ? "batchIndex * IC + " : ""}${out(k)}) * plane + oy * d.inW + ox]);` : ""}
   ${acc(k)} = max(${acc(k)}, ${acc(k)} * 0.2);
-  dst[(${out(k)}) * d.outW * d.outH + oy * d.outW + ox] = ${vector}(${acc(k)});`)}
+  dst[(${batched ? "batchIndex * OC + " : ""}${out(k)}) * d.outW * d.outH + oy * d.outW + ox] = ${vector}(${acc(k)});`)}
 }`;
   }
 
@@ -87,7 +88,7 @@ ${each((k) => `  ${residual ? `${acc(k)} = ${acc(k)} * extra[OC + ${out(k)}] + v
   // tap and input group by input group, as in convShader. A tap outside the input adds zero
   // where convShader adds nothing. The layer keeps its size, so a pixel has the same index in
   // the input and in the output.
-  function quadShader({ inChannels, outChannels, half }) {
+  function quadShader({ inChannels, outChannels, half, batched }) {
     const ic = group4(inChannels);
     const oc = group4(outChannels);
     const vector = half ? "vec4h" : "vec4f";
@@ -98,7 +99,7 @@ ${each((k) => `  ${residual ? `${acc(k)} = ${acc(k)} * extra[OC + ${out(k)}] + v
 ${four((n, x, y) => `    let at${n} = row${ky + y} + column${kx + x}; let in${n} = inRow${ky + y} && inColumn${kx + x};`)}
     for (var i = 0; i < IC; i++) {
       let m = wt[w + i];
-      let base = i * plane;
+      let base = (${batched ? "batchIndex * IC + " : ""}i) * plane;
 ${four((n) => `      acc${n} += vec4f(m * select(${vector}(0.0), src[base + at${n}], in${n}));`)}
     }
   }`)).join("\n");
@@ -117,7 +118,8 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   let x0 = i32(g.x) * 2;
   let y0 = i32(g.y) * 2;
   if (x0 >= d.outW || y0 >= d.outH) { return; }
-  let o = i32(g.z);
+  let o = i32(g.z)${batched ? " % OC" : ""};
+  ${batched ? "let batchIndex = i32(g.z) / OC;" : ""}
   let plane = d.inW * d.inH;
   // The four columns and rows of input the pixels read, clamped for the load, and whether each lies inside.
 ${[0, 1, 2, 3].map((c) => `  let inColumn${c} = x0 + ${c - 1} >= 0 && x0 + ${c - 1} < d.inW; let column${c} = clamp(x0 + ${c - 1}, 0, d.inW - 1);
@@ -129,14 +131,15 @@ ${[0, 1, 2, 3].map((c) => `  let inColumn${c} = x0 + ${c - 1} >= 0 && x0 + ${c -
 ${taps}
 ${four((n, x, y) => `  if (x0 + ${x} < d.outW && y0 + ${y} < d.outH) {
     let at = (y0 + ${y}) * d.inW + x0 + ${x};
-    var acc = acc${n} * extra[OC + o] + vec4f(src[o * plane + at]);
+    var acc = acc${n} * extra[OC + o] + vec4f(src[i32(g.z) * plane + at]);
     acc = max(acc, acc * 0.2);
-    dst[o * plane + at] = ${vector}(acc);
+    dst[i32(g.z) * plane + at] = ${vector}(acc);
   }`)}
 }`;
   }
 
-  function transposeShader({ inChannels, half, linear }) {
+  function transposeShader({ inChannels, half, linear, outputGroups }) {
+    const batched = !!outputGroups;
     const ic = group4(inChannels);
     return /* wgsl */ `
 ${half ? "enable f16;" : ""}
@@ -152,7 +155,8 @@ fn main(@builtin(global_invocation_id) g: vec3u) {${pixelOf(linear)}
   // Kernel 4, stride 2, padding 1: output = 2 * input + k - 1, so two taps per axis contribute.
   let kx0 = (ox + 1) & 1;
   let ky0 = (oy + 1) & 1;
-  let o = i32(g.z);
+  let o = i32(g.z)${batched ? ` % ${outputGroups}` : ""};
+  ${batched ? `let batchIndex = i32(g.z) / ${outputGroups};` : ""}
   let plane = d.inW * d.inH;
   var acc = extra[o];
   for (var ky = ky0; ky < 4; ky += 2) {
@@ -160,13 +164,13 @@ fn main(@builtin(global_invocation_id) g: vec3u) {${pixelOf(linear)}
     for (var kx = kx0; kx < 4; kx += 2) {
       let sx = (ox + 1 - kx) / 2;
       if (sx >= 0 && sy >= 0 && sx < d.inW && sy < d.inH) {
-        let at = sy * d.inW + sx;
+        let at = ${batched ? "batchIndex * IC * plane + " : ""}sy * d.inW + sx;
         let w = (o * 16 + ky * 4 + kx) * IC;
         for (var i = 0; i < IC; i++) { acc += vec4f(wt[w + i] * src[i * plane + at]); }
       }
     }
   }
-  dst[o * d.outW * d.outH + oy * d.outW + ox] = acc;
+  dst[i32(g.z) * d.outW * d.outH + oy * d.outW + ox] = acc;
 }`;
   }
 
@@ -192,8 +196,8 @@ fn sample_${name}(x: f32, y: f32, c: i32) -> vec4f {
   // Both frames at full-resolution pixel i, moved along the current flow.
   const WARPED = /* wgsl */ `
 struct Warped { a0: vec4f, a1: vec4f, b0: vec4f, b1: vec4f }
-fn warped(i: i32) -> Warped {
-  let f = flow[i];
+fn warped(i: i32, origin: i32) -> Warped {
+  let f = flow[origin + i];
   let x = f32(i % d.w);
   let y = f32(i / d.w);
   return Warped(sample_a(x + f.x, y + f.y, 0), sample_a(x + f.x, y + f.y, 1),
@@ -209,15 +213,16 @@ fn warped(i: i32) -> Warped {
   const prepShader = (first, half) => /* wgsl */ `
 ${half ? "enable f16;" : ""}
 alias InputGroup = ${half ? "vec4h" : "vec4f"};
-struct Dim { w: i32, h: i32, outW: i32, outH: i32, scale: f32, t: f32 }
+struct Dim { w: i32, h: i32, outW: i32, outH: i32, scale: f32 }
 @group(0) @binding(0) var<uniform> d: Dim;
 @group(0) @binding(1) var<storage, read> a: array<vec4f>;
 @group(0) @binding(2) var<storage, read> b: array<vec4f>;
 @group(0) @binding(3) var<storage, read_write> dst: array<InputGroup>;
+@group(0) @binding(4) var<uniform> timestep: vec4f;
 ${first ? "" : `
-@group(0) @binding(4) var<storage, read> flow: array<vec4f>;
-@group(0) @binding(5) var<storage, read> mask: array<f32>;
-@group(0) @binding(6) var<storage, read> features: array<vec4f>;
+@group(0) @binding(5) var<storage, read> flow: array<vec4f>;
+@group(0) @binding(6) var<storage, read> mask: array<f32>;
+@group(0) @binding(7) var<storage, read> features: array<vec4f>;
 fn sampleFeatures(offset: i32, corners: vec4i, w: vec2f) -> vec4f {
   let i = corners + vec4i(offset);
   return mix(mix(features[i.x], features[i.y], w.x), mix(features[i.z], features[i.w], w.x), w.y);
@@ -248,34 +253,36 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   let y1 = min(y0 + 1, d.h - 1);
   let fx = px - f32(x0);
   let fy = py - f32(y0);
-  let m = mix(mix(mask[y0 * d.w + x0], mask[y0 * d.w + x1], fx), mix(mask[y1 * d.w + x0], mask[y1 * d.w + x1], fx), fy);
-  let corners = vec4i(y0 * d.w + x0, y0 * d.w + x1, y1 * d.w + x0, y1 * d.w + x1);
+  let origin = i32(g.z) * d.w * d.h;
+  let localCorners = vec4i(y0 * d.w + x0, y0 * d.w + x1, y1 * d.w + x0, y1 * d.w + x1);
+  let corners = vec4i(origin) + localCorners;
+  let m = mix(mix(mask[corners.x], mask[corners.y], fx), mix(mask[corners.z], mask[corners.w], fx), fy);
   let f = mix(mix(flow[corners.x], flow[corners.y], fx), mix(flow[corners.z], flow[corners.w], fx), fy);
-  let c00 = warped(corners.x);
+  let c00 = warped(localCorners.x, origin);
   var a0 = c00.a0;
   var a1 = c00.a1;
   var b0 = c00.b0;
   var b1 = c00.b1;
   // At full scale every sample falls on a pixel and the other corners have zero weight.
   if (d.scale != 1.0) {
-    let c10 = warped(corners.y);
-    let c01 = warped(corners.z);
-    let c11 = warped(corners.w);
+    let c10 = warped(localCorners.y, origin);
+    let c01 = warped(localCorners.z, origin);
+    let c11 = warped(localCorners.w, origin);
     a0 = mix(mix(c00.a0, c10.a0, fx), mix(c01.a0, c11.a0, fx), fy);
     a1 = mix(mix(c00.a1, c10.a1, fx), mix(c01.a1, c11.a1, fx), fy);
     b0 = mix(mix(c00.b0, c10.b0, fx), mix(c01.b0, c11.b0, fx), fy);
     b1 = mix(mix(c00.b1, c10.b1, fx), mix(c01.b1, c11.b1, fx), fy);
   }`
   }
-  let i = oy * d.outW + ox;
   let plane = d.outW * d.outH;
+  let i = i32(g.z) * ${first ? 4 : 7} * plane + oy * d.outW + ox;
   dst[i] = InputGroup(vec4f(a0.xyz, b0.x));
   dst[i + plane] = InputGroup(vec4f(b0.yz, a0.w, a1.x));
   dst[i + plane * 2] = InputGroup(vec4f(a1.yz, b0.w, b1.x));
-  dst[i + plane * 3] = InputGroup(vec4f(b1.yz, d.t, m));
+  dst[i + plane * 3] = InputGroup(vec4f(b1.yz, timestep[g.z], m));
   ${first ? "" : `
-  dst[i + plane * 4] = InputGroup(sampleFeatures(0, corners, vec2f(fx, fy)));
-  dst[i + plane * 5] = InputGroup(sampleFeatures(d.w * d.h, corners, vec2f(fx, fy)));
+  dst[i + plane * 4] = InputGroup(sampleFeatures(origin, corners, vec2f(fx, fy)));
+  dst[i + plane * 5] = InputGroup(sampleFeatures(origin + d.w * d.h, corners, vec2f(fx, fy)));
   dst[i + plane * 6] = InputGroup(f / d.scale);`}
 }`;
 
@@ -292,11 +299,11 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   let ox = i32(g.x);
   let oy = i32(g.y);
   if (ox >= d.outW || oy >= d.outH) { return; }
-  let at = (oy / 2) * d.inW + ox / 2;
   let plane = d.inW * d.inH;
+  let at = i32(g.z) * ${carryFeatures ? 13 : 5} * plane + (oy / 2) * d.inW + ox / 2;
   let sub = (oy & 1) * 2 + (ox & 1);
   // Input channel c * 4 + sub sits in plane number c, at component sub.
-  let i = oy * d.outW + ox;
+  let i = (i32(g.z) * ${finishFlow ? 1 : carryFeatures ? 4 : 2} * d.outH + oy) * d.outW + ox;
   let f = vec4f(src[at][sub], src[at + plane][sub], src[at + plane * 2][sub], src[at + plane * 3][sub]);
   let m = src[at + plane * 4][sub];
   ${finishFlow ? `dst[i] += f;
@@ -335,20 +342,22 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   let y1 = min(y0 + 1, d.inH - 1);
   let fx = x - f32(x0);
   let fy = y - f32(y0);
-  let i00 = y0 * d.inW + x0;
-  let i10 = y0 * d.inW + x1;
-  let i01 = y1 * d.inW + x0;
-  let i11 = y1 * d.inW + x1;
   let plane = d.inW * d.inH;
+  let first = i32(g.z) * ${carryFeatures ? 4 : 2} * plane;
+  let i00 = first + y0 * d.inW + x0;
+  let i10 = first + y0 * d.inW + x1;
+  let i01 = first + y1 * d.inW + x0;
+  let i11 = first + y1 * d.inW + x1;
   let f = mix(mix(src[i00], src[i10], fx), mix(src[i01], src[i11], fx), fy);
   let m = mix(mix(src[i00 + plane].x, src[i10 + plane].x, fx), mix(src[i01 + plane].x, src[i11 + plane].x, fx), fy);
-  let i = oy * d.w + ox;
+  let origin = i32(g.z) * d.w * d.h;
+  let i = origin + oy * d.w + ox;
   if (d.keep == 0.0) { flow[i] = f * d.scale; } else { flow[i] += f * d.scale; }
   mask[i] = m;
   ${carryFeatures ? `
   let corners = vec4i(i00, i10, i01, i11);
-  features[i] = sampleFeatures(2 * plane, corners, vec2f(fx, fy));
-  features[i + d.w * d.h] = sampleFeatures(3 * plane, corners, vec2f(fx, fy));` : ""}
+  features[origin + i] = sampleFeatures(2 * plane, corners, vec2f(fx, fy));
+  features[origin + i + d.w * d.h] = sampleFeatures(3 * plane, corners, vec2f(fx, fy));` : ""}
 }`;
 
   // Joins rgb and encoder features into the two-vec4 frame layout the other passes read.
@@ -430,9 +439,9 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
           weight: buffer(packWeights(weights, entry, false, WeightArray)),
           extra: buffer(packExtra(weights, index, `${name}.bias`, residual ? name.replace(/\.conv$/, ".beta") : null, outChannels)),
           quad: residual && stride === 1 && groups === 1,
-          pipeline: (shape) => this.#pipeline(`${key}-${shape}`, () => (shape === "quad"
-            ? quadShader({ inChannels, outChannels, half })
-            : convShader({ inChannels, outChannels, stride, residual, half, floatInput, groups, linear: shape === "linear" }))),
+          pipeline: (shape, batched = false) => this.#pipeline(`${key}-${batched ? "batch" : "single"}-${shape}`, () => (shape === "quad"
+            ? quadShader({ inChannels, outChannels, half, batched })
+            : convShader({ inChannels, outChannels, stride, residual, half, floatInput, groups, linear: shape === "linear", batched }))),
         };
       };
       const deconv = (name) => {
@@ -442,8 +451,8 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
           outChannels,
           weight: buffer(packWeights(weights, entry, true, WeightArray)),
           extra: buffer(packExtra(weights, index, `${name}.bias`, null, outChannels)),
-          pipeline: (shape) => this.#pipeline(`deconv${inChannels}-${shape}`, () =>
-            transposeShader({ inChannels, half, linear: shape === "linear" })),
+          pipeline: (shape, outputGroups = 0) => this.#pipeline(`deconv${inChannels}-${outputGroups}-${shape}`, () =>
+            transposeShader({ inChannels, half, linear: shape === "linear", outputGroups })),
         };
       };
       this.layers.head = [
@@ -470,20 +479,25 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
     }
 
     /** Allocates every tensor for one input size. Both sides must be multiples of 16 * 4 / scale. */
-    configure(width, height, scale = 1) {
+    configure(width, height, scale = 1, batch = 1) {
+      if (!Number.isInteger(batch) || batch < 1 || batch > 4) throw RangeError("Expected one to four times per pair");
       this.release();
+      this.batch = batch;
       this.width = width;
       this.height = height;
       const bytes = (w, h, channels, elementBytes = 4) => w * h * group4(channels) * 4 * elementBytes;
-      const tensor = (w, h, channels) => this.#tensor(bytes(w, h, channels));
+      const tensor = (w, h, channels) => this.#tensor(batch * bytes(w, h, channels));
       const uniform = (values) => this.#uniform(values);
 
       this.flow = tensor(width, height, 4);
-      this.mask = this.#tensor(width * height * 4);
+      this.mask = this.#tensor(batch * width * height * 4);
       this.features = tensor(width, height, 8);
       const halfW = Math.ceil(width / 2);
       const halfH = Math.ceil(height / 2);
       this.packDim = uniform([width, height]);
+      // All five blocks share the time of each slice. Update them in a single write.
+      this.timestep = uniform([0, 0, 0, 0]);
+      this.setTimes(Array(batch).fill(0.5));
 
       const layouts = this.layers.blocks.map((layer, b) => {
         const blockScale = this.blockScales[b] / scale;
@@ -512,8 +526,8 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       // Encoding and inference run in sequence. Only packed frames, flow, mask and
       // refinement features have to survive a change of stage.
       const encodeHalfBytes = bytes(halfW, halfH, 16, this.activationBytes);
-      const scratchA = this.#tensor(Math.max(encodeHalfBytes, ...layouts.map(layout => layout.aBytes)));
-      const scratchB = this.#tensor(Math.max(encodeHalfBytes, bytes(width, height, 4), ...layouts.map(layout => layout.bBytes)));
+      const scratchA = this.#tensor(Math.max(encodeHalfBytes, ...layouts.map(layout => batch * layout.aBytes)));
+      const scratchB = this.#tensor(Math.max(encodeHalfBytes, bytes(width, height, 4), ...layouts.map(layout => batch * layout.bBytes)));
       this.encodeGroups = {
         scratchA, scratchB,
         dim0: uniform([width, height, halfW, halfH]),
@@ -526,7 +540,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
         const steps = [];
         const conv = (l, src, dst, dim, outW, outH, groups = l.dispatchGroups) => {
           const shape = this.#shape(l, outW, outH);
-          const pipeline = l.pipeline(shape);
+          const pipeline = l.pipeline(shape, batch > 1 ? groups : 0);
           steps.push(this.#step(pipeline, this.#convGroup(l, pipeline, src, dim, dst), outW, outH, groups, shape));
         };
         conv(layer.conv0, scratchA, scratchB, uniform([w, h, w2, h2]), w2, h2);
@@ -552,16 +566,19 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
           if (carryFeatures) mergeInputs.push(this.features);
           steps.push(this.#step(merge, this.#group(merge, mergeInputs), width, height));
         }
-        const prepDim = this.#mixedUniform([width, height, w, h], [blockScale, 0.5]);
+        const prepDim = this.#mixedUniform([width, height, w, h], [blockScale]);
         return { steps, input: scratchA, prepDim, w, h, first: b === 0 };
       });
     }
 
     /** Set the time the flow is anchored at. Takes effect from the next infer call. */
     setTime(t) {
-      for (const block of this.blocks) {
-        this.device.queue.writeBuffer(block.prepDim, 20, new Float32Array([t]));
-      }
+      this.device.queue.writeBuffer(this.timestep, 0, new Float32Array([t]));
+    }
+
+    setTimes(times) {
+      if (!times.length || times.length > this.batch) throw RangeError("Invalid batch size");
+      this.device.queue.writeBuffer(this.timestep, 0, new Float32Array(times));
     }
 
     createFrameTensor() {
@@ -609,7 +626,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       const plan = [];
       for (const block of this.blocks) {
         const pipeline = block.first ? this.prepFirst : this.prepNext;
-        const inputs = [block.prepDim, frameA, frameB, block.input];
+        const inputs = [block.prepDim, frameA, frameB, block.input, this.timestep];
         if (!block.first) inputs.push(this.flow, this.mask, this.features);
         plan.push(this.#step(pipeline, this.#group(pipeline, inputs), block.w, block.h), ...block.steps);
       }
@@ -617,11 +634,13 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
     }
 
     /** Runs steps inside a compute pass. Order matters and the caller decides where to cut. */
-    run(pass, steps) {
+    run(pass, steps, count = 1) {
+      // Each time has its own activation planes. Dispatch consecutive channel
+      // groups along z for each time, sharing the weights and the two inputs.
       for (const { pipeline, group, x, y, z } of steps) {
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, group);
-        pass.dispatchWorkgroups(x, y, z);
+        pass.dispatchWorkgroups(x, y, z * count);
       }
     }
 

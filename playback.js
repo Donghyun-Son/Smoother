@@ -12,6 +12,8 @@
   let alignFps = true;
   let outputMode = 'compatibility';
   let interpolationEngine = 'rife';
+  const rifeDefaults = {rifeAutoOptimize: true, rifePerFrameMotion: true, rifeOverlayProtection: true, rifeSceneDetection: true};
+  const rifeSettings = {...rifeDefaults};
   let vfgFallback = null;
   // The most frames per original that an overloaded GPU kept up with, for one video.
   let multipleCap = null;
@@ -374,7 +376,8 @@
     return (times.length * snt - sn * st) / (times.length * snn - sn * sn);
   }
   function probeRefresh(now) {
-    if ((targetPreference !== 'auto' && !statsEnabled) || refreshProbe !== null || now - probedAt < 5000 ||
+    if ((targetPreference !== 'auto' && !statsEnabled && !rifeSettings.rifeAutoOptimize) ||
+        refreshProbe !== null || now - probedAt < 5000 ||
         typeof requestAnimationFrame !== 'function') return;
     probedAt = now;
     let times = [];
@@ -408,6 +411,17 @@
   function awaitingRefresh(job) {
     return targetPreference === 'auto' && refreshProbe !== null && !refreshHz &&
       performance.now() - job.created < 1000;
+  }
+
+  function rifeBatchSize(steps) {
+    return (rifeSettings.rifeAutoOptimize || rifeSettings.rifePerFrameMotion) &&
+      outputMode === 'canvasVideo' && steps >= 3 && steps <= 5
+      ? steps - 1 : 1;
+  }
+
+  function needsLargerBatch(engine, steps) {
+    const size = rifeBatchSize(steps), gpu = engine.gpu;
+    return !engine.isVfg && gpu && size > gpu.batchSize && size !== gpu.requestedBatchSize;
   }
 
   function rateFor({intervalUs, errorUs, variable}, playbackRate, maxMultiple = Infinity) {
@@ -456,6 +470,7 @@
       this.skipped = 0;
       this.behind = 0;
       this.shown = false;
+      this.resumeDraws = 0;
       this.rate = source.playbackRate;
       this.rateSince = performance.now();
       this.passThrough = null;
@@ -597,12 +612,13 @@
       settleUntil = now + rateSettleMs;
       if (rate > from && (!sameSource(speedUp, this) || chosen)) {
         speedUp = {source: this.source, key: this.key, stream: this.stream, rate: from, since: now,
-          levels: new WeakMap(), cap: multipleCap};
+          levels: new WeakMap(), optimization: new WeakMap(), cap: multipleCap};
       }
       this.restoreSpeedUp(now);
       // The switch itself can cost a frame or two: judge the output afresh after it.
       this.behind = 0;
       this.strain = 0;
+      this.slowSamples = this.healthyMs = 0;
       if (this.out) this.restartSample(now);
       return true;
     }
@@ -611,13 +627,15 @@
     // ran: undo at once what the higher speed cost, but not what was lowered before it.
     restoreSpeedUp(now) {
       if (!sameSource(speedUp, this) || this.rate > speedUp.rate) return;
-      const {levels, cap} = speedUp;
+      const {levels, optimization, cap} = speedUp;
       speedUp = null;
       multipleCap = cap;
       const lower = ({gpu}) => {
-        const level = levels.get(gpu);
-        if (this.disposed || level === undefined || !(gpu.level > level)) return;
+        if (this.disposed) return;
+        const level = levels.get(gpu), prior = optimization.get(gpu);
         try {
+          if (prior && gpu.optimizationLevel > prior.level) gpu.setOptimizationLevel(prior.level, prior.share);
+          if (level === undefined || !(gpu.level > level)) return;
           gpu.setLevel(level);
           this.levelSince = now;
         } catch (error) {
@@ -649,7 +667,22 @@
       this.relievedAt = now;
     }
 
-    reportPassThrough() {
+    // Near the display rate on macOS, one video callback can cover several
+    // presented frames. Recapturing just the last one loses the others. Let
+    // the page present them while keeping the GPU stream and engine warm.
+    beginPassThrough() {
+      if (this.frames && this.out && !this.passThrough.overload && !this.passThrough.native &&
+          navigator.userAgentData?.platform === 'macOS') {
+        this.passThrough.native = true;
+        this.cancelShowRequest();
+        this.view.hide();
+        this.shown = false;
+        this.previous?.close();
+        this.previous = null;
+        this.pendingFrame?.close();
+        this.pendingFrame = null;
+        this.out.suspend();
+      }
       report('original', this.passThrough.overload ? t('originalAtSpeed', this.rate)
         : t('originalDisplayLimitAtSpeed', Math.round(refreshHz), this.rate, this.inputFps.toFixed(2)));
     }
@@ -685,12 +718,20 @@
           this.passThrough = {since: performance.now(), overload: false};
           this.resetGrid = true;
         }
-        this.reportPassThrough();
+        this.beginPassThrough();
         return;
       }
       if (this.passThrough) {
         // Interpolate again from a fresh pair, with the same engine and output.
+        const native = this.passThrough.native;
         this.passThrough = null;
+        if (native) {
+          this.outputStarted = this.lastPresentation = performance.now();
+          this.restartSample(this.outputStarted);
+          this.outputFps = this.interpolationMs = null;
+          this.resumeDraws = this.out.stats().interpolatedDraws;
+          this.watchForPresentation();
+        }
         this.resetGrid = true;
         settleUntil = Math.max(settleUntil, performance.now() + rateSettleMs);
         if (this.shown) report('running', t('running'));
@@ -700,7 +741,10 @@
       this.cadence = cadence;
       this.lastRateChange = this.lastTimestamp;
       if (!refinement) this.stableSpan = null;
-      if (!first && (this.bypass !== next.bypass ||
+      // A fixed target can gain more intermediate times when the source changes
+      // cadence, e.g. a 60 fps opening followed by 24 fps video at 120 fps.
+      const growBatch = gridChanged && this.frames && needsLargerBatch(this.engine, next.steps);
+      if (!first && (growBatch || this.bypass !== next.bypass ||
           (!refinement && !next.bypass && Math.abs(this.targetFps - next.targetFps) > this.targetFps * 0.002))) {
         // Restart the output clock and encoder on a new nominal output rate.
         // Take the engine back only after the previous epoch's inference drains.
@@ -740,13 +784,15 @@
       this.lastTimestamp = timestamp;
       if (delta < 0) return idle(t('timeChanged'), 'waiting', true);
       if (this.measuring(performance.now())) this.measure(delta, count);
-      if (this.disposed || !this.out || this.source.readyState < 2 || this.source.seeking || this.source.paused) return;
+      if (this.disposed || !this.out || this.passThrough?.native || this.source.readyState < 2 ||
+          this.source.seeking || this.source.paused) return;
       if (timestamp <= this.lastCapture) return;
       this.lastCapture = timestamp;
       try {
         const started = this.profile && performance.now();
         let frame;
         if (this.frames) {
+          if (!this.passThrough) this.out.observeSource?.(timestamp);
           // Drawn once into a GPU ring texture. With every texture still in use the frame is
           // lost, and the gap restarts the output grid at the next one.
           frame = this.frames.capture(timestamp);
@@ -795,10 +841,19 @@
             report('warming', t('preparingModel', YTRifeEngine.modelName));
           }
         }
-        return YTRifeEngine.create(width, height);
+        return YTRifeEngine.create(width, height, undefined, rifeBatchSize(this.steps), {
+          ...(rifeSettings.rifeAutoOptimize && {autoOptimize: true}),
+          perFrameMotion: rifeSettings.rifePerFrameMotion,
+          overlayProtection: rifeSettings.rifeOverlayProtection,
+          sceneDetection: rifeSettings.rifeSceneDetection
+        });
       };
       this.engineReady = this.engineReady ? this.engineReady.then(engine => {
-        if (engine.reusable !== false || this.disposed) return engine;
+        if (this.disposed) return engine;
+        // Raising the target can outgrow a warm engine. Reuse its serial fallback
+        // if the device has already declined this exact request.
+        const reallocate = needsLargerBatch(engine, this.steps);
+        if (engine.reusable !== false && !reallocate) return engine;
         engine.close();
         return createEngine();
       }, error => {
@@ -857,7 +912,7 @@
       this.lastTotal = 0;
       this.sampledSequence = this.lastSequence;
       this.sampledSkipped = this.skipped;
-      if (this.passThrough) this.reportPassThrough();
+      if (this.passThrough) this.beginPassThrough();
       else report('warming', t('waitingForOutput'));
       this.watchForPresentation();
     }
@@ -882,7 +937,7 @@
       return true;
     }
 
-    async writeIntermediate(previous, current, time, duration) {
+    async writeIntermediate(previous, current, time, duration, times) {
       // In pass-through no new interpolation starts; one already running finishes.
       if (this.disposed || this.passThrough) return;
       if (!this.out.canWrite(time) && (!this.out.waitForSlot || !await this.waitForSlot(time))) return;
@@ -890,7 +945,7 @@
       const fraction = (time - previous.timestamp) / (current.timestamp - previous.timestamp);
       if (this.frames) {
         // Renders when the output starts it, shortly before it is due.
-        const frame = this.frames.interpolated(previous, current, time, fraction);
+        const frame = this.frames.interpolated(previous, current, time, fraction, times);
         try {
           if (!this.disposed && this.write(frame, time, duration)) this.generated++;
         } finally { frame.close(); }
@@ -932,10 +987,10 @@
     }
 
     async writeOriginal(frame, time, duration) {
-      if (this.disposed) return;
+      if (this.disposed || this.passThrough?.native) return;
       const out = this.out;
       if (out.waitForSlot && !out.canWrite(time) && !await this.waitForSlot(time)) return;
-      if (!this.disposed) this.write(frame, time, duration);
+      if (!this.disposed && !this.passThrough?.native) this.write(frame, time, duration);
     }
 
     async processFrame(current, sequence) {
@@ -962,11 +1017,15 @@
         } else if (this.steps) {
           // Anchor each integer multiple to the real pair, including 29.97→59.94.
           const steps = this.steps;
+          // Reproduce the exact rounded timestamps of the serial path. Keep the
+          // plan with the pair, even if the queue rejects one of its frames.
+          const times = this.frames && steps > 2 && this.engine.gpu.batchSize >= steps - 1
+            ? Array.from({length: steps - 1}, (_, i) => Math.round(delta * (i + 1) / steps) / delta) : undefined;
           for (let i = 1; i < steps && !this.disposed; i++) {
             if (this.pendingFrame && this.pendingSequence > sequence + 1) break;
             const offset = Math.round(delta * i / steps);
             const duration = Math.round(delta * (i + 1) / steps) - offset;
-            await this.writeIntermediate(previous, current, previous.timestamp + offset, duration);
+            await this.writeIntermediate(previous, current, previous.timestamp + offset, duration, times);
           }
           await this.writeOriginal(current, timestamp, Math.round(period));
         } else {
@@ -986,7 +1045,7 @@
             }
           }
         }
-        if (!this.disposed) {
+        if (!this.disposed && !this.passThrough?.native) {
           this.previous = current;
           this.previousSequence = sequence;
         }
@@ -997,7 +1056,7 @@
     }
 
     watchForPresentation() {
-      if (this.disposed || this.shown || this.showRequest != null) return;
+      if (this.disposed || this.shown || this.showRequest != null || this.passThrough?.native) return;
       const observe = () => {
         this.showRequest = null;
         if (this.disposed) return;
@@ -1013,14 +1072,14 @@
     }
 
     observePresentation(now, {presented: total, interpolatedDraws = this.generated}) {
-      if (!(total > (this.observed || 0))) return;
+      if (this.passThrough?.native || !(total > (this.observed || 0))) return;
       this.lastPresentation = now;
       this.observed = total;
-      if (!this.shown && total >= 3 && interpolatedDraws > 0 && this.video.readyState >= 2) {
+      if (!this.shown && total >= 3 && interpolatedDraws > this.resumeDraws && this.video.readyState >= 2) {
         this.view.show();
         this.shown = true;
         this.cancelShowRequest();
-        if (this.passThrough) this.reportPassThrough();
+        if (this.passThrough) this.beginPassThrough();
         else report('running', t('running'));
       }
     }
@@ -1031,6 +1090,7 @@
       if (!this.out) return;
       this.view.position();
       const now = performance.now();
+      if (this.passThrough?.native && now - this.passThrough.since <= passThroughGraceMs) return;
       // A single interaction can reveal the controls for 3.2 seconds. Only stop
       // producing output when the original stays in front beyond that interval.
       const view = this.view;
@@ -1063,11 +1123,11 @@
         const behind = judge && this.shown && view.blockedSince == null && presented > 0 &&
           (noDraws || total - this.lastTotal < 0.9 * presented || this.skipped - this.sampledSkipped > 0.1 * presented);
         this.behind = behind ? this.behind + 1 : 0;
-        if (this.frames) {
-          try { this.relieve(now, behind, judge); }
-          catch (error) { fail(this, error); return; }
-          if (this.disposed) return;
-        }
+        try {
+          const adjusting = this.optimizeRife(now, stats, judge, behind, presented);
+          if (this.frames) this.relieve(now, behind, judge && !adjusting);
+        } catch (error) { fail(this, error); return; }
+        if (this.disposed) return;
         this.sampledSequence = this.lastSequence;
         this.sampledSkipped = this.skipped;
         this.sampleAt = now;
@@ -1101,7 +1161,7 @@
           this.behind = 0;
           this.passThrough = {since: now, overload: true};
           this.resetGrid = true;
-          this.reportPassThrough();
+          this.beginPassThrough();
           return;
         }
         if (this.retryWithRife(t('vfgOverloaded'))) return;
@@ -1110,11 +1170,56 @@
           now - this.lastPresentation > 8000) {
         if (this.retryWithRife(t('vfgOverloaded'))) return;
         fail(this, Error(t('outputStalled')));
-      } else if (!interpolatedDraws && !this.passThrough && !this.source.paused && this.source.readyState >= 3 &&
+      } else if (interpolatedDraws <= this.resumeDraws && !this.passThrough && !this.source.paused && this.source.readyState >= 3 &&
           now >= settleUntil && now - this.outputStarted > 6000) {
         if (this.retryWithRife(t('vfgOverloaded'))) return;
         conclude(this, 'original', resumeRate === undefined ? t('originalTooSlow') : t('originalAtSpeed', this.rate), {resumeRate});
       }
+    }
+
+    // Compare actual output with what the display can show. The first render of
+    // a batch includes inference for every time, so its cost alone is misleading.
+    // While this controller can help, defer the flow/target reductions below.
+    optimizeRife(now, stats, judge, behind, originals) {
+      const gpu = this.engine?.gpu;
+      if (!rifeSettings.rifeAutoOptimize || this.engine?.isVfg || !gpu?.setOptimizationLevel) return false;
+      const share = this.targetFps > 2.001 * this.inputFps;
+      // A change in source FPS can leave an existing stream with just one
+      // intermediate. Keep the remaining adjustments but stop sharing motion.
+      const previous = gpu.optimizationLevel;
+      if (previous && gpu.shareMotion !== share) {
+        gpu.setOptimizationLevel(!share && previous === 1 ? 0 : previous, share);
+      }
+      const level = gpu.optimizationLevel;
+      const ready = this.sampleAt >= Math.min(stats.leadReadyAt ?? this.outputStarted + 1000, this.outputStarted + 4000);
+      if (!judge || !this.shown || this.view.blockedSince != null || document.hidden || !(originals > 0) ||
+          this.source.paused || this.source.seeking || this.source.readyState < 3 || (!ready && !behind)) {
+        this.slowSamples = this.healthyMs = 0;
+        return this.shown && !behind;
+      }
+      const target = Math.min(this.targetFps * this.rate, refreshHz || Infinity);
+      const ratio = this.outputFps / target;
+      // Keep scene-cut detection for small misses. Unlike the full-image
+      // subtitle passes, it samples only a small grid.
+      const slow = behind || ratio < (level >= 2 ? 0.92 : 0.98);
+      this.slowSamples = slow ? (this.slowSamples || 0) + 1 : 0;
+      this.healthyMs = !slow && ratio >= 0.99 ? (this.healthyMs || 0) + now - this.sampleAt : 0;
+      let next = level;
+      if (this.slowSamples >= 2 && level < 3) {
+        next = level === 0 && !share ? 2 : level + 1;
+      } else if (level && this.healthyMs >= 12000) {
+        next = level === 2 && !share ? 0 : level - 1;
+      }
+      if (next !== level) {
+        if (sameSource(speedUp, this) && this.rate > speedUp.rate && !speedUp.optimization.has(gpu)) {
+          speedUp.optimization.set(gpu, {level, share: gpu.shareMotion});
+        }
+        gpu.setOptimizationLevel(next, share);
+        this.slowSamples = this.healthyMs = this.behind = this.strain = 0;
+        return true;
+      }
+      // Excess frames on a slower display do not signal a computing bottleneck.
+      return slow ? level < 3 : this.targetFps * this.rate > target * 1.05;
     }
 
     // Frames that miss their refresh, or falling behind the source, call for less work. Where
@@ -1134,7 +1239,11 @@
       if (!judge) return;
       // Busy for most of the time, or slower than a frame period per frame.
       const gpuBound = renderMs > 0.6 * elapsed || frames.costMs > 1000 / (this.targetFps * this.rate);
-      const strained = behind || (written > 0 && missed > 0.1 * written);
+      // A short initial wait can lose frames on an idle GPU. Count those misses only
+      // over full samples after the first timing estimate. Bound the grace period for
+      // sparse sources, and keep reacting to real GPU pressure or lost originals.
+      const calibrated = this.sampleAt >= Math.min(stats.leadReadyAt ?? -Infinity, this.outputStarted + 4000);
+      const strained = behind || ((gpuBound || calibrated) && written > 0 && missed > 0.1 * written);
       this.strain = strained ? (this.strain || 0) + 1 : 0;
       const gpu = this.engine?.gpu;
       if (!gpu) return;
@@ -1177,8 +1286,14 @@
     }
 
     stats() {
+      if (this.passThrough?.native) {
+        return {inputFps: this.inputFps, playbackRate: this.rate, passThrough: 'speed', steps: 0};
+      }
       // passThrough says why originals pass through the output: 'speed', 'overload' or null.
       const playback = {inputFps: this.inputFps, targetFps: this.passThrough ? this.inputFps : this.targetFps,
+        ...(rifeSettings.rifeAutoOptimize && !this.engine?.isVfg && this.engine?.gpu && {
+          rifeOptimizationLevel: this.engine.gpu.activeOptimizationLevel,
+          rifeSharedMotion: this.engine.gpu.activeShareMotion}),
         playbackRate: this.rate, passThrough: this.passThrough ? (this.passThrough.overload ? 'overload' : 'speed') : null,
         requestedFps: targetPreference,
         requestedOutputMode: outputMode, outputMode: this.outputMode, outputFallback: this.outputFallback,
@@ -1351,7 +1466,7 @@
   });
   const defaults = {interpolationEnabled: false, targetFps: 'auto', alignFps: true, outputMode: 'canvasVideo',
     interpolationEngine: 'rife', vfgRevision: null, skipResolution: SmootherResolution.defaultLimit, disabledSites: [],
-    statsOverlay: false};
+    statsOverlay: false, ...rifeDefaults};
   function applySettings(prefs) {
     if ('statsOverlay' in prefs) {
       statsEnabled = prefs.statsOverlay === true;
@@ -1375,8 +1490,22 @@
       ? (['vfg-small', 'vfg-high'].includes(prefs.interpolationEngine) ? prefs.interpolationEngine : 'rife')
       : interpolationEngine;
     const engineChanged = nextEngine !== interpolationEngine || ('vfgRevision' in prefs && nextEngine !== 'rife');
+    const wasAuto = rifeSettings.rifeAutoOptimize;
+    let manualChanged = false;
+    for (const key of Object.keys(rifeDefaults)) {
+      if (!(key in prefs)) continue;
+      const active = prefs[key] !== false;
+      if (key !== 'rifeAutoOptimize' && rifeSettings[key] !== active) manualChanged = true;
+      rifeSettings[key] = active;
+    }
+    const rifeChanged = wasAuto !== rifeSettings.rifeAutoOptimize || (!wasAuto && manualChanged);
+    // A selected VFG model may have fallen back to RIFE during playback.
+    const current = session || warm || lastFailure;
+    const replaceRife = rifeChanged && (nextEngine === 'rife' ||
+      (current && sameSource(vfgFallback, current)));
+    if (!replaceRife && Object.keys(prefs).every(key => key in rifeDefaults)) return;
     const outputChanged = 'targetFps' in prefs || 'alignFps' in prefs || 'outputMode' in prefs;
-    if (!enabled || engineChanged || outputChanged) {
+    if (!enabled || engineChanged || replaceRife || outputChanged) {
       multipleCap = null;
       if (!enabled) speedUp = null;
       else if (speedUp) speedUp.cap = null;
@@ -1384,8 +1513,9 @@
     if (engineChanged) {
       interpolationEngine = nextEngine;
       vfgFallback = null;
-      stop(); // Never reuse an engine, including a paused one, with different weights.
     }
+    // Discard paused devices too. A RIFE settings change keeps the VFG fallback reason.
+    if (engineChanged || replaceRife) stop();
     if ('skipResolution' in prefs) resolutionLimit = SmootherResolution.presetFor(prefs.skipResolution);
     lastFailure = null;
     if (!enabled) {

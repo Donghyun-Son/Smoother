@@ -12,7 +12,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // A device that records submits and textures, and an engine GPU interface that records what it
 // was asked to render. `async` makes interpolate submit later, as VFG High does.
-function setup({width = 1920, height = 1080, async = false, ringSize, timers, isVfg = false} = {}) {
+function setup({width = 1920, height = 1080, async = false, ringSize, timers, isVfg = false, clock = performance} = {}) {
   const submits = [], textures = [], renders = [], ingests = [], imports = [], decoded = [];
   const video = {id: 'video', playbackRate: 1};
   class VideoFrame {
@@ -61,7 +61,7 @@ function setup({width = 1920, height = 1080, async = false, ringSize, timers, is
     released: 0,
     release() { this.released++; }
   };
-  const scope = {SmootherText: text(), performance, VideoFrame, SmootherGpuTimer: timers, GPUTextureUsage: {RENDER_ATTACHMENT: 16, TEXTURE_BINDING: 4},
+  const scope = {SmootherText: text(), performance: clock, VideoFrame, SmootherGpuTimer: timers, GPUTextureUsage: {RENDER_ATTACHMENT: 16, TEXTURE_BINDING: 4},
     navigator: {gpu: {getPreferredCanvasFormat: () => 'bgra8unorm'}}};
   runInNewContext(source, scope);
   const frames = scope.SmootherGpuFrames.create({engine: {gpu, isVfg}, video, width, height, ringSize});
@@ -258,6 +258,66 @@ test('a dropped asynchronous interpolation keeps its inputs until submission', a
   assert(s.frames.capture(4000));
 });
 
+test('a render without a free timestamp slot excludes time queued behind timed renders', async () => {
+  let now = 0, next = 0;
+  const timers = {create(_, {always, onSample}) {
+    if (!always) return null;
+    return {start: () => ({slot: next < 4 ? next++ : -1}), stop() {}, submitted() {}, close() {},
+      done(call) { if (call.slot >= 0) onSample(4); }};
+  }};
+  const {frames, device} = setup({timers, clock: {now: () => now}});
+  const a = frames.capture(0), b = frames.capture(6000);
+  const pending = [];
+  device.queue.onSubmittedWorkDone = () => new Promise(resolve => pending.push(resolve));
+  for (let i = 1; i <= 5; i++) {
+    const mid = frames.interpolated(a, b, i * 1000, i / 6);
+    mid.prepare();
+    mid.close();
+  }
+  // All five were submitted at zero. Only the last one needs the completion clock.
+  for (const complete of pending) {
+    now += 4;
+    complete();
+    await settle();
+  }
+  assert.equal(frames.stats().renders, 5);
+  assert.equal(frames.stats().renderGpuMs, 20);
+  assert.equal(frames.stats().costMs, 4);
+  a.close(); b.close(); frames.close();
+});
+
+test('queue completions count renders before timestamp readback and exclude time behind another render', async () => {
+  let now = 0;
+  const readbacks = [];
+  const timers = {create(_, {always, onSample}) {
+    if (!always) return null;
+    return {start: () => ({slot: 0}), stop() {}, submitted() {}, close() {},
+      done(call, elapsed) { readbacks.push(ms => onSample(ms ?? elapsed)); }};
+  }};
+  const {frames, device} = setup({timers, clock: {now: () => now}});
+  const a = frames.capture(0), b = frames.capture(3000);
+  const pending = [];
+  device.queue.onSubmittedWorkDone = () => new Promise(resolve => pending.push(resolve));
+  for (const time of [1000, 2000]) {
+    const mid = frames.interpolated(a, b, time, time / 3000);
+    mid.prepare();
+    mid.close();
+  }
+  assert.equal(frames.timing().count, 0);
+  for (const finish of pending) {
+    now += 5;
+    finish();
+    await settle();
+  }
+  assert.deepEqual({...frames.timing()}, {count: 2, totalMs: 10});
+  assert.equal(frames.stats().renders, 2);
+  readbacks[0](3); // Measured by the GPU.
+  readbacks[1](null); // The queue estimate excludes the first five milliseconds.
+  assert.equal(frames.stats().renderGpuMs, 8);
+  assert.deepEqual({...frames.timing()}, {count: 2, totalMs: 10});
+  a.close(); b.close(); frames.close();
+});
+
 test('failed capture and failed VFG renders release their query slots, with only inference errors tagged', async () => {
   const failed = [], closed = [];
   const timers = {create(_, {always}) {
@@ -309,6 +369,7 @@ test('the shortest wait goes by the periods on the system clock, which a playbac
   for (const rate of [1, 2]) {
     const input = 1000 / (30 * rate), output = 1000 / (60 * rate);
     assert.equal(frames.baseLead(input, output), Math.max(30, input - output + cost + 10));
+    assert.equal(frames.baseLead(input, output, 20), 20 + (input - output) + cost + 10);
     assert.equal(frames.baseLead(1000 / (24 * rate), output), Math.max(30, 1000 / (24 * rate) + cost + 10));
   }
   // 24 → 60 FPS needs 60 ms at 1x and 39 ms at 2x, with the 8 ms render cost assumed at first.

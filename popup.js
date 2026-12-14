@@ -14,8 +14,7 @@ let hasAccess = false, accessRead = 0;
 function showPermissionNote() {
   const show = !isEnabled() && !hasAccess;
   byId('data-use').hidden = !show;
-  if (show) toggle.setAttribute('aria-describedby', 'data-use');
-  else toggle.removeAttribute('aria-describedby');
+  toggle.setAttribute('aria-describedby', show ? 'power-shortcut data-use' : 'power-shortcut');
 }
 
 async function readAccess() {
@@ -71,6 +70,7 @@ function showSite(name) {
 }
 function showDisabledSites(value) {
   disabledSites = savedSiteNames(value);
+  byId('excluded-count').hidden = disabledSites.length === 0;
   showText('excluded-count', t('sitesOffCount', disabledSites.length));
 }
 
@@ -223,8 +223,10 @@ function render(state) {
   model.dataset.active = String(!!diagnostics?.modelName);
   showText('model-label', t(diagnostics?.modelName ? 'activeModel' : 'labelModel'));
   showText('model', diagnostics?.modelName || model.dataset.preferred || SmootherModel.name);
-  showText('source-resolution', diagnostics?.width > 0 && diagnostics.height > 0
-    ? diagnostics.width + ' × ' + diagnostics.height : '—');
+  const size = diagnostics?.width > 0 && diagnostics.height > 0
+    ? diagnostics.width + ' × ' + diagnostics.height : '';
+  showText('source-resolution', size || '—');
+  showText('resolution-summary', size);
   const backend = diagnostics?.backendName ? [diagnostics.backendName, diagnostics.precision].filter(Boolean).join(' · ')
     : diagnostics?.kind === 'warming' ? t('backendPreparing')
     : diagnostics?.kind === 'waiting' ? t('backendWaiting') : t('backendUnused');
@@ -237,7 +239,7 @@ function render(state) {
   byId('actual').textContent = state.outputFps == null ? t('measuring') : state.outputFps.toFixed(1) + ' fps';
   byId('interpolation').textContent = state.interpolationMs == null ? t('measuring') : t('msPerFrame', state.interpolationMs.toFixed(1));
   byId('generated').textContent = t('frameCount', state.generated.toLocaleString());
-  byId('codec').textContent = state.outputMode === 'lowLatency' ? t('outputLowLatency')
+  byId('codec').textContent = state.outputMode === 'lowLatency' ? t('outputDirectFrames')
     : state.outputMode === 'canvasVideo' ? t('outputCanvasVideo') : t('outputCompatibility', state.codec);
   byId('delay').textContent = Number.isFinite(state.lagMs) ? Math.round(state.lagMs) + ' ms' : t('measuring');
 }

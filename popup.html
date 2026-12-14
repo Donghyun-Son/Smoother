@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Smoother</title>
+  <link rel="icon" href="icons/icon-32.png">
   <link rel="stylesheet" href="ui.css">
   <link rel="stylesheet" href="popup.css">
   <script defer src="messages.js"></script>
@@ -16,96 +17,286 @@
 <body>
 <main>
   <header class="masthead">
-    <h1><img src="icons/icon-48.png" alt="" width="34" height="34">Smoother</h1>
-    <a id="privacy-link" href="store/privacy.html" target="_blank" rel="noopener"><span data-i18n="privacyPolicy">Privacy policy</span><span aria-hidden="true">↗</span></a>
+    <button id="back-to-monitor" type="button">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m10 5-7 7 7 7M3 12h18"/></svg>
+      <span class="sr-only" data-i18n="backToPlayback">Back to interpolation status</span>
+    </button>
+    <h1><img src="icons/smoother.svg" alt="" width="32" height="32">Smoother</h1>
+    <button type="button" id="edit-shortcuts">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.2M10 9h.2M14 9h.2M18 9h.2M6 12h.2M10 12h.2M14 12h.2M18 12h.2M8 15h8"/></svg>
+      <span data-i18n="editShortcuts">Edit shortcuts</span>
+    </button>
   </header>
 
-  <button id="enabled" class="power-control" type="button" role="switch" aria-checked="false" aria-labelledby="master-label" aria-describedby="data-use" disabled>
-    <span class="power-copy">
-      <span id="master-label" data-i18n="effectPower">Interpolation power</span>
-      <strong aria-hidden="true"><span class="power-on" data-i18n="powerOn">Effect on</span><span class="power-off" data-i18n="powerOff">Effect off</span></strong>
-    </span>
-    <span class="power-ring" aria-hidden="true"><span class="power-key"><i class="power-symbol"></i></span></span>
-  </button>
-  <p id="data-use" data-i18n="dataUse">Turning on interpolation requests access to all sites to find videos. Page and video addresses, player input, frames and captions stay on this device.</p>
-
-  <section id="status-card" data-state="waiting" aria-labelledby="tab-label" hidden>
-    <h2 id="tab-label" class="section-label" data-i18n="currentTab">Current tab</h2>
-    <div class="status-message" role="status" aria-atomic="true">
-      <p class="status-line"><span class="status-light" aria-hidden="true"></span><strong id="status-title" data-i18n="checkingTab">Checking the tab…</strong></p>
-      <p id="detail" hidden></p>
-    </div>
-    <label class="site-control" id="site-setting" hidden>
-      <span class="site-caption"><span id="site-scope" data-i18n="thisSite">Use on this site</span><b id="site-label"></b></span>
-      <span class="switch">
-        <input id="site-enabled" type="checkbox" role="switch" aria-labelledby="site-scope site-label">
-        <span class="switch-track" aria-hidden="true">
-          <span class="when-on" data-i18n="switchOn">On</span>
-          <span class="when-off" data-i18n="switchOff">Off</span>
-        </span>
+  <div class="monitor">
+    <button id="enabled" type="button" role="switch" aria-checked="false" aria-labelledby="master-label" aria-describedby="power-shortcut data-use" disabled>
+      <svg class="waves" viewBox="0 0 368 120" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="fade">
+            <stop offset=".24" stop-color="currentColor" stop-opacity="0"/>
+            <stop offset=".57" stop-color="currentColor" stop-opacity=".65"/>
+            <stop offset="1" stop-color="currentColor" stop-opacity=".12"/>
+          </linearGradient>
+        </defs>
+        <g fill="none" stroke="url(#fade)" stroke-width="1">
+          <path d="M0 94 C122 94 134 89 182 34 S237 130 310 61 S386 18 420 21"/>
+          <path d="M0 94 C122 94 134 86 182 38 S237 123 310 62 S386 21 420 21"/>
+          <path d="M0 94 C122 94 134 83 182 42 S237 116 310 63 S386 24 420 21"/>
+          <path d="M0 94 C122 94 134 80 182 46 S237 109 310 64 S386 27 420 21"/>
+          <path d="M0 94 C122 94 134 77 182 50 S237 102 310 65 S386 30 420 21"/>
+          <path d="M0 94 C122 94 134 74 182 54 S237 95 310 66 S386 33 420 21"/>
+          <path d="M0 94 C122 94 134 71 182 58 S237 88 310 67 S386 36 420 21"/>
+          <path d="M0 94 C122 94 134 68 182 62 S237 81 310 68 S386 39 420 21"/>
+          <path d="M0 94 C122 94 134 65 182 66 S237 74 310 69 S386 42 420 21"/>
+          <path d="M0 94 C122 94 134 62 182 70 S237 67 310 70 S386 45 420 21"/>
+          <path d="M0 94 C122 94 134 59 182 74 S237 60 310 71 S386 48 420 21"/>
+          <path d="M0 94 C122 94 134 56 182 78 S237 53 310 72 S386 51 420 21"/>
+          <path d="M0 94 C122 94 134 53 182 82 S237 46 310 73 S386 54 420 21"/>
+        </g>
+      </svg>
+      <span class="power-copy">
+        <span id="master-label" data-i18n="effectPower">Frame interpolation</span>
+        <strong aria-hidden="true"><span class="power-on" data-i18n="powerOn">On</span><span class="power-off" data-i18n="powerOff">Off</span></strong>
+        <kbd id="power-shortcut" hidden></kbd>
       </span>
-    </label>
-    <div id="live-rates" hidden>
-      <div class="readout"><span class="readout-label" data-i18n="sourceFps">Source</span><span class="reading"><b id="source-rate">—</b> fps</span></div>
-      <span class="rate-arrow" aria-hidden="true">→</span>
-      <div class="readout"><span class="readout-label" data-i18n="measuredOutput">Actual output</span><span class="reading"><b id="output-rate">—</b> fps</span></div>
-    </div>
-  </section>
+      <span class="power-key">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v10M6.5 5.2a9 9 0 1 0 11 0"/></svg>
+      </span>
+    </button>
+    <p id="data-use">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5zM9 12l2 2 4-4"/></svg>
+      <span data-i18n="dataUse">Turning on interpolation requests access to all sites to find videos. Page and video addresses, player input, frames and captions stay on this device.</span>
+    </p>
 
-  <div class="panels">
-    <a id="manage-sites" class="manage-sites" href="sites.html" target="_blank" rel="noopener">
-      <span class="summary-icon globe-icon" aria-hidden="true"></span>
-      <span data-i18n="manageSites">Manage sites</span>
-      <span id="excluded-count" class="summary-value"></span>
-      <span aria-hidden="true">↗</span>
-    </a>
+    <section id="status-card" data-state="waiting" aria-labelledby="tab-label" hidden>
+      <div class="status-message" role="status" aria-atomic="true">
+        <h2 id="tab-label" data-i18n="currentTab">Current tab</h2>
+        <p class="status-line"><span class="status-light" aria-hidden="true"></span><strong id="status-title" data-i18n="checkingTab">Checking the tab…</strong></p>
+        <p id="detail" hidden></p>
+      </div>
+      <div id="live-rates" hidden>
+        <div class="readout"><span data-i18n="sourceFps">Source</span><span class="reading"><b id="source-rate">—</b> fps</span></div>
+        <svg aria-hidden="true" viewBox="0 0 32 24"><path d="M2 12h26m-7-7 7 7-7 7"/></svg>
+        <div class="readout"><span data-i18n="measuredOutput">Actual output</span><span class="reading"><b id="output-rate">—</b> fps</span></div>
+      </div>
+      <label class="site-control" id="site-setting" hidden>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+        <span class="site-caption"><b id="site-label"></b><span id="site-scope" data-i18n="thisSite">Use on this site</span></span>
+        <span class="switch">
+          <input id="site-enabled" type="checkbox" role="switch" aria-labelledby="site-scope site-label">
+          <span class="switch-track" aria-hidden="true"></span>
+        </span>
+      </label>
+    </section>
+  </div>
+
+  <div class="controls">
+    <span class="sr-only" id="help-label" data-i18n="settingHelp">Help</span>
+    <form id="fps-setting">
+      <div class="fps-heading">
+        <div class="setting-name">
+          <span id="target-label" data-i18n="targetFps">Target FPS</span>
+          <button class="info-button" type="button" popovertarget="target-help" aria-labelledby="target-label help-label">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.2"/></svg>
+          </button>
+          <div id="target-help" class="help" popover role="note" aria-labelledby="target-label">
+            <strong data-i18n="targetFpsHelp">How many frames to show per second</strong>
+            <dl>
+              <dt data-i18n="autoDouble">Auto (2×)</dt><dd data-i18n="autoTargetHelp">Double the source rate, e.g. 30 → 60 fps.</dd>
+              <dt data-i18n="fixedTarget">Fixed</dt><dd data-i18n="fixedTargetHelp">Choose a preset or enter 1–240 fps.</dd>
+            </dl>
+            <p data-i18n="actualFpsHelp">Actual output depends on your display and GPU.</p>
+          </div>
+        </div>
+        <button id="edit-fps" type="button" aria-controls="fps-controls" aria-expanded="false" disabled>
+          <span id="custom-label" data-i18n="customFps">Custom</span>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 5 4 4M4 20l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15z"/></svg>
+        </button>
+      </div>
+      <div id="fps-presets" role="group" aria-labelledby="target-label">
+        <button type="button" data-fps="auto" data-i18n="autoDouble" disabled>Auto (2×)</button>
+        <button type="button" data-fps="48" disabled>48</button>
+        <button type="button" data-fps="60" disabled>60</button>
+        <button type="button" data-fps="90" disabled>90</button>
+        <button type="button" data-fps="120" disabled>120</button>
+        <button type="button" data-fps="144" disabled>144</button>
+        <button type="button" data-fps="240" disabled>240</button>
+      </div>
+      <div id="fps-controls" hidden>
+        <input type="number" id="target-fps" aria-labelledby="target-label" min="1" max="240" step="any" placeholder="Auto (2×)" data-i18n-placeholder="autoDouble" disabled>
+        <span>1–240 fps</span>
+        <button id="apply-fps" type="submit" data-i18n="apply" disabled>Apply</button>
+      </div>
+    </form>
     <details name="panels" id="settings-panel">
       <summary>
-        <span class="summary-icon sliders-icon" aria-hidden="true"></span>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>
         <span data-i18n="playbackSettings">Playback settings</span>
-        <span id="settings-target" class="summary-value"></span>
+        <span id="settings-summary" class="summary-value"></span>
       </summary>
       <div class="panel-content">
-        <label class="select-setting"><span data-i18n="labelModel">Interpolation model</span>
-          <select id="interpolation-engine" aria-describedby="model-status" disabled>
-            <option value="rife" data-i18n="rifeOption">RIFE (default)</option>
-            <option value="vfg-small">VFG Small</option>
-            <option value="vfg-high">VFG High</option>
-          </select>
-        </label>
-        <div class="model-links">
-          <span id="model-status" role="status"></span>
-          <a id="manage-models" href="models.html" target="_blank" rel="noopener"><span data-i18n="manageModels">Manage VFG models</span> <span aria-hidden="true">↗</span></a>
-        </div>
-        <form id="fps-setting">
-          <label for="target-fps" data-i18n="targetFps">Target FPS</label>
-          <div class="fps-controls">
-            <input type="number" id="target-fps" min="1" max="240" step="any" placeholder="Auto (2×)" data-i18n-placeholder="autoDouble" list="fps-presets" disabled>
-            <datalist id="fps-presets"><option value="48"><option value="60"><option value="90"><option value="120"><option value="144"><option value="240"></datalist>
-            <button id="apply-fps" type="submit" data-i18n="apply" disabled>Apply</button>
+        <div class="align-setting setting-name">
+          <label><input id="align-fps" type="checkbox" disabled><span id="align-label" data-i18n="alignFps">Align fixed target to a multiple of source FPS</span></label>
+          <button class="info-button" type="button" popovertarget="align-help" aria-labelledby="align-label help-label">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.2"/></svg>
+          </button>
+          <div id="align-help" class="help" popover role="note" aria-labelledby="align-example">
+            <strong id="align-example" data-i18n="alignExample">Example with a 60 fps target</strong>
+            <p data-i18n="alignHelp">Only fixed targets very close to a whole multiple of the source FPS are adjusted. Auto (2×) is unaffected.</p>
+            <table aria-labelledby="align-example">
+              <thead>
+                <tr><th scope="col" data-i18n="sourceFps">Source</th><th scope="col" data-i18n="alignOn">On</th><th scope="col" data-i18n="alignOff">Off</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">29.97 fps</th><td><b>59.94 fps</b> (2×)</td><td>60 fps</td></tr>
+                <tr><th scope="row">24 fps</th><td>60 fps</td><td>60 fps</td></tr>
+              </tbody>
+            </table>
+            <p><span data-i18n="alignDoubled">At 29.97 fps, one new frame fits between each pair.</span><br><span data-i18n="alignUnchanged">At 24 fps, both 48 (2×) and 72 (3×) are too far from 60.</span></p>
           </div>
-          <button id="auto-fps" type="button" data-i18n="restoreAuto" hidden disabled>Reset to auto (2×)</button>
-        </form>
-        <label class="align-setting"><input id="align-fps" type="checkbox" disabled><span data-i18n="alignFps">Align target to a multiple of source FPS</span></label>
-        <label class="select-setting"><span data-i18n="outputMode">Output method</span>
+        </div>
+        <div class="select-setting">
+          <div>
+            <div class="setting-name">
+              <label for="interpolation-engine" id="engine-label" data-i18n="labelModel">Interpolation model</label>
+              <button class="info-button" type="button" popovertarget="engine-help" aria-labelledby="engine-label help-label">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.2"/></svg>
+              </button>
+              <div id="engine-help" class="help" popover role="note" aria-labelledby="engine-label">
+                <div data-engine="rife">
+                  <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>
+                  <strong data-i18n="rifeOption">RIFE (default)</strong>
+                  <p data-i18n="rifeHelp">Ready to use without extra files. Estimates motion at a lower resolution under heavy GPU load.</p>
+                </div>
+                <div data-engine="vfg-small">
+                  <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></svg>
+                  <strong>VFG Small</strong>
+                  <p data-i18n="vfgSmallHelp">Prioritizes speed. Motion estimation is limited to 540 pixels on the shorter side.</p>
+                </div>
+                <div data-engine="vfg-high">
+                  <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/><circle cx="12" cy="12" r="4"/></svg>
+                  <strong>VFG High</strong>
+                  <p data-i18n="vfgHighHelp">Targets finer motion detail. Needs more GPU power and a model that fits the video’s aspect ratio.</p>
+                </div>
+                <p class="vfg-note" data-i18n="vfgRequirements">Both VFG models need separate files and FP16 support.</p>
+              </div>
+            </div>
+            <a id="manage-models" href="models.html" target="_blank" rel="noopener"><span data-i18n="manageModels">Manage VFG models</span>
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></svg>
+            </a>
+          </div>
+          <div>
+            <select id="interpolation-engine" aria-describedby="model-status" disabled>
+              <option value="rife" data-i18n="rifeOption">RIFE (default)</option>
+              <option value="vfg-small">VFG Small</option>
+              <option value="vfg-high">VFG High</option>
+            </select>
+            <span id="model-status" role="status"></span>
+          </div>
+        </div>
+        <div class="select-setting">
+          <div class="setting-name">
+            <label for="output-mode" id="output-label" data-i18n="outputMode">Output method</label>
+            <button class="info-button" type="button" popovertarget="output-help" aria-labelledby="output-label help-label">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.2"/></svg>
+            </button>
+            <div id="output-help" class="help" popover role="note" aria-labelledby="output-label">
+              <div data-method="canvasVideo">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg>
+                <strong data-i18n="outputCanvasVideoOption">GPU stream (default)</strong>
+                <p data-i18n="gpuStreamHelp">Streams the GPU canvas without encoding. This default method reduces frame copies.</p>
+              </div>
+              <div data-method="lowLatency">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="6" y="4" width="15" height="12" rx="2"/><path d="M3 8v10a2 2 0 0 0 2 2h12M11 10h5m-2-2 2 2-2 2"/></svg>
+                <strong data-i18n="outputDirectFrames">Direct frames</strong>
+                <p data-i18n="directFramesHelp">Writes frames one by one to a video track without encoding. Try it if GPU stream stutters.</p>
+              </div>
+              <div data-method="compatibility">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="15" rx="3"/><path d="m8 12 3 3 5-6"/></svg>
+                <strong data-i18n="outputCompatibilityOption">Compatibility</strong>
+                <p data-i18n="compatibilityHelp">Use this if the other methods fail. Encoding the video can add delay.</p>
+              </div>
+            </div>
+          </div>
           <select id="output-mode" disabled>
             <option value="canvasVideo" data-i18n="outputCanvasVideoOption">GPU stream (default)</option>
-            <option value="lowLatency" data-i18n="outputLowLatencyOption">Low latency</option>
+            <option value="lowLatency" data-i18n="outputDirectFrames">Direct frames</option>
             <option value="compatibility" data-i18n="outputCompatibilityOption">Compatibility</option>
           </select>
-        </label>
-        <label class="select-setting"><span data-i18n="skipResolution">Maximum interpolation resolution</span>
+        </div>
+        <div class="select-setting">
+          <div class="setting-name">
+            <label for="skip-resolution" id="resolution-label" data-i18n="skipResolution">Resolution limit</label>
+            <button class="info-button" type="button" popovertarget="resolution-help" aria-labelledby="resolution-label help-label">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.2"/></svg>
+            </button>
+            <div id="resolution-help" class="help" popover role="note" aria-labelledby="resolution-label">
+              <span class="help-heading">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
+                <span data-i18n="skipResolution">Resolution limit</span>
+              </span>
+              <strong id="resolution-limit"></strong>
+              <p id="resolution-hint"></p>
+            </div>
+          </div>
           <select id="skip-resolution" aria-describedby="resolution-hint" disabled>
             <option value="0" data-i18n="noResolutionLimit">No limit</option>
           </select>
-        </label>
-        <p class="hint" id="resolution-hint" data-i18n="skipResolutionHint">Videos with more pixels per frame (width × height) than the selected resolution play as the original.</p>
+        </div>
         <p class="warning" id="resolution-warning" data-i18n="resolutionWarning" hidden>Above 4K, errors may occur.</p>
       </div>
     </details>
-    <p id="fps-error" role="alert" hidden></p>
+    <details name="panels" id="rife-panel">
+      <summary>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>
+        <span data-i18n="rifeSettings">RIFE settings</span>
+        <span id="rife-summary" class="summary-value"></span>
+      </summary>
+      <div class="panel-content">
+        <p class="rife-scope" data-i18n="rifeScope">Also applies when RIFE takes over from VFG.</p>
+        <label class="rife-auto">
+          <span id="rife-auto-label" data-i18n="rifeAutoOptimize">Auto optimization</span>
+          <span class="switch">
+            <input id="rife-auto-optimize" type="checkbox" role="switch" aria-labelledby="rife-auto-label" aria-describedby="rife-auto-hint" aria-controls="rife-manual" checked disabled>
+            <span class="switch-track" aria-hidden="true"></span>
+          </span>
+          <span id="rife-auto-hint" data-i18n="rifeAutoOptimizeHelp">Turns features on and off to keep playback smooth.</span>
+        </label>
+        <p id="rife-auto-note" data-i18n="rifeAutoOptimizeActive">RIFE starts with all three features on. If playback keeps falling behind, it reduces the load in stages and restores features as playback stabilizes. Turn off auto optimization to use your saved settings again.</p>
+        <div id="rife-manual" hidden>
+          <label class="rife-setting">
+            <span id="rife-motion-label" data-i18n="rifePerFrameMotion">Estimate motion for each frame</span>
+            <span class="switch">
+              <input id="rife-per-frame-motion" type="checkbox" role="switch" aria-labelledby="rife-motion-label" aria-describedby="rife-motion-hint" disabled>
+              <span class="switch-track" aria-hidden="true"></span>
+            </span>
+            <span id="rife-motion-hint" data-i18n="rifePerFrameMotionHelp">Turn off to reuse one motion estimate per pair of source frames. This saves GPU work but can distort fast motion.</span>
+          </label>
+          <label class="rife-setting">
+            <span id="rife-overlay-label" data-i18n="rifeOverlayProtection">Protect subtitles and logos</span>
+            <span class="switch">
+              <input id="rife-overlay-protection" type="checkbox" role="switch" aria-labelledby="rife-overlay-label" aria-describedby="rife-overlay-hint" disabled>
+              <span class="switch-track" aria-hidden="true"></span>
+            </span>
+            <span id="rife-overlay-hint" data-i18n="rifeOverlayProtectionHelp">Keeps embedded subtitles and logos steady.</span>
+          </label>
+          <label class="rife-setting">
+            <span id="rife-scene-label" data-i18n="rifeSceneDetection">Detect scene changes</span>
+            <span class="switch">
+              <input id="rife-scene-detection" type="checkbox" role="switch" aria-labelledby="rife-scene-label" aria-describedby="rife-scene-hint" disabled>
+              <span class="switch-track" aria-hidden="true"></span>
+            </span>
+            <span id="rife-scene-hint" data-i18n="rifeSceneDetectionHelp">Prevents frames from different scenes from blending.</span>
+          </label>
+        </div>
+      </div>
+    </details>
     <details name="panels" id="diagnostics-panel">
-      <summary><span class="summary-icon meter-icon" aria-hidden="true"></span><span data-i18n="playbackDetails">Playback details</span></summary>
+      <summary>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12h4l3-9 4 18 3-9h4"/></svg>
+        <span data-i18n="playbackDetails">Playback details</span>
+        <span id="resolution-summary" class="summary-value"></span>
+      </summary>
       <div class="panel-content">
         <dl>
           <dt data-i18n="labelSourceResolution">Source resolution</dt><dd id="source-resolution">—</dd>
@@ -120,12 +311,30 @@
           <dt data-i18n="labelOutputMethod">Output method in use</dt><dd id="codec"></dd>
           <dt data-i18n="labelDelay">Estimated video delay</dt><dd id="delay"></dd>
         </dl>
-        <label class="align-setting stats-setting"><input id="stats-overlay" type="checkbox" role="switch" aria-describedby="stats-shortcut" disabled><span data-i18n="statsOverlaySetting">Show stats on the video</span></label>
-        <p class="hint" id="stats-shortcut" data-i18n="statsOverlayNoShortcut" hidden>No shortcut is set. You can set one at chrome://extensions/shortcuts.</p>
-        <p class="hint" id="rtx-hint" data-i18n="rtxHint" hidden>Check RTX Video HDR and VSR under System → Video in the NVIDIA app.</p>
       </div>
     </details>
+    <label class="stats-setting">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M7 15v-3m5 3V8m5 7v-5"/></svg>
+      <span id="stats-label" data-i18n="statsOverlaySetting">Show stats on the video</span>
+      <kbd id="stats-shortcut" hidden></kbd>
+      <span class="switch">
+        <input id="stats-overlay" type="checkbox" role="switch" aria-labelledby="stats-label" aria-describedby="stats-shortcut" disabled>
+        <span class="switch-track" aria-hidden="true"></span>
+      </span>
+    </label>
+    <p id="fps-error" role="alert" hidden></p>
   </div>
+  <footer>
+    <a id="manage-sites" href="sites.html" target="_blank" rel="noopener">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+      <span data-i18n="manageSites">Manage sites</span>
+      <span id="excluded-count"></span>
+    </a>
+    <a id="privacy-link" href="store/privacy.html" target="_blank" rel="noopener">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5zM9 12l2 2 4-4"/></svg>
+      <span data-i18n="privacyPolicy">Privacy policy</span>
+    </a>
+  </footer>
 </main>
 </body>
 </html>

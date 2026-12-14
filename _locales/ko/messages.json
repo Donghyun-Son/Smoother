@@ -12,14 +12,14 @@
     "description": "The code of the language of this file. Do not translate."
   },
   "effectPower": {
-    "message": "보간 전원",
+    "message": "프레임 보간",
     "description": "Label of the switch that turns interpolation on for all sites."
   },
   "powerOn": {
-    "message": "효과 켜짐"
+    "message": "켜짐"
   },
   "powerOff": {
-    "message": "효과 꺼짐"
+    "message": "꺼짐"
   },
   "toolbarOn": {
     "message": "Smoother · 전체 효과 켜짐\n이 탭에서 영상 상태를 확인할 수 없습니다. 동영상 페이지를 열거나 현재 탭을 새로고침하세요."
@@ -58,12 +58,6 @@
   },
   "toolbarFullscreen": {
     "message": "이 플레이어의 전체 화면에서는 보간 영상을 표시할 수 없습니다."
-  },
-  "switchOn": {
-    "message": "켜짐"
-  },
-  "switchOff": {
-    "message": "꺼짐"
   },
   "currentTab": {
     "message": "현재 탭"
@@ -137,11 +131,51 @@
   "playbackSettings": {
     "message": "재생 설정"
   },
+  "rifeSettings": {
+    "message": "RIFE 설정"
+  },
+  "rifeSettingsCount": {
+    "message": "$2개 중 $1개 켜짐",
+    "description": "$1 is the number of enabled RIFE settings, $2 is the total."
+  },
+  "rifeScope": {
+    "message": "VFG에서 RIFE로 전환할 때도 적용됩니다."
+  },
+  "rifeAutoOptimize": {
+    "message": "자동 최적화"
+  },
+  "rifeAutoOptimizeHelp": {
+    "message": "재생이 끊기지 않도록 기기 부하에 맞춰 기능을 켜고 끕니다."
+  },
+  "rifeAutoOptimizeActive": {
+    "message": "세 기능을 모두 켠 상태로 시작합니다. 끊김이 계속되면 한 단계씩 부하를 줄이고, 재생이 안정되면 다시 켭니다. 자동 최적화를 끄면 저장한 수동 설정으로 돌아갑니다."
+  },
+  "rifePerFrameMotion": {
+    "message": "프레임마다 움직임 계산"
+  },
+  "rifePerFrameMotionHelp": {
+    "message": "끄면 원본 두 장 사이의 움직임을 한 번만 계산해 GPU 부하를 줄입니다. 빠른 동작이 왜곡될 수 있습니다."
+  },
+  "rifeOverlayProtection": {
+    "message": "자막·로고 보호"
+  },
+  "rifeOverlayProtectionHelp": {
+    "message": "영상에 포함된 자막과 로고의 흔들림을 줄입니다."
+  },
+  "rifeSceneDetection": {
+    "message": "장면 전환 감지"
+  },
+  "rifeSceneDetectionHelp": {
+    "message": "장면이 바뀔 때 두 장면이 섞이지 않게 합니다."
+  },
   "playbackDetails": {
     "message": "재생 정보"
   },
-  "restoreAuto": {
-    "message": "자동(2×)으로 복원"
+  "customFps": {
+    "message": "직접 입력"
+  },
+  "cancelEdit": {
+    "message": "취소"
   },
   "dataUse": {
     "message": "보간을 켜면 영상을 찾기 위해 모든 사이트 접근 권한을 요청합니다. 페이지·영상 주소, 플레이어 조작, 프레임과 자막은 이 기기에서만 처리합니다."
@@ -156,6 +190,18 @@
   "rifeOption": {
     "message": "RIFE (기본값)"
   },
+  "rifeHelp": {
+    "message": "추가 설치 없이 바로 쓸 수 있습니다. GPU 부하가 크면 움직임 추정 해상도를 낮춥니다."
+  },
+  "vfgSmallHelp": {
+    "message": "속도를 우선하는 경량 모델입니다. 움직임 추정 해상도는 짧은 변 기준 최대 540픽셀입니다."
+  },
+  "vfgHighHelp": {
+    "message": "세밀한 움직임 추정에 적합하지만 GPU 부하가 크고 영상 비율에 맞는 모델이 필요합니다."
+  },
+  "vfgRequirements": {
+    "message": "두 VFG 모델 모두 별도 파일과 FP16 지원이 필요합니다."
+  },
   "activeModel": {
     "message": "사용 중인 모델"
   },
@@ -163,10 +209,16 @@
     "message": "VFG 모델 관리"
   },
   "modelInstructions": {
-    "message": "모델에 필요한 파일 두 개를 한 번에 선택하세요. 가져온 모델은 팝업의 재생 설정에서 선택할 수 있습니다."
+    "message": "파일 두 개를 함께 가져온 뒤 팝업의 재생 설정에서 모델을 선택하세요."
   },
   "modelRights": {
-    "message": "사용 권한이 있는 파일만 가져오세요. Smoother는 이 브라우저 프로필에 사본을 저장합니다. 모델을 삭제해도 원본 파일은 그대로 남습니다."
+    "message": "사용 권한이 있는 파일만 가져오세요. 이 브라우저 프로필에 사본을 저장하며 원본은 그대로 유지됩니다."
+  },
+  "smallFileGuide": {
+    "message": "BIN + JSON 파일 안내"
+  },
+  "highFileGuide": {
+    "message": "ONNX 파일 안내"
   },
   "matchingHighFiles": {
     "message": "해상도가 같은 FP16 파일 두 개를 선택하세요."
@@ -237,8 +289,8 @@
   "outputCompatibilityOption": {
     "message": "호환 출력"
   },
-  "outputLowLatencyOption": {
-    "message": "저지연 출력"
+  "outputDirectFrames": {
+    "message": "프레임 직접 출력"
   },
   "outputCanvasVideoOption": {
     "message": "GPU 스트림 (기본)"
@@ -246,8 +298,35 @@
   "outputCanvasVideo": {
     "message": "GPU 스트림"
   },
+  "settingHelp": {
+    "message": "도움말"
+  },
+  "gpuStreamHelp": {
+    "message": "GPU가 캔버스에 그린 영상을 인코딩 없이 재생합니다. 프레임 복사가 적어 기본으로 권장합니다."
+  },
+  "directFramesHelp": {
+    "message": "인코딩 없이 동영상 트랙에 프레임을 한 장씩 넣습니다. GPU 스트림이 끊길 때 시도해 보세요."
+  },
+  "compatibilityHelp": {
+    "message": "다른 방식으로 재생이 안 될 때 사용하세요. 영상을 인코딩하므로 지연이 늘 수 있습니다."
+  },
   "targetFps": {
     "message": "목표 FPS"
+  },
+  "targetFpsHelp": {
+    "message": "보간 후 1초에 표시할 프레임 수를 정합니다."
+  },
+  "autoTargetHelp": {
+    "message": "원본의 두 배가 목표입니다. 30 → 60 fps"
+  },
+  "fixedTarget": {
+    "message": "고정"
+  },
+  "fixedTargetHelp": {
+    "message": "숫자를 고르거나 1~240 fps를 입력합니다."
+  },
+  "actualFpsHelp": {
+    "message": "실제 출력은 화면 주사율과 GPU 성능에 따라 달라집니다."
   },
   "autoDouble": {
     "message": "자동 (2×)",
@@ -259,6 +338,24 @@
   "alignFps": {
     "message": "고정 목표를 원본 FPS의 가까운 배수에 맞춤"
   },
+  "alignExample": {
+    "message": "목표를 60 fps로 정한 경우"
+  },
+  "alignHelp": {
+    "message": "고정 목표가 원본 FPS의 2배, 3배 등에 아주 가까울 때만 그 값에 맞춥니다. 자동(2×)에는 영향이 없습니다."
+  },
+  "alignOn": {
+    "message": "켰을 때"
+  },
+  "alignOff": {
+    "message": "껐을 때"
+  },
+  "alignDoubled": {
+    "message": "29.97 fps에서는 원본 프레임 사이에 한 장씩 넣습니다."
+  },
+  "alignUnchanged": {
+    "message": "24 fps는 2배(48)와 3배(72) 모두 60과 차이가 큽니다."
+  },
   "skipResolution": {
     "message": "보간 최대 해상도"
   },
@@ -266,7 +363,13 @@
     "message": "제한 없음"
   },
   "skipResolutionHint": {
-    "message": "원본의 화소 수(가로 × 세로)가 선택한 해상도의 화소 수를 초과하면 보간을 건너뜁니다."
+    "message": "화소 수(가로 × 세로)가 기준을 넘으면 원본으로 재생합니다. $1 × $2와 $2 × $1은 화소 수가 같아 둘 다 보간 대상입니다."
+  },
+  "resolutionPixels": {
+    "message": "$1p 기준 최대 $2화소"
+  },
+  "unlimitedResolutionHint": {
+    "message": "원본의 화소 수와 관계없이 보간을 시도합니다. 고해상도 영상에서 재생이 끊기면 제한을 낮춰 보세요."
   },
   "resolutionWarning": {
     "message": "4K를 초과하면 오류가 발생할 수 있습니다."
@@ -302,9 +405,6 @@
   "labelDelay": {
     "message": "영상 지연 추정"
   },
-  "rtxHint": {
-    "message": "RTX Video HDR과 VSR 상태는 NVIDIA 앱의 시스템 → 비디오에서 확인하세요."
-  },
   "noVideoPage": {
     "message": "영상 페이지를 열거나 현재 페이지를 새로고침하세요."
   },
@@ -325,9 +425,6 @@
   "frameCount": {
     "message": "$1장",
     "description": "$1 is a number of frames."
-  },
-  "outputLowLatency": {
-    "message": "저지연 · 동영상 트랙"
   },
   "outputCompatibility": {
     "message": "호환 · $1",
@@ -508,11 +605,11 @@
     "message": "동영상 출력 크기 또는 목표 프레임률이 유효하지 않습니다."
   },
   "fallbackDirectFailed": {
-    "message": "저지연 트랙을 열 수 없어 호환 출력을 사용합니다. $1",
+    "message": "프레임 직접 출력을 시작할 수 없어 호환 출력을 사용합니다. $1",
     "description": "$1 is the message of the failure."
   },
   "fallbackDirectUnsupported": {
-    "message": "이 브라우저에서 저지연 트랙을 지원하지 않아 호환 출력을 사용합니다."
+    "message": "이 브라우저에서 프레임 직접 출력을 지원하지 않아 호환 출력을 사용합니다."
   },
   "fallbackCanvasFailed": {
     "message": "GPU 스트림을 열 수 없어 호환 출력을 사용합니다. $1",
@@ -546,13 +643,13 @@
     "message": "기본 동영상 재생 오류"
   },
   "directUnavailable": {
-    "message": "이 환경에서는 저지연 동영상 트랙을 열 수 없습니다."
+    "message": "이 환경에서는 프레임 직접 출력용 동영상 트랙을 열 수 없습니다."
   },
   "directFrameTooLarge": {
-    "message": "이 해상도에서는 한 프레임이 저지연 출력 큐의 96 MiB 한도를 초과합니다."
+    "message": "이 해상도에서는 한 프레임이 프레임 직접 출력의 대기열 한도인 96 MiB를 초과합니다."
   },
   "directPlaybackError": {
-    "message": "저지연 동영상 트랙 재생 오류"
+    "message": "프레임 직접 출력 중 동영상 트랙 재생 오류"
   },
   "canvasUnavailable": {
     "message": "이 환경에서는 GPU 스트림을 열 수 없습니다."
@@ -652,6 +749,18 @@
   "statsModel": {
     "message": "모델"
   },
+  "statsRifeAllOn": {
+    "message": "모두 켜짐"
+  },
+  "statsRifeSharedMotion": {
+    "message": "움직임 재사용"
+  },
+  "statsRifeOverlayOff": {
+    "message": "자막·로고 보호 꺼짐"
+  },
+  "statsRifeDetectionOff": {
+    "message": "장면 감지 꺼짐"
+  },
   "statsInterpolation": {
     "message": "보간 시간"
   },
@@ -697,17 +806,25 @@
     "message": "소리보다 $1 ms 늦음",
     "description": "$1 is how far the picture on screen trails the audio, in milliseconds: the popup's estimated video delay."
   },
+  "commandToggleInterpolation": {
+    "message": "전체 사이트에서 프레임 보간 켜기 또는 끄기"
+  },
+  "editShortcuts": {
+    "message": "단축키 설정"
+  },
+  "backToPlayback": {
+    "message": "보간 상태로 돌아가기"
+  },
+  "shortcutUnset": {
+    "message": "단축키 미지정"
+  },
+  "shortcutsManual": {
+    "message": "$1에서 단축키를 설정하세요."
+  },
   "commandToggleStats": {
     "message": "영상 위 재생 통계 표시 또는 숨기기"
   },
   "statsOverlaySetting": {
     "message": "영상 위에 통계 표시"
-  },
-  "statsOverlayShortcut": {
-    "message": "단축키: $1",
-    "description": "$1 is the key combination, such as Ctrl+Shift+S."
-  },
-  "statsOverlayNoShortcut": {
-    "message": "단축키가 없습니다. chrome://extensions/shortcuts에서 지정할 수 있습니다."
   }
 }

@@ -6,9 +6,17 @@
   'use strict';
   const enabled = () => globalThis.SmootherProfiling === true;
 
-  // The device features an engine asks for, plus timestamp queries where the adapter has them.
+  // On Metal, empty compute passes in separate submissions can leave both timestamps
+  // at zero. Profiling captures this way can also lose the device. Check shared devices
+  // as well as adapters, since ONNX Runtime requests its own features.
+  function canTime(gpu) {
+    const info = gpu.info ?? gpu.adapterInfo;
+    return gpu.features?.has('timestamp-query') && info?.vendor !== 'apple' &&
+      !info?.architecture?.startsWith('metal-') && globalThis.navigator?.userAgentData?.platform !== 'macOS';
+  }
+
   function features(adapter, required) {
-    return adapter.features.has('timestamp-query') ? [...required, 'timestamp-query'] : required;
+    return canTime(adapter) ? [...required, 'timestamp-query'] : required;
   }
 
   // Sums the CPU time up to the final submit, the wait from that submit until the queue is
@@ -30,7 +38,7 @@
       for (const read of reads) read.buffer.destroy();
     }
     try {
-      if (device.features?.has('timestamp-query')) {
+      if (canTime(device)) {
         querySet = device.createQuerySet({type: 'timestamp', count: 2 * slots});
         // Each resolve has to start on a 256-byte boundary.
         resolve = device.createBuffer({size: 256 * slots, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC});
@@ -71,7 +79,7 @@
         encoder.copyBufferToBuffer(resolve, 256 * call.slot, reads[call.slot].buffer, 0, 16);
       },
       submitted(call) { call.submitted = performance.now(); },
-      done(call) {
+      done(call, fallbackMs) {
         if (closed) return;
         const now = performance.now();
         call.finished = true;
@@ -90,8 +98,11 @@
             totals.gpuCount++;
             totals.gpuMs += ms;
             onSample?.(ms);
-          }
-        }, () => { read.busy = false; });
+          } else if (fallbackMs != null) onSample?.(fallbackMs);
+        }, () => {
+          read.busy = false;
+          if (!closed && fallbackMs != null) onSample?.(fallbackMs);
+        });
       },
       // A call that never reached done() leaves no readback pending.
       failed(call) {

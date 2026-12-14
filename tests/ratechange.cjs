@@ -20,6 +20,9 @@
 // SMOOTHER_BENCH_MODES        output modes, comma-separated (default canvasVideo).
 // SMOOTHER_BENCH_TARGET       target FPS (default auto, which is what decides whether 2x has room
 //                             for interpolated frames on this display).
+// SMOOTHER_RIFE_AUTO_OPTIMIZE=0  use the manual RIFE switches instead of the default automatic mode.
+// SMOOTHER_RIFE_PER_FRAME_MOTION, SMOOTHER_RIFE_OVERLAY_PROTECTION, SMOOTHER_RIFE_SCENE_DETECTION
+//                             setting any to 0 selects manual mode and disables that feature.
 // SMOOTHER_RATECHANGE_REPEAT  runs per mode, each in a fresh browser (default 1).
 // SMOOTHER_RATECHANGE_OUT     write the JSON there instead of stdout.
 // SMOOTHER_RATECHANGE_RAW=1   include the probe's raw logs in the JSON.
@@ -36,7 +39,7 @@ const {createServer} = require('node:http');
 const {resolve, join, dirname, basename} = require('node:path');
 const {tmpdir} = require('node:os');
 const {setTimeout: delay} = require('node:timers/promises');
-const {outputCounts} = require('./ratechange-frames.cjs');
+const {outputCounts, interpolating} = require('./ratechange-frames.cjs');
 
 // ---------------------------------------------------------------------------------------------
 // The schedule. Each step sets playbackRate (when it differs from the current rate) and holds
@@ -76,6 +79,12 @@ const headed = process.env.SMOOTHER_BENCH_HEADED === '1';
 const target = process.env.SMOOTHER_BENCH_TARGET ? Number(process.env.SMOOTHER_BENCH_TARGET) : 'auto';
 if (target !== 'auto' && !(target >= 1 && target <= 240)) throw Error('SMOOTHER_BENCH_TARGET must be between 1 and 240.');
 const modes = (process.env.SMOOTHER_BENCH_MODES || 'canvasVideo').split(',').map(mode => mode.trim()).filter(Boolean);
+const rifeSettings = {
+  rifePerFrameMotion: process.env.SMOOTHER_RIFE_PER_FRAME_MOTION !== '0',
+  rifeOverlayProtection: process.env.SMOOTHER_RIFE_OVERLAY_PROTECTION !== '0',
+  rifeSceneDetection: process.env.SMOOTHER_RIFE_SCENE_DETECTION !== '0'
+};
+rifeSettings.rifeAutoOptimize = process.env.SMOOTHER_RIFE_AUTO_OPTIMIZE !== '0' && Object.values(rifeSettings).every(Boolean);
 const repeat = Math.max(1, Number(process.env.SMOOTHER_RATECHANGE_REPEAT || 1));
 const raw = process.env.SMOOTHER_RATECHANGE_RAW === '1';
 const neededSeconds = (SETTLE_MS + SCHEDULE.reduce((sum, step) => sum + step.ms * step.rate, 0)) / 1000 + 12;
@@ -130,7 +139,9 @@ function prepare(source, parent, name) {
         return true;
       });`);
   }
-  fs.copyFileSync(join(__dirname, 'ratechange-probe.js'), join(dir, 'ratechange-probe.js'));
+  // Use the same counter deltas for the browser's startup check and the report.
+  const probe = fs.readFileSync(join(__dirname, 'ratechange-probe.js'), 'utf8');
+  fs.writeFileSync(join(dir, 'ratechange-probe.js'), `((outputCounts) => {\n${probe}\n})(${outputCounts});\n`);
   fs.writeFileSync(join(dir, 'probe-controller.html'), '<!doctype html><title>Smoother rate change</title>');
   fs.writeFileSync(manifestPath, JSON.stringify(manifest));
   return {dir, staticScripts: !!scripts};
@@ -210,9 +221,9 @@ async function trial(mode, ext, index, temp) {
     }
     if (!id) throw Error('Test extension did not load.');
     await ctl.goto('chrome-extension://' + id + '/probe-controller.html');
-    await ctl.evaluate(([outputMode, targetFps]) => chrome.storage.local.set({
-      interpolationEnabled: true, targetFps, alignFps: true, outputMode, interpolationEngine: 'rife'
-    }), [mode, target]);
+    await ctl.evaluate(([outputMode, targetFps, settings]) => chrome.storage.local.set({
+      interpolationEnabled: true, targetFps, alignFps: true, outputMode, interpolationEngine: 'rife', ...settings
+    }), [mode, target, rifeSettings]);
     await ctl.waitForFunction(async () => !chrome.scripting || (await chrome.scripting.getRegisteredContentScripts()).length > 0);
     if (!ext.staticScripts) await ctl.evaluate(() => chrome.runtime.sendMessage({type: 'smoother-ratechange-ready'}));
     await page.goto('http://127.0.0.1:' + server.address().port);
@@ -233,7 +244,7 @@ async function trial(mode, ext, index, temp) {
     let summary, startupMs = null, steadySince = null;
     for (;;) {
       summary = await message('smoother-ratechange-summary').catch(() => null);
-      const showing = summary?.overlayVisible && summary.generatedLastSecond > 10;
+      const showing = summary?.overlayVisible && interpolating(summary.lastSecond, 11);
       if (showing) startupMs ??= Date.now() - started;
       steadySince = showing ? steadySince ?? Date.now() : null;
       if (showing && Date.now() - steadySince >= SETTLE_MS && (summary.sinceLastBuildMs ?? Infinity) >= SETTLE_MS) break;
@@ -487,7 +498,7 @@ function analyse({env, clip, changes, statuses, finalStatus, probe, end, index})
   const count = type => events.filter(e => e.type === type).length;
   const outputs = probe.outputs;
   const sum = key => outputs.reduce((total, o) => total + (o.stats?.[key] ?? 0), 0);
-  const lastSecond = visibleGenerated.filter(g => g >= end - 2000).length;
+  const lastTwoSeconds = outputCounts(probe.outputFrames, samples, end - 2000, end, visibleAt);
   const result = {
     // The display as the page saw it: a refresh measured every 5 s from animation frames. Steady means
     // at least three readings, all within 1 % of their median; anything else makes timings incomparable.
@@ -512,7 +523,9 @@ function analyse({env, clip, changes, statuses, finalStatus, probe, end, index})
     },
     console: env.console,
     final: {kind: finalStatus.kind, detail: finalStatus.detail, visible: finalStatus.visible ?? null,
-      interpolating: lastSecond > 0, generatedFramesLast2s: lastSecond,
+      // Keep the legacy field as tagged callbacks so older reports stay comparable.
+      interpolating: interpolating(lastTwoSeconds), generatedFramesLast2s: lastTwoSeconds.tagged,
+      generatedDrawsLast2s: lastTwoSeconds.interpolatedDraws,
       targetFps: round(finalStatus.targetFps, 2), outputFps: round(finalStatus.outputFps), flowLevel: finalStatus.flowLevel ?? null,
       firstFlowLevel: firstRunning.flowLevel ?? null, lateMs: round(finalStatus.lateMs, 2)},
     statusTimeline: compressStatuses(statuses)
@@ -604,7 +617,7 @@ async function main() {
         runs.push(run);
       }
     }
-    const output = {clip: resolve(file), extension, headless: !headed, targetPreference: target, modes,
+    const output = {clip: resolve(file), extension, headless: !headed, targetPreference: target, modes, rifeSettings,
       summary: Object.fromEntries(modes.map(mode => [mode, summarise(runs.filter(r => r.env.mode === mode))])), runs};
     const text = JSON.stringify(output, null, 2);
     if (process.env.SMOOTHER_RATECHANGE_OUT) fs.writeFileSync(process.env.SMOOTHER_RATECHANGE_OUT, text);

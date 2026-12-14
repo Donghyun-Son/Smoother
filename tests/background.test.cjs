@@ -18,7 +18,8 @@ const extensionUrl = path => 'chrome-extension://' + extensionId + '/' + path;
 // whether the page scripts are already in it.
 async function background({enabled = false, granted = false, registered = false, tabs = [], locale = 'en'} = {}) {
   const local = {interpolationEnabled: enabled}, session = {}, events = {}, added = [], writes = [];
-  const browser = {granted, scripts: registered ? [{id: 'smoother'}] : [], now: 1000000, installChecks: 0, probes: []};
+  const browser = {granted, scripts: registered ? [{id: 'smoother'}] : [], now: 1000000, installChecks: 0, probes: [],
+    popups: 0, createdTabs: []};
   const listen = name => ({addListener(listener) { events[name] = listener; }});
   const toolbar = {}, badges = new Map(), paints = [];
   function action(tabId, key, value) {
@@ -34,6 +35,10 @@ async function background({enabled = false, granted = false, registered = false,
     i18n: {getMessage: (name, parts = []) => translate(name, ...parts)},
     commands: {onCommand: listen('command')},
     action: {
+      async openPopup() {
+        if (browser.rejectPopup) throw Error('Cannot open popup.');
+        browser.popups++;
+      },
       async getBadgeText() { return toolbar.text || ''; },
       async setBadgeText({tabId, text}) { action(tabId, 'text', text); },
       async setBadgeBackgroundColor({tabId, color}) { action(tabId, 'background', color); },
@@ -90,6 +95,7 @@ async function background({enabled = false, granted = false, registered = false,
     },
     tabs: {
       onUpdated: listen('updated'),
+      async create({url}) { browser.createdTabs.push(url); },
       async query(filter) { browser.query = filter; return tabs; },
       async sendMessage(tabId, message) { browser.refresh = {tabId, type: message.type}; }
     }
@@ -665,12 +671,85 @@ test('one key press that arrives twice turns the stats panel on only once', asyn
   assert.equal(b.local.statsOverlay, false);
 });
 
-test('the manifest offers the stats shortcut with a localized description and asks for no more permissions', () => {
-  const command = manifest.commands['toggle-stats'];
-  assert.equal(command.suggested_key.default, 'Ctrl+Shift+S');
-  const [, name] = command.description.match(/^__MSG_(\w+)__$/);
-  for (const locale of ['en', 'ko']) assert(text(locale)(name));
-  assert.deepEqual(Object.keys(manifest.commands), ['toggle-stats']);
+test('the interpolation shortcut switches global playback and leaves site and stats choices intact', async () => {
+  const b = await background({granted: true, tabs: [{id: 1, frames: [false]}]});
+  b.local.disabledSites = ['example.test'];
+  b.local.statsOverlay = true;
+  const toggle = () => b.fire('command', 'toggle-interpolation');
+  await Promise.all([toggle(), toggle()]);
+  assert.equal(b.local.interpolationEnabled, true);
+  assert.equal(b.toolbar.text, 'ON');
+  assert.equal(b.browser.scripts.length, 1);
+  assert.equal(b.added.length, 1);
+  b.browser.now += 2;
+  await toggle();
+  assert.deepEqual(b.writes, [{interpolationEnabled: true}]);
+  b.browser.now += 248;
+  await toggle();
+  assert.equal(b.local.interpolationEnabled, false);
+  assert.equal(b.toolbar.text, 'OFF');
+  assert.equal(b.browser.scripts.length, 0);
+  assert.equal(b.browser.popups, 0);
+  assert.deepEqual(b.browser.createdTabs, []);
+  assert.deepEqual(b.local.disabledSites, ['example.test']);
+  assert.equal(b.local.statsOverlay, true);
+});
+
+test('the two shortcuts have independent repeat guards and recover after a failed write', async () => {
+  const b = await background({granted: true});
+  b.browser.failNextSave = true;
+  await b.fire('command', 'toggle-interpolation');
+  assert.equal(b.local.interpolationEnabled, false);
+  b.browser.now += 500;
+  await Promise.all([b.fire('command', 'toggle-stats'), b.fire('command', 'toggle-interpolation')]);
+  assert.deepEqual(b.writes, [{statsOverlay: true}, {interpolationEnabled: true}]);
+  // Queued presses read back the last write, even when storage hasn't resolved yet.
+  const press = () => {
+    b.browser.now += 500;
+    return b.fire('command', 'toggle-interpolation');
+  };
+  await Promise.all([press(), press()]);
+  assert.deepEqual(b.writes.slice(2), [{interpolationEnabled: false}, {interpolationEnabled: true}]);
+});
+
+test('without site access the interpolation shortcut opens the consent UI and leaves power off', async () => {
+  for (const rejectPopup of [false, true]) {
+    const b = await background();
+    b.browser.rejectPopup = rejectPopup;
+    await b.fire('command', 'toggle-interpolation');
+    assert.equal(b.browser.popups, rejectPopup ? 0 : 1);
+    assert.deepEqual(b.browser.createdTabs, rejectPopup ? [extensionUrl('popup.html')] : []);
+    assert.equal(b.local.interpolationEnabled, false);
+    assert.deepEqual(b.browser.scripts, []);
+    assert.deepEqual(b.writes, []);
+    assert(!('enableRequested' in b.session));
+    b.browser.granted = true;
+    await b.fire('added');
+    assert.equal(b.local.interpolationEnabled, false);
+    b.browser.now += 500;
+    await b.fire('command', 'toggle-interpolation');
+    assert.equal(b.local.interpolationEnabled, true);
+  }
+  // Turning off still works if the permission removal event hasn't reached the worker yet.
+  const stale = await background({enabled: true, registered: true});
+  await stale.fire('command', 'toggle-interpolation');
+  assert.equal(stale.local.interpolationEnabled, false);
+  assert.deepEqual(stale.browser.scripts, []);
+  assert.equal(stale.browser.popups, 0);
+  assert.deepEqual(stale.browser.createdTabs, []);
+});
+
+test('the manifest offers distinct localized shortcuts and asks for no more permissions', () => {
+  const shortcuts = {'toggle-interpolation': 'Alt+Shift+V', 'toggle-stats': 'Ctrl+Shift+S'};
+  assert.deepEqual(Object.keys(manifest.commands).sort(), Object.keys(shortcuts));
+  for (const [id, shortcut] of Object.entries(shortcuts)) {
+    const command = manifest.commands[id];
+    assert.equal(command.suggested_key.default, shortcut);
+    assert.notEqual(command.global, true);
+    const [, name] = command.description.match(/^__MSG_(\w+)__$/);
+    for (const locale of ['en', 'ko']) assert(text(locale)(name));
+  }
   assert.deepEqual(manifest.permissions, ['storage', 'scripting']);
+  assert.deepEqual(manifest.optional_host_permissions, ['https://*/*', 'http://*/*']);
   assert.equal(manifest.host_permissions, undefined);
 });

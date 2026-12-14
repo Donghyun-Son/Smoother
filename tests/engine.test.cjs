@@ -116,6 +116,82 @@ test('RIFE releases just the ring tensors on reuse, including after a flow level
   }
 });
 
+test('a batch larger than a storage binding keeps the requested size and falls back to serial', async () => {
+  const s = setup();
+  // At 640 × 384 in FP32 the four-time input needs 105 MiB. A single
+  // frame and the 4K subtitle history both fit under this test limit.
+  s.device.limits.maxStorageBufferBindingSize = 64 * 1024 ** 2;
+  const engine = await s.create(3840, 2160, undefined, 4);
+  assert.equal(engine.gpu.requestedBatchSize, 4);
+  assert.equal(engine.gpu.batchSize, 1);
+  assert([...s.buffers].every(buffer => buffer.size <= s.device.limits.maxStorageBufferBindingSize));
+  engine.close();
+});
+
+test('sharing motion avoids batch allocation and disabling subtitle protection omits the history buffer', async () => {
+  const s = setup();
+  const engine = await s.create(3840, 2160, undefined, 4, {perFrameMotion: false, overlayProtection: false});
+  assert.equal(engine.gpu.batchSize, 1);
+  assert.equal(engine.gpu.setOptimizationLevel(2), false);
+  assert(![...s.buffers].some(buffer => buffer.size === 3840 * 2160 * 4));
+  engine.close();
+});
+
+test('automatic RIFE switches only between pairs and keeps its network, passes and batch capacity', async () => {
+  const {device, buffers, create} = setup();
+  let dispatches = 0, clears = 0, builds = 0;
+  const pass = {setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() { dispatches++; }, end() {}, draw() {}};
+  device.createShaderModule = () => { builds++; };
+  device.createRenderPipeline = device.createComputePipeline;
+  device.createCommandEncoder = () => ({beginComputePass: () => pass, beginRenderPass: () => pass,
+    finish() {}, clearBuffer() { clears++; }});
+  device.queue.submit = () => {};
+  const engine = await create(1920, 1080, undefined, 4, {
+    autoOptimize: true, perFrameMotion: false, overlayProtection: false, sceneDetection: false
+  });
+  const {gpu} = engine;
+  assert.equal(gpu.batchSize, 4);
+  assert.equal(gpu.optimizationLevel, 0);
+  const ring = gpu.createRing(2);
+  const put = i => gpu.ingest(device.createCommandEncoder(), i);
+  const times = [.2, .4, .6, .8];
+  const draw = i => {
+    dispatches = 0;
+    gpu.interpolate(0, 1, times[i], {}, 'rgba8unorm', times);
+    return dispatches;
+  };
+  put(0); put(1);
+  const full = draw(0), initial = new Set(buffers), shaders = builds;
+  assert(gpu.setOptimizationLevel(1));
+  assert.equal(gpu.optimizationLevel, 1);
+  assert.equal(draw(2), 3); // cut, core, grow on the same precise batch
+  assert.equal(gpu.activeOptimizationLevel, 0);
+  put(1);
+  assert.equal(draw(1), full); // the first surviving intermediate computes the pair
+  assert.equal(gpu.activeOptimizationLevel, 1);
+  assert.equal(draw(3), 2); // also reuses the midpoint's cut flag
+  gpu.setOptimizationLevel(2); put(1);
+  assert.equal(draw(1), full - 3); // no history, core or grow
+  assert.equal(draw(3), 0);
+  assert(gpu.activeShareMotion);
+  assert(gpu.setOptimizationLevel(2, false));
+  assert.equal(draw(3), 0); // deferred until the next pair
+  put(1);
+  assert.equal(draw(1), full - 3);
+  assert.equal(draw(3), 1); // precise slices each test for cuts
+  assert.equal(gpu.activeShareMotion, false);
+  gpu.setOptimizationLevel(3); put(1);
+  assert.equal(draw(0), full - 4); // no cut
+  gpu.setOptimizationLevel(0); put(1);
+  assert.equal(draw(2), full);
+  assert.equal(clears, 1, 'drop stale history after skipping pairs');
+  assert.equal(gpu.activeOptimizationLevel, 0);
+  assert.equal(builds, shaders);
+  assert.deepEqual(buffers, initial);
+  gpu.release(ring);
+  engine.close();
+});
+
 test('a partial RIFE ring is released when allocation fails', async () => {
   const s = setup(), engine = await s.create(1920, 1080);
   const initial = new Set(s.buffers);

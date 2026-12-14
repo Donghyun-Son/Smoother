@@ -88,6 +88,117 @@ async function checkModel(forceFp32) {
   }
 }
 
+// Read the final warp, including the flow/mask slice bindings, on playback's GPU path.
+async function checkRenderedFrames() {
+  const width = 640, height = 360, size = [width, height], format = 'rgba8unorm';
+  const canvas = new OffscreenCanvas(width, height);
+  const ctx = canvas.getContext('2d', {alpha: false});
+  const source = x => {
+    ctx.fillStyle = '#131b28'; ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = '#23364b';
+    for (let y = 0; y < height; y += 12) ctx.fillRect(0, y, width, 2);
+    ctx.fillStyle = '#c34a32'; ctx.fillRect(x, 105, 80, 72);
+    ctx.fillStyle = '#fc754a';
+    for (let i = 0; i < 8; i++) ctx.fillRect(x + 8 * i, 125, 4, 32);
+    return ctx.getImageData(0, 0, width, height).data;
+  };
+  const a = source(144), b = source(156), c = source(168), white = new Uint8Array(a.length).fill(255);
+  const times = [1, 2, 3, 4].map(i => Math.round(41667 * i / 5) / 41667);
+  const center = bytes => {
+    let sum = 0, count = 0;
+    for (let i = 0; i < bytes.length; i += 4) {
+      if (bytes[i] - bytes[i + 2] < 65) continue;
+      sum += i / 4 % width; count++;
+    }
+    return sum / count;
+  };
+  const run = async (batch, options) => {
+    const engine = await YTRifeEngine.create(width, height, undefined, batch, options);
+    const {gpu} = engine, {device} = gpu;
+    try {
+      if (gpu.batchSize !== batch) throw Error('Unexpected fallback to serial inference');
+      device.pushErrorScope('validation');
+      device.pushErrorScope('out-of-memory');
+      const ring = gpu.createRing(2);
+      const texture = device.createTexture({size, format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC});
+      const view = texture.createView(), bytesPerRow = width * 4;
+      const buffer = device.createBuffer({size: bytesPerRow * height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+      const put = (slot, data) => {
+        device.queue.writeTexture({texture: ring[slot].texture}, data, {bytesPerRow}, size);
+        const encoder = device.createCommandEncoder();
+        gpu.ingest(encoder, slot);
+        device.queue.submit([encoder.finish()]);
+      };
+      const render = async slot => {
+        gpu.interpolate(0, 1, times[slot], view, format, batch > 1 ? times : undefined);
+        const encoder = device.createCommandEncoder();
+        encoder.copyTextureToBuffer({texture}, {buffer, bytesPerRow}, size);
+        device.queue.submit([encoder.finish()]);
+        await buffer.mapAsync(GPUMapMode.READ);
+        const rgba = new Uint8Array(buffer.getMappedRange().slice(0));
+        buffer.unmap();
+        return rgba;
+      };
+      put(0, a); put(1, b);
+      const frames = [];
+      for (const slot of times.keys()) {
+        frames.push(await render(slot));
+        if (options?.autoOptimize && slot === 0) gpu.setOptimizationLevel(1);
+      }
+      const centers = frames.map(center);
+      if (!options) {
+        // Keep the same times object and ring indices. After replacing a picture,
+        // request the second intermediate first and change levels mid-pair.
+        put(1, c);
+        frames.push(await render(1));
+        if (!gpu.setLevel(1)) throw Error('Expected a smaller flow grid');
+        frames.push(await render(2));
+        gpu.setLevel(0);
+        frames.push(await render(3));
+      }
+      put(1, white);
+      const cut = await render(3);
+      if (!cut.every((value, i) => i % 4 !== 3 || value === 255)) throw Error('Invalid alpha at a cut');
+      const held = cut.every((value, i) => value === a[i]);
+      if (options?.autoOptimize) {
+        if (!held || !gpu.activeShareMotion) throw Error('Shared motion lost a scene cut');
+        gpu.setOptimizationLevel(2, false);
+        put(1, white);
+        const preciseCut = await render(1);
+        if (gpu.activeShareMotion || !preciseCut.every((v, i) => v === a[i])) throw Error('Precise cut was lost');
+        // The old cut flag still contains one. Disabling cuts must ignore it.
+        gpu.setOptimizationLevel(3);
+        put(1, b);
+        if (!(center(await render(2)) > center(a) + 2)) throw Error('Stale cut suppressed motion');
+        gpu.setOptimizationLevel(0);
+        put(1, b);
+        for (const slot of times.keys()) {
+          const restored = await render(slot);
+          if (!restored.every((v, i) => v === frames[slot][i])) throw Error('Full precision did not return');
+        }
+      }
+      buffer.destroy(); texture.destroy();
+      const oom = await device.popErrorScope(), invalid = await device.popErrorScope();
+      if (oom || invalid) throw Error((oom || invalid).message);
+      return {frames, centers, held};
+    } finally { engine.close(); }
+  };
+  const serial = await run(1), parallel = await run(4);
+  const auto = await run(4, {autoOptimize: true});
+  if (!auto.frames.every((frame, i) => frame.every((value, j) => value === parallel.frames[i][j]))) {
+    throw Error('Automatic mode changed the current batch before the next pair');
+  }
+  const matches = serial.frames.map((frame, i) => frame.every((value, j) => value === parallel.frames[i][j]));
+  const variants = [];
+  for (const [perFrameMotion, overlayProtection, sceneDetection] of [
+    [false, false, false], [false, true, true], [true, false, true], [true, true, false]
+  ]) {
+    const {centers, held} = await run(1, {perFrameMotion, overlayProtection, sceneDetection});
+    variants.push({perFrameMotion, overlayProtection, sceneDetection, centers, held});
+  }
+  return {matches, held: serial.held && parallel.held, variants};
+}
+
 // Repeated seeks can reuse one network. Observe its owned buffers while making and
 // releasing the ring, with a real render still on the queue when the session ends.
 async function checkRingReuse() {
@@ -128,7 +239,7 @@ async function checkRingReuse() {
   return results;
 }
 
-// The linear and quad layers of engine/rife.js must give the values of plain tiles, bit for bit.
+// Compare optimized layers to tiles and every batch slice to its serial result, bit for bit.
 async function checkShapes(half) {
   const {RifeNetwork} = globalThis.FrameBoostRife;
   const adapter = await navigator.gpu.requestAdapter({powerPreference: 'high-performance'});
@@ -140,8 +251,10 @@ async function checkShapes(half) {
   const weights = new Float32Array(await asset('rife425.bin', 'arrayBuffer')), index = await asset('rife425.json', 'json');
   const rows = [];
   try {
+    device.pushErrorScope('validation');
+    device.pushErrorScope('out-of-memory');
     // 640 by 384 is the size of a 16:9 video. The others put odd counts of tiles and quads on a side.
-    for (const [width, height] of [[640, 384], [576, 448], [256, 192]]) {
+    for (const [width, height] of [[640, 384], [576, 448], [256, 192], [320, 192]]) {
       let seed = width;
       const noise = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
       // A box that moves over a gradient, with noise on the right half of the picture.
@@ -167,30 +280,55 @@ async function checkShapes(half) {
         copy.destroy();
         return data;
       };
-      const outputs = async (network, time) => {
-        network.configure(width, height);
-        network.setTime(time);
+      const prepare = (network, batch = 1) => {
+        network.configure(width, height, 1, batch);
         const frameA = network.createFrameTensor(), frameB = network.createFrameTensor();
         const encoder = device.createCommandEncoder();
         const pass = encoder.beginComputePass();
         network.run(pass, network.planEncode(a, frameA));
         network.run(pass, network.planEncode(b, frameB));
-        network.run(pass, network.planInfer(frameA, frameB));
         pass.end();
         device.queue.submit([encoder.finish()]);
-        return [await read(network.flow), await read(network.mask), await read(network.features)];
+        const plan = network.planInfer(frameA, frameB);
+        return async time => {
+          if (batch === 1) network.setTime(time);
+          else network.setTimes(time);
+          const encoder = device.createCommandEncoder();
+          const pass = encoder.beginComputePass();
+          network.run(pass, plan, batch);
+          pass.end();
+          device.queue.submit([encoder.finish()]);
+          return Promise.all([network.flow, network.mask, network.features].map(read));
+        };
+      };
+      const compare = (got, want, time, batch = 1, slot = 0) => {
+        let values = 0, differing = 0;
+        want.forEach((tensor, i) => {
+          if (got[i].length !== batch * tensor.length) throw Error('Unexpected batch tensor size');
+          const offset = slot * tensor.length;
+          for (let at = 0; at < tensor.length; at++) if (got[i][offset + at] !== tensor[at]) differing++;
+          values += tensor.length;
+        });
+        rows.push({size: width + '×' + height, time, batch, slot, values, differing});
       };
       const shaped = new RifeNetwork(device, weights, index), tiled = new RifeNetwork(device, weights, index, true);
-      for (const time of [.5, .3]) {
-        const got = await outputs(shaped, time), want = await outputs(tiled, time);
-        let values = 0, differing = 0;
-        want.forEach((tensor, i) => tensor.forEach((value, at) => { values++; if (got[i][at] !== value) differing++; }));
-        rows.push({size: width + '×' + height, time, values, differing});
-      }
+      const serial = prepare(shaped), reference = prepare(tiled);
+      for (const time of [.5, .3]) compare(await serial(time), await reference(time), time);
       const shapes = network => ['tile', 'linear', 'quad'].filter(shape => [...network.pipelines.keys()].some(key => key.endsWith('-' + shape)));
       rows.push({size: width + '×' + height, shaped: shapes(shaped), tiled: shapes(tiled)});
-      shaped.dispose(); tiled.dispose(); a.destroy(); b.destroy();
+      tiled.dispose();
+      if (width === 640 || width === 320) {
+        const parallel = new RifeNetwork(device, weights, index);
+        for (const times of [[.2, .4, .6, .8], [.25, .5, .75], [.3333, .6667]]) {
+          const got = await prepare(parallel, times.length)(times);
+          for (const [slot, time] of times.entries()) compare(got, await serial(time), time, times.length, slot);
+        }
+        parallel.dispose();
+      }
+      shaped.dispose(); a.destroy(); b.destroy();
     }
+    const oom = await device.popErrorScope(), invalid = await device.popErrorScope();
+    if (oom || invalid) throw Error((oom || invalid).message);
   } finally { device.destroy(); }
   return {rows, errors};
 }
@@ -227,6 +365,16 @@ async function main() {
         'Interpolated object should advance at the requested time.'));
       console.log(result.name, result.precision, result.centers);
     }
+    const rendered = await page.evaluate(checkRenderedFrames);
+    assert.deepEqual(rendered.matches, Array(7).fill(true), 'Every rendered batch slice must match serial RGBA');
+    assert(rendered.held, 'Both inference paths must hold the previous frame at a cut');
+    for (const variant of rendered.variants) {
+      const {centers, held, sceneDetection} = variant;
+      assert(centers.every((x, i) => Number.isFinite(x) && (!i || x > centers[i - 1])), JSON.stringify(variant));
+      // Without cut detection, the model itself can still select the first frame.
+      if (sceneDetection) assert(held, JSON.stringify(variant));
+    }
+    console.log('RIFE batch output matches serial through slot reuse and level changes', rendered.variants);
     for (const {width, height, extra} of await page.evaluate(checkRingReuse)) {
       assert.deepEqual(extra, [0, 0, 0], 'No ring tensors may remain on the warm network.');
       console.log('RIFE ring reuse', width, height, 'extra buffers per release', extra);
@@ -241,10 +389,14 @@ async function main() {
           assert(row.shaped.includes('linear') && row.shaped.includes('quad'), `${row.size} should use every shape.`);
         } else {
           assert(row.values > 0);
-          assert.equal(row.differing, 0, `${row.size} at ${row.time}: every shape must give the values of tiles.`);
+          const comparison = row.batch === 1 ? 'layer shapes vs tiles' : `batch ${row.batch} slot ${row.slot} vs serial`;
+          assert.equal(row.differing, 0, `${row.size} at ${row.time}: ${comparison}`);
         }
       }
       console.log('Layer shapes', half ? 'FP16' : 'FP32', 'match tiles at', [...new Set(result.rows.map(row => row.size))].join(', '));
+      const slices = result.rows.filter(row => row.batch > 1);
+      assert.equal(slices.length, 18);
+      console.log('Batch inference', half ? 'FP16' : 'FP32', 'matches serial for', slices.length, 'slices');
     }
     await assert.rejects(page.evaluate(() => YTRifeEngine.create(128, 128, 'unknown')),
       /Unsupported RIFE model|지원하지 않는 RIFE 모델/);

@@ -1,0 +1,86 @@
+{
+  "date": "2026-12-14",
+  "gpu": "NVIDIA GeForce RTX 5090 (driver 617.42)",
+  "os": "Windows x64",
+  "chrome": "156.0.8078.4",
+  "headless": true,
+  "input": "3840x2160 H.264 SDR testsrc2, 24 fps, 100 seconds, silent AAC track",
+  "clipSHA256": "438b5c87b0c4ea5bc30daee84e809831b9bee52d78e445cb12647e957bafedf6",
+  "mode": "canvasVideo",
+  "model": "Practical-RIFE v4.25",
+  "targetFps": 120,
+  "playbackRate": 2,
+  "expectedFps": 240,
+  "method": "tests/ratechange.cjs with SMOOTHER_RATECHANGE_SCHEDULE=longhold, SMOOTHER_BENCH_TARGET=120 and SMOOTHER_RATECHANGE_RAW=1. To reproduce these manual runs with auto optimization now enabled by default, set SMOOTHER_RIFE_AUTO_OPTIMIZE=0. The source video is 640 CSS pixels wide. The GPU stream renders at the full source dimensions. The 36 s segment includes the transition to 2x.",
+  "notes": [
+    "Serial is the pre-optimization playback code with the startup wait fix. Parallel computes all four intermediate times together. Shared midpoint sets SMOOTHER_RIFE_PER_FRAME_MOTION=0. Subtitle protection and scene detection are on in all runs.",
+    "Output FPS counts frames submitted for browser composition. Physical monitor presentation and YouTube playback were not measured.",
+    "Output drops use the first scheduler counter sample at or after each segment boundary. Flow levels, rebuilds and errors cover the entire run. The final output rate is measured after returning to normal speed."
+  ],
+  "runs": [
+    {
+      "motion": "serial",
+      "refreshHz": 239.99,
+      "seconds": 36.01,
+      "outputFps": 157.1,
+      "interpolatedDrawsPerSecond": 125,
+      "outputDropsDuringHold": 59,
+      "overlayShare": 1,
+      "flowLevelsSeen": [
+        0
+      ],
+      "sessionRebuilds": 0,
+      "engineRebuilds": 0,
+      "finalOutputFps": 120.4,
+      "errors": 0
+    },
+    {
+      "motion": "parallel",
+      "refreshHz": 240,
+      "seconds": 36.01,
+      "outputFps": 237.4,
+      "interpolatedDrawsPerSecond": 190,
+      "outputDropsDuringHold": 29,
+      "overlayShare": 1,
+      "flowLevelsSeen": [
+        0
+      ],
+      "sessionRebuilds": 0,
+      "engineRebuilds": 0,
+      "finalOutputFps": 120,
+      "errors": 0
+    },
+    {
+      "motion": "parallel",
+      "refreshHz": 239.98,
+      "seconds": 36.01,
+      "outputFps": 237.1,
+      "interpolatedDrawsPerSecond": 190.4,
+      "outputDropsDuringHold": 50,
+      "overlayShare": 1,
+      "flowLevelsSeen": [
+        0
+      ],
+      "sessionRebuilds": 0,
+      "engineRebuilds": 0,
+      "finalOutputFps": 120,
+      "errors": 0
+    },
+    {
+      "motion": "shared midpoint",
+      "refreshHz": 240,
+      "seconds": 36.01,
+      "outputFps": 238.2,
+      "interpolatedDrawsPerSecond": 190.7,
+      "outputDropsDuringHold": 5,
+      "overlayShare": 1,
+      "flowLevelsSeen": [
+        0
+      ],
+      "sessionRebuilds": 0,
+      "engineRebuilds": 0,
+      "finalOutputFps": 120,
+      "errors": 0
+    }
+  ]
+}

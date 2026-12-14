@@ -121,8 +121,8 @@
       return {outputMode: 'canvasVideo', outputFallback: null, codec: 'WebGPU', ...paced.stats(), presented, interpolatedDraws, lagMs};
     }
     // The stream plays as it is drawn: the <video> stays at rate 1 at any source rate.
-    const {canWrite, write, close, setInputFps, setPlaybackRate, waitForSlot} = paced;
-    return {canWrite, write, close, stats, setInputFps, setPlaybackRate, waitForSlot};
+    const {canWrite, write, close, suspend, setInputFps, setPlaybackRate, waitForSlot, observeSource} = paced;
+    return {canWrite, write, close, suspend, stats, setInputFps, setPlaybackRate, waitForSlot, observeSource};
   }
 
   globalThis.NativeRifeCanvasOutput = Object.freeze({supported, create});

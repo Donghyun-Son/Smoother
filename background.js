@@ -14,8 +14,9 @@ const scripts = ['messages.js', 'resolution.js', 'engine/gpu-timer.js', 'engine/
   'gpu-frames.js', 'canvas-output.js', 'native-output.js', 'media-sites.js', 'presentation.js', 'stats-overlay.js',
   'playback.js'];
 const id = 'smoother';
+const popupPage = chrome.runtime.getURL('popup.html');
 const managerPage = chrome.runtime.getURL('sites.html');
-const siteEditors = [chrome.runtime.getURL('popup.html'), managerPage];
+const siteEditors = [popupPage, managerPage];
 
 function isHostname(site) {
   try { return new URL('https://' + site).hostname === site; }
@@ -175,17 +176,36 @@ chrome.storage.onChanged.addListener((changes, area) => {
   // A quick off/on can cancel pending probes without ever losing the registration.
   sync({checkTabs: enabled});
 });
-// The shortcut works where the popup cannot open, as in fullscreen. Pages show the stats
-// panel while the stored setting is on. One key press can arrive twice a few milliseconds
-// apart, which would flip the setting back, so a repeat within 250 ms is ignored.
-let lastStatsToggle = -Infinity;
-chrome.commands.onCommand.addListener(async command => {
-  if (command !== 'toggle-stats') return;
+async function toggleSetting(key) {
+  const prefs = await chrome.storage.local.get({[key]: false});
+  const enable = prefs[key] !== true;
+  if (key === 'interpolationEnabled' && enable && !await chrome.permissions.contains(sites)) {
+    // First use and revoked access go through the same disclosure and consent as a click.
+    try {
+      await chrome.action.openPopup();
+    } catch {
+      // Chrome 125/126 restrict openPopup to policy-installed extensions.
+      await chrome.tabs.create({url: popupPage});
+    }
+    return;
+  }
+  await chrome.storage.local.set({[key]: enable});
+}
+
+// Chrome can deliver a single key press twice. Filter duplicates per command before
+// queueing each read and write, so the next press sees the previous saved value.
+const lastToggle = new Map();
+let commandWrites = Promise.resolve();
+chrome.commands.onCommand.addListener(command => {
+  const key = command === 'toggle-interpolation' ? 'interpolationEnabled' :
+    command === 'toggle-stats' ? 'statsOverlay' : null;
+  if (!key) return;
   const now = Date.now();
-  if (now - lastStatsToggle < 250) return;
-  lastStatsToggle = now;
-  const {statsOverlay} = await chrome.storage.local.get({statsOverlay: false});
-  await chrome.storage.local.set({statsOverlay: statsOverlay !== true});
+  if (now - (lastToggle.get(command) ?? -Infinity) < 250) return;
+  lastToggle.set(command, now);
+  commandWrites = commandWrites.then(() => toggleSetting(key))
+    .catch(error => console.warn('Smoother could not run the shortcut.', error));
+  return commandWrites;
 });
 chrome.permissions.onAdded.addListener(async () => {
   // The popup notes when it asks. Access that was granted some other way turns nothing on.
