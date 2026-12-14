@@ -228,6 +228,57 @@ test('a frame whose render was not started in time starts it when shown; an awai
   assert.deepEqual(g.draws.map(d => d.pts), [10000000]);
 });
 
+test('suspending drops pending draws and resumes at the current source clock with the same stream', async () => {
+  let offset = 0;
+  const f = fixture({source: now => 10000 + now + offset}), sink = await f.create();
+  const mid = f.frames.interpolated(10000000, {async: true});
+  const original = f.frames.original(10033333);
+  assert(sink.write(mid, mid.timestamp));
+  assert(sink.write(original, original.timestamp));
+  mid.close(); original.close();
+  f.refresh(); f.refresh();
+  assert.equal(f.prepared.length, 1);
+  sink.setPlaybackRate(2);
+  sink.suspend();
+  assert.equal(sink.stats().queue, 0);
+  mid.shared.release();
+  await settle();
+  assert(f.handles.every(h => h.closed));
+  assert.deepEqual(f.draws, []);
+  assert(!f.track.stopped && !f.context.unconfigured);
+
+  // The page has advanced at double speed while there were no draws.
+  for (let i = 0; i < 18; i++) f.refresh();
+  offset = 300;
+  sink.setPlaybackRate(1);
+  const ts = Math.round((10000 + f.now + offset) * 1000);
+  const fresh = f.frames.original(ts);
+  assert(sink.write(fresh, ts));
+  fresh.close();
+  for (let i = 0; i < 6; i++) f.refresh();
+  assert.deepEqual(f.draws.map(d => d.pts), [ts]);
+  sink.close();
+});
+
+test('suspending keeps the new rate if playback resumes on a faster display without a rate event', () => {
+  const f = fixture();
+  const paced = f.scope.NativeRifeDirectOutput.createPaced({
+    sourceVideo: {get currentTime() { return 10 + f.now / 1000; }},
+    width: 640, height: 360, fps: 60, inputFps: 30, capacity: 4,
+    adopt: (frame, ts) => frame.retain(ts), deliver() {}
+  });
+  const frame = f.frames.original(10000000);
+  assert(paced.write(frame, frame.timestamp));
+  frame.close();
+  f.refresh();
+  paced.setPlaybackRate(2);
+  paced.suspend();
+  assert.equal(paced.playbackRate, 2);
+  assert(!f.animationPending);
+  assert(f.handles.every(h => h.closed));
+  paced.close();
+});
+
 test('a synchronous failure at the deadline never draws on the closed canvas', async () => {
   const f = fixture({aheadMs: 0}), errors = [];
   const sink = await f.create('canvasVideo', {onError: error => errors.push(error)});

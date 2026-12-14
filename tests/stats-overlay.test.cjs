@@ -365,6 +365,10 @@ test('the picture row says interpolated only while interpolated frames cover the
   p.overlay.update({...full, kind: 'original', detail: 'speedOriginal', covering: true, visible: true, passThrough: 'speed'});
   assert.deepEqual(picture(), ['statsPictureOriginal · statsPassThrough', 'off']);
   assert.equal(p.rows().statsStatus, 'effectOriginal · speedOriginal');
+  // macOS can show the page's original directly, with no output covering it.
+  p.overlay.update({kind: 'original', covering: false, blocker: '', passThrough: 'speed', inputFps: 30, playbackRate: 2});
+  assert.deepEqual(picture(), ['statsPictureOriginal · statsPassThrough', 'off']);
+  assert.equal(p.rows().statsDelay, null);
   // Running and covering, yet passing through: still the originals.
   p.overlay.update({...full, passThrough: 'overload'});
   assert.deepEqual(picture(), ['statsPictureOriginal · statsPassThrough', 'off']);

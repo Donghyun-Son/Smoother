@@ -37,6 +37,7 @@ const size = fs.statSync(file).size;
 const runs = (process.env.SMOOTHER_STATS_RUNS || 'full,ko,csp').split(',').map(s => s.trim()).filter(Boolean);
 const PASSES = Math.max(1, Number(process.env.SMOOTHER_STATS_PASSES || 5));
 const HOLD_MS = 8000;
+const statsKey = process.platform === 'darwin' ? 'Meta+Shift+S' : 'Control+Shift+S';
 
 // --- pages --------------------------------------------------------------------------------------
 // window.__video is the page's video wherever it lives (a closed shadow root included), and
@@ -320,7 +321,7 @@ async function trial(runName, ext, temp) {
     args: ['--enable-gpu', '--autoplay-policy=no-user-gesture-required', '--window-size=1280,800', '--lang=' + lang,
       '--disable-extensions-except=' + ext, '--load-extension=' + ext, '--remote-debugging-port=0']
   });
-  const result = partial = {run: runName, chrome: ctx.browser()?.version() ?? null, lang, dumps: {}, measures: {}, shots: [], topLayer: {}};
+  const result = partial = {run: runName, chrome: ctx.browser()?.version() ?? null, requestedLang: lang, dumps: {}, measures: {}, shots: [], topLayer: {}};
   let consoleLog = null;
   const t0 = Date.now();
   try {
@@ -336,6 +337,7 @@ async function trial(runName, ext, temp) {
     if (!id) throw Error('Test extension did not load.');
     result.extensionId = id;
     await ctl.goto('chrome-extension://' + id + '/probe-controller.html');
+    result.lang = await ctl.evaluate(() => chrome.i18n.getUILanguage());
     await ctl.evaluate(() => chrome.storage.local.set({interpolationEnabled: true, targetFps: 'auto', alignFps: true,
       outputMode: 'canvasVideo', interpolationEngine: 'rife', statsOverlay: false, disabledSites: [], skipResolution: 2160}));
     await ctl.waitForFunction(async () => (await chrome.scripting.getRegisteredContentScripts()).length > 0);
@@ -443,8 +445,12 @@ async function trial(runName, ext, temp) {
           {closeShown: p.closeShown, hiddenAttr: p.closeHiddenAttr, display: p.closeDisplay, hitThere: p.hit});
       }
     }
-    const texts = await ctl.evaluate(() => Object.fromEntries(['effectActive', 'effectOriginal', 'statsScreenWindow', 'statsScreenPlayer',
+    const texts = await ctl.evaluate(() => Object.fromEntries(['language', 'statsDelay', 'effectActive', 'effectOriginal', 'statsScreenWindow', 'statsScreenPlayer',
       'statsScreenVideo', 'statsPictureInterpolated', 'statsPictureOriginal', 'statsPassThrough'].map(k => [k, chrome.i18n.getMessage(k)])));
+    // Chrome on macOS can use the system language even when passed --lang.
+    // Check the actual bundle's wording, including when it falls back to English.
+    const delayPattern = texts.language === 'ko' ? /^소리보다 \d[\d,]* ms 늦음 · 출력 대기 \d[\d,]* ms$/
+      : /^\d[\d,]* ms behind audio · \d[\d,]* ms held for pacing$/;
     // Check 2: rows say interpolated, the right screen, plausible rates, and the new Resolution/Delay wording.
     function judgeRows(label, p, screenWord) {
       recordLagLead(label, p);
@@ -457,9 +463,9 @@ async function trial(runName, ext, temp) {
       check(`${label}: frame-rate row plausible (input ~30, output within 15 % of target)`,
         Math.abs(inFps - 30) < 1 && target > 30 && Math.abs(outFps - target) / target < 0.15, {rate, inFps, outFps, target});
       const all = p.rows.map(r => r[1]).join(' | ');
-      const delayRow = p.rows.find(r => /behind audio|held for pacing|오디오|지연/.test(r[1]) || r[0] === 'Delay' || r[0] === '지연')?.[1] ?? '';
-      check(`${label}: no "SDR", no "late" number; Delay row is "<lag> behind audio · <lead> held for pacing"`,
-        !/\bSDR\b/.test(all) && !/\blate\b|늦음 \d/.test(all) && (lang === 'ko' || /^\d[\d,]* ms behind audio · \d[\d,]* ms held for pacing$/.test(delayRow)),
+      const delayRow = p.rows.find(r => r[0] === texts.statsDelay)?.[1] ?? '';
+      check(`${label}: no SDR or late counter, delay shows audio lag and pacing in ${texts.language}`,
+        !/\bSDR\b/.test(all) && !/\blate\b|늦음 \d/.test(all) && delayPattern.test(delayRow),
         {delay: delayRow, resolution: p.rows.find(r => /×/.test(r[1]) && /\d+ × \d+/.test(r[1]))?.[1]});
     }
     const lagLead = [];
@@ -645,10 +651,10 @@ async function trial(runName, ext, temp) {
       await worker.evaluate(() => globalThis.__commandEvents.splice(0));
       await page.bringToFront();
       const before = await getStored();
-      await page.keyboard.press('Control+Shift+S');
+      await page.keyboard.press(statsKey);
       await delay(1000);
       const after = await getStored(), cmdEvents = await worker.evaluate(() => globalThis.__commandEvents.splice(0));
-      note('CDP key Ctrl+Shift+S: onCommand events and resulting state', {events: cmdEvents.length, before, after});
+      note(`CDP key ${statsKey}: onCommand events and resulting state`, {events: cmdEvents.length, before, after});
       // Invoke Chrome's registered callback directly. Synthesized page keys don't reliably
       // reach browser commands, even when a keyboard shortcut is assigned.
       const bindings = await worker.evaluate(() => chrome.commands.getAll());
@@ -865,6 +871,7 @@ async function trial(runName, ext, temp) {
       const worker = ctx.serviceWorkers().find(w => w.url().includes(id)) || await ctx.waitForEvent('serviceworker');
       await worker.evaluate(() => Promise.all(globalThis.__commandListeners.map(fn => fn('toggle-stats'))));
       const off = await waitPanel(false), storedOff = await getStored();
+      await delay(300); // Allow the 250 ms duplicate-command guard to expire.
       await worker.evaluate(() => Promise.all(globalThis.__commandListeners.map(fn => fn('toggle-stats'))));
       const on = await waitPanel(true), storedOn = await getStored();
       await delay(800);
@@ -973,12 +980,13 @@ async function trial(runName, ext, temp) {
     for (let i = 0; i < 100 && !popup; i++) { popup = ctx.pages().find(p => p.url().includes('/popup.html')); if (!popup) await delay(100); }
     if (!popup) throw Error('popup.html window did not appear');
     await popup.waitForLoadState();
-    await popup.waitForFunction(() => !document.getElementById('stats-overlay').disabled);
+    await popup.waitForFunction(() => !document.getElementById('stats-overlay').disabled && !document.getElementById('stats-shortcut').hidden);
+    const shortcut = await popup.evaluate(async () => (await chrome.commands.getAll()).find(c => c.name === 'toggle-stats')?.shortcut);
     const sw = () => popup.evaluate(() => ({checked: document.getElementById('stats-overlay').checked,
       hint: document.getElementById('stats-shortcut').textContent, hintHidden: document.getElementById('stats-shortcut').hidden}));
     const popupInitial = await sw();
     check('popup: switch reflects storage (off)', popupInitial.checked === false, popupInitial);
-    check('popup: hint shows the shortcut', !popupInitial.hintHidden && /Ctrl\+Shift\+S/i.test(popupInitial.hint), popupInitial);
+    check('popup: hint shows the assigned shortcut', !!shortcut && !popupInitial.hintHidden && popupInitial.hint === shortcut, {...popupInitial, shortcut});
     await popup.evaluate(() => { document.getElementById('diagnostics-panel').open = true; });
     await popup.click('#stats-overlay');
     await delay(300);
@@ -1008,14 +1016,15 @@ async function trial(runName, ext, temp) {
       await page.bringToFront();
       await events();
       const before = await getStored();
-      await page.keyboard.press('Control+Shift+S');
+      await page.keyboard.press(statsKey);
       await delay(1000);
       const after = await getStored(), cmdEvents = await worker.evaluate(() => globalThis.__commandEvents.splice(0));
-      note('CDP key Ctrl+Shift+S (windowed) delivered as an extension command?', {delivered: cmdEvents.length > 0 || after !== before, commandEvents: cmdEvents,
+      note(`CDP key ${statsKey} (windowed) delivered as an extension command?`, {delivered: cmdEvents.length > 0 || after !== before, commandEvents: cmdEvents,
         pageKeys: (await events()).filter(e => e.type === 'doc-keydown').map(e => e.key)});
       if (after !== before) await setStats(before);
       await worker.evaluate(() => Promise.all(globalThis.__commandListeners.map(fn => fn('toggle-stats'))));
       const on = await waitPanel(true);
+      await delay(300);
       await worker.evaluate(() => Promise.all(globalThis.__commandListeners.map(fn => fn('toggle-stats'))));
       const off = await waitPanel(false);
       await worker.evaluate(() => Promise.all(globalThis.__commandListeners.map(fn => fn('other-command'))));

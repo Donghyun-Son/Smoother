@@ -59,14 +59,26 @@
     let closed = false, writing = false, lastAccepted = -Infinity;
     let submitted = 0, dropped = 0;
 
-    function close() {
-      if (closed) return;
-      closed = true;
-      wakeProducer?.();
-      signal?.removeEventListener('abort', close);
+    function clearQueue() {
       unschedule();
       for (const frame of frames) frame.close();
       frames.length = 0;
+      wakeProducer?.();
+    }
+    // The page can take over during a speed hold. The next write must use its
+    // current clock, even if playback returns before the next animation frame.
+    function suspend() {
+      clearQueue();
+      // No more refreshes will come to pick up a pending speed change.
+      if (rateComing) takeRate(rateComing.next, performance.now());
+      clockTime = -Infinity;
+      clockOffset = glide = shownTs = null;
+    }
+    function close() {
+      if (closed) return;
+      closed = true;
+      signal?.removeEventListener('abort', close);
+      clearQueue();
       release?.();
     }
     function fail(error) {
@@ -321,7 +333,7 @@
         if (closed) return delivered(frame);
         const timing = {refreshTime, refreshMs, sourceMs};
         pending = typeof preparing?.then === 'function'
-          ? preparing.then(() => closed ? undefined : deliver(frame, timing))
+          ? preparing.then(() => closed || shownTs === null ? undefined : deliver(frame, timing))
           : deliver(frame, timing);
       } catch (error) {
         fail(error);
@@ -691,7 +703,7 @@
     setInputFps(inputFps);
     signal?.addEventListener('abort', close, {once: true});
     return {
-      canWrite, write, close, fail, setInputFps, setPlaybackRate, waitForSlot,
+      canWrite, write, close, fail, suspend, setInputFps, setPlaybackRate, waitForSlot,
       observeSource: baseLead ? observeSource : undefined,
       get closed() { return closed; },
       get playbackRate() { return rate; },

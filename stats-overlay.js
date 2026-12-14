@@ -194,8 +194,9 @@ dd[data-state="off"] { color: #ffd18a; }
       else if (!headline && shown == null) write('picture', '');
       else {
         // Without the blocker field, a running session that does not cover shows the player's own controls.
-        const reason = shown === true ? s.passThrough ? t('statsPassThrough') : ''
-          : s.blocker === undefined && s.kind === 'running' ? t('originalControlsShown') : string(s.blocker);
+        const reason = shown !== true && s.blocker ? string(s.blocker)
+          : s.passThrough ? t('statsPassThrough')
+          : shown !== true && s.blocker === undefined && s.kind === 'running' ? t('originalControlsShown') : '';
         write('picture', join([t('statsPictureOriginal'), reason]), 'off');
       }
 

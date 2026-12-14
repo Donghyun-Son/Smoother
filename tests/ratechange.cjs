@@ -39,7 +39,7 @@ const {createServer} = require('node:http');
 const {resolve, join, dirname, basename} = require('node:path');
 const {tmpdir} = require('node:os');
 const {setTimeout: delay} = require('node:timers/promises');
-const {outputCounts} = require('./ratechange-frames.cjs');
+const {outputCounts, interpolating} = require('./ratechange-frames.cjs');
 
 // ---------------------------------------------------------------------------------------------
 // The schedule. Each step sets playbackRate (when it differs from the current rate) and holds
@@ -139,7 +139,9 @@ function prepare(source, parent, name) {
         return true;
       });`);
   }
-  fs.copyFileSync(join(__dirname, 'ratechange-probe.js'), join(dir, 'ratechange-probe.js'));
+  // Use the same counter deltas for the browser's startup check and the report.
+  const probe = fs.readFileSync(join(__dirname, 'ratechange-probe.js'), 'utf8');
+  fs.writeFileSync(join(dir, 'ratechange-probe.js'), `((outputCounts) => {\n${probe}\n})(${outputCounts});\n`);
   fs.writeFileSync(join(dir, 'probe-controller.html'), '<!doctype html><title>Smoother rate change</title>');
   fs.writeFileSync(manifestPath, JSON.stringify(manifest));
   return {dir, staticScripts: !!scripts};
@@ -242,7 +244,7 @@ async function trial(mode, ext, index, temp) {
     let summary, startupMs = null, steadySince = null;
     for (;;) {
       summary = await message('smoother-ratechange-summary').catch(() => null);
-      const showing = summary?.overlayVisible && summary.generatedLastSecond > 10;
+      const showing = summary?.overlayVisible && interpolating(summary.lastSecond, 11);
       if (showing) startupMs ??= Date.now() - started;
       steadySince = showing ? steadySince ?? Date.now() : null;
       if (showing && Date.now() - steadySince >= SETTLE_MS && (summary.sinceLastBuildMs ?? Infinity) >= SETTLE_MS) break;
@@ -496,7 +498,7 @@ function analyse({env, clip, changes, statuses, finalStatus, probe, end, index})
   const count = type => events.filter(e => e.type === type).length;
   const outputs = probe.outputs;
   const sum = key => outputs.reduce((total, o) => total + (o.stats?.[key] ?? 0), 0);
-  const lastSecond = visibleGenerated.filter(g => g >= end - 2000).length;
+  const lastTwoSeconds = outputCounts(probe.outputFrames, samples, end - 2000, end, visibleAt);
   const result = {
     // The display as the page saw it: a refresh measured every 5 s from animation frames. Steady means
     // at least three readings, all within 1 % of their median; anything else makes timings incomparable.
@@ -521,7 +523,9 @@ function analyse({env, clip, changes, statuses, finalStatus, probe, end, index})
     },
     console: env.console,
     final: {kind: finalStatus.kind, detail: finalStatus.detail, visible: finalStatus.visible ?? null,
-      interpolating: lastSecond > 0, generatedFramesLast2s: lastSecond,
+      // Keep the legacy field as tagged callbacks so older reports stay comparable.
+      interpolating: interpolating(lastTwoSeconds), generatedFramesLast2s: lastTwoSeconds.tagged,
+      generatedDrawsLast2s: lastTwoSeconds.interpolatedDraws,
       targetFps: round(finalStatus.targetFps, 2), outputFps: round(finalStatus.outputFps), flowLevel: finalStatus.flowLevel ?? null,
       firstFlowLevel: firstRunning.flowLevel ?? null, lateMs: round(finalStatus.lateMs, 2)},
     statusTimeline: compressStatuses(statuses)

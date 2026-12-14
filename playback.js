@@ -470,6 +470,7 @@
       this.skipped = 0;
       this.behind = 0;
       this.shown = false;
+      this.resumeDraws = 0;
       this.rate = source.playbackRate;
       this.rateSince = performance.now();
       this.passThrough = null;
@@ -666,7 +667,22 @@
       this.relievedAt = now;
     }
 
-    reportPassThrough() {
+    // Near the display rate on macOS, one video callback can cover several
+    // presented frames. Recapturing just the last one loses the others. Let
+    // the page present them while keeping the GPU stream and engine warm.
+    beginPassThrough() {
+      if (this.frames && this.out && !this.passThrough.overload && !this.passThrough.native &&
+          navigator.userAgentData?.platform === 'macOS') {
+        this.passThrough.native = true;
+        this.cancelShowRequest();
+        this.view.hide();
+        this.shown = false;
+        this.previous?.close();
+        this.previous = null;
+        this.pendingFrame?.close();
+        this.pendingFrame = null;
+        this.out.suspend();
+      }
       report('original', this.passThrough.overload ? t('originalAtSpeed', this.rate)
         : t('originalDisplayLimitAtSpeed', Math.round(refreshHz), this.rate, this.inputFps.toFixed(2)));
     }
@@ -702,12 +718,20 @@
           this.passThrough = {since: performance.now(), overload: false};
           this.resetGrid = true;
         }
-        this.reportPassThrough();
+        this.beginPassThrough();
         return;
       }
       if (this.passThrough) {
         // Interpolate again from a fresh pair, with the same engine and output.
+        const native = this.passThrough.native;
         this.passThrough = null;
+        if (native) {
+          this.outputStarted = this.lastPresentation = performance.now();
+          this.restartSample(this.outputStarted);
+          this.outputFps = this.interpolationMs = null;
+          this.resumeDraws = this.out.stats().interpolatedDraws;
+          this.watchForPresentation();
+        }
         this.resetGrid = true;
         settleUntil = Math.max(settleUntil, performance.now() + rateSettleMs);
         if (this.shown) report('running', t('running'));
@@ -760,7 +784,8 @@
       this.lastTimestamp = timestamp;
       if (delta < 0) return idle(t('timeChanged'), 'waiting', true);
       if (this.measuring(performance.now())) this.measure(delta, count);
-      if (this.disposed || !this.out || this.source.readyState < 2 || this.source.seeking || this.source.paused) return;
+      if (this.disposed || !this.out || this.passThrough?.native || this.source.readyState < 2 ||
+          this.source.seeking || this.source.paused) return;
       if (timestamp <= this.lastCapture) return;
       this.lastCapture = timestamp;
       try {
@@ -887,7 +912,7 @@
       this.lastTotal = 0;
       this.sampledSequence = this.lastSequence;
       this.sampledSkipped = this.skipped;
-      if (this.passThrough) this.reportPassThrough();
+      if (this.passThrough) this.beginPassThrough();
       else report('warming', t('waitingForOutput'));
       this.watchForPresentation();
     }
@@ -962,10 +987,10 @@
     }
 
     async writeOriginal(frame, time, duration) {
-      if (this.disposed) return;
+      if (this.disposed || this.passThrough?.native) return;
       const out = this.out;
       if (out.waitForSlot && !out.canWrite(time) && !await this.waitForSlot(time)) return;
-      if (!this.disposed) this.write(frame, time, duration);
+      if (!this.disposed && !this.passThrough?.native) this.write(frame, time, duration);
     }
 
     async processFrame(current, sequence) {
@@ -1020,7 +1045,7 @@
             }
           }
         }
-        if (!this.disposed) {
+        if (!this.disposed && !this.passThrough?.native) {
           this.previous = current;
           this.previousSequence = sequence;
         }
@@ -1031,7 +1056,7 @@
     }
 
     watchForPresentation() {
-      if (this.disposed || this.shown || this.showRequest != null) return;
+      if (this.disposed || this.shown || this.showRequest != null || this.passThrough?.native) return;
       const observe = () => {
         this.showRequest = null;
         if (this.disposed) return;
@@ -1047,14 +1072,14 @@
     }
 
     observePresentation(now, {presented: total, interpolatedDraws = this.generated}) {
-      if (!(total > (this.observed || 0))) return;
+      if (this.passThrough?.native || !(total > (this.observed || 0))) return;
       this.lastPresentation = now;
       this.observed = total;
-      if (!this.shown && total >= 3 && interpolatedDraws > 0 && this.video.readyState >= 2) {
+      if (!this.shown && total >= 3 && interpolatedDraws > this.resumeDraws && this.video.readyState >= 2) {
         this.view.show();
         this.shown = true;
         this.cancelShowRequest();
-        if (this.passThrough) this.reportPassThrough();
+        if (this.passThrough) this.beginPassThrough();
         else report('running', t('running'));
       }
     }
@@ -1065,6 +1090,7 @@
       if (!this.out) return;
       this.view.position();
       const now = performance.now();
+      if (this.passThrough?.native && now - this.passThrough.since <= passThroughGraceMs) return;
       // A single interaction can reveal the controls for 3.2 seconds. Only stop
       // producing output when the original stays in front beyond that interval.
       const view = this.view;
@@ -1135,7 +1161,7 @@
           this.behind = 0;
           this.passThrough = {since: now, overload: true};
           this.resetGrid = true;
-          this.reportPassThrough();
+          this.beginPassThrough();
           return;
         }
         if (this.retryWithRife(t('vfgOverloaded'))) return;
@@ -1144,7 +1170,7 @@
           now - this.lastPresentation > 8000) {
         if (this.retryWithRife(t('vfgOverloaded'))) return;
         fail(this, Error(t('outputStalled')));
-      } else if (!interpolatedDraws && !this.passThrough && !this.source.paused && this.source.readyState >= 3 &&
+      } else if (interpolatedDraws <= this.resumeDraws && !this.passThrough && !this.source.paused && this.source.readyState >= 3 &&
           now >= settleUntil && now - this.outputStarted > 6000) {
         if (this.retryWithRife(t('vfgOverloaded'))) return;
         conclude(this, 'original', resumeRate === undefined ? t('originalTooSlow') : t('originalAtSpeed', this.rate), {resumeRate});
@@ -1260,6 +1286,9 @@
     }
 
     stats() {
+      if (this.passThrough?.native) {
+        return {inputFps: this.inputFps, playbackRate: this.rate, passThrough: 'speed', steps: 0};
+      }
       // passThrough says why originals pass through the output: 'speed', 'overload' or null.
       const playback = {inputFps: this.inputFps, targetFps: this.passThrough ? this.inputFps : this.targetFps,
         ...(rifeSettings.rifeAutoOptimize && !this.engine?.isVfg && this.engine?.gpu && {

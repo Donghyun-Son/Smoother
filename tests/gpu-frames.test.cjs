@@ -286,6 +286,38 @@ test('a render without a free timestamp slot excludes time queued behind timed r
   a.close(); b.close(); frames.close();
 });
 
+test('queue completions count renders before timestamp readback and exclude time behind another render', async () => {
+  let now = 0;
+  const readbacks = [];
+  const timers = {create(_, {always, onSample}) {
+    if (!always) return null;
+    return {start: () => ({slot: 0}), stop() {}, submitted() {}, close() {},
+      done(call, elapsed) { readbacks.push(ms => onSample(ms ?? elapsed)); }};
+  }};
+  const {frames, device} = setup({timers, clock: {now: () => now}});
+  const a = frames.capture(0), b = frames.capture(3000);
+  const pending = [];
+  device.queue.onSubmittedWorkDone = () => new Promise(resolve => pending.push(resolve));
+  for (const time of [1000, 2000]) {
+    const mid = frames.interpolated(a, b, time, time / 3000);
+    mid.prepare();
+    mid.close();
+  }
+  assert.equal(frames.timing().count, 0);
+  for (const finish of pending) {
+    now += 5;
+    finish();
+    await settle();
+  }
+  assert.deepEqual({...frames.timing()}, {count: 2, totalMs: 10});
+  assert.equal(frames.stats().renders, 2);
+  readbacks[0](3); // Measured by the GPU.
+  readbacks[1](null); // The queue estimate excludes the first five milliseconds.
+  assert.equal(frames.stats().renderGpuMs, 8);
+  assert.deepEqual({...frames.timing()}, {count: 2, totalMs: 10});
+  a.close(); b.close(); frames.close();
+});
+
 test('failed capture and failed VFG renders release their query slots, with only inference errors tagged', async () => {
   const failed = [], closed = [];
   const timers = {create(_, {always}) {

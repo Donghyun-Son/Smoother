@@ -54,7 +54,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
     clearTimeout(id) { timers.delete(id); },
     VideoFrame: Frame, VideoEncoder: class {}, MediaSource: class {}, MediaStream, URL,
     OffscreenCanvas: class { getContext() { return {drawImage() { if (faults.draw) throw faults.draw; }}; } },
-    navigator: {gpu: {}},
+    navigator: {gpu: {}, userAgentData: {platform: display?.platform}},
     chrome: {
       runtime: {id: 'extension', onMessage: {addListener(fn) { messageListener = fn; }},
         connect({name}) {
@@ -115,6 +115,7 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
         ? 'compatibility' : options.outputMode;
       return {
         canWrite: () => !pressure,
+        suspend() { options.suspends = (options.suspends ?? 0) + 1; },
         setInputFps(fps) { options.measuredFps = fps; },
         // The speeds the output was switched to after it started, kept on its options.
         setPlaybackRate(rate) { (options.rates ??= []).push(rate); },
@@ -1579,8 +1580,8 @@ test('a live stream plays the original', async () => {
 
 // A 30 fps video interpolating on a measured display, for speed changes during playback, such
 // as a press-and-hold at 2×. Each step of feed() is one source frame of media time.
-async function speeding(hz, {gpu = false, ...prefs} = {}) {
-  const p = await player('auto', prefs, true, {hz});
+async function speeding(hz, {gpu = false, platform, ...prefs} = {}) {
+  const p = await player('auto', prefs, true, {hz, platform});
   p.faults.gpu = gpu;
   p.refresh();
   let n = 0;
@@ -1651,6 +1652,81 @@ test('a speed the display cannot show more frames at passes originals through, a
   assert.equal(p.outputs.length, 1);
   assert.equal(p.engines.length, 1);
   assert.equal(p.faults.creates, 1);
+});
+
+test('a display-limited Mac GPU stream lets the page present every original and resumes on a fresh draw', async () => {
+  const {p, feed, speed, at} = await speeding(60, {gpu: true, platform: 'macOS'});
+  const frames = p.gpuFrames[0], out = p.outputs[0], captured = frames.captures.length;
+  const draws = p.faults.interpolatedDraws = frames.mids.length;
+  const skipped = p.status().skipped;
+  assert(p.status().visible);
+  speed(2);
+  assert.equal(out.suspends, 1);
+  assert(frames.captures.every(frame => frame.closed));
+  await feed(10, 2);
+  p.advance(9000); p.poll();
+  assert.equal(p.status().passThrough, 'speed');
+  assert.equal(p.status().kind, 'original');
+  assert.equal(p.status().visible, false);
+  assert.equal(p.status().outputFps, undefined);
+  assert.equal(p.status().lagMs, undefined);
+  assert.equal(frames.captures.length, captured);
+  assert(!p.engines[0].closed && !out.signal.aborted);
+
+  speed(1);
+  const start = at(1), end = at(2);
+  await feed(1); p.reveal();
+  assert(!p.status().visible, 'the last frame from before the hold must not reappear');
+  assert.equal(frames.mids.length, draws);
+  await feed(1);
+  assert.equal(frames.mids.at(-1).timestamp, start + Math.round((end - start) / 2));
+  p.faults.interpolatedDraws++;
+  p.reveal(); // No monitor poll needed.
+  assert(p.status().visible);
+  assert.equal(p.status().skipped, skipped);
+  assert.equal(p.status().kind, 'running');
+  assert.equal(p.outputs.length, 1);
+  assert.equal(p.engines.length, 1);
+  assert.deepEqual(out.rates, [2, 1]);
+});
+
+test('a Mac speed hold that outlasts the grace period releases the suspended stream', async () => {
+  const {p, feed, speed} = await speeding(60, {gpu: true, platform: 'macOS'});
+  speed(2);
+  p.advance(30001); p.poll(); await settle();
+  assert(p.gpuFrames[0].closed && p.outputs[0].signal.aborted);
+  assert(p.engines[0].closed);
+  await feed(5);
+  assert.equal(p.status().kind, 'original');
+  speed(1); p.poll(); await feed(20); p.reveal();
+  assert.equal(p.status().kind, 'running');
+});
+
+test('draws before a Mac speed hold cannot mask a stream that only draws originals on release', async () => {
+  const {p, feed, speed} = await speeding(60, {gpu: true, platform: 'macOS'});
+  p.faults.interpolatedDraws = p.gpuFrames[0].mids.length;
+  speed(2);
+  await feed(8);
+  speed(1);
+  for (let i = 0; i < 7; i++) {
+    await feed(30);
+    p.advance(1001); p.reveal(); p.poll();
+    assert(!p.status().visible);
+  }
+  assert.equal(p.status().kind, 'original');
+  assert.equal(p.status().detail, text()('originalTooSlow'));
+});
+
+test('a faster display, a direct track and non-Mac streams retain their existing speed paths', async () => {
+  for (const [hz, platform, outputMode] of [[120, 'macOS', 'canvasVideo'], [60, 'macOS', 'lowLatency'],
+    [60, 'Windows', 'canvasVideo']]) {
+    const {p, feed, speed} = await speeding(hz, {gpu: true, platform, outputMode});
+    const n = p.writes.length;
+    speed(2); await feed(6);
+    assert.equal(p.outputs[0].suspends, undefined);
+    assert.equal(p.status().passThrough, hz === 120 ? null : 'speed');
+    assert(p.status().visible && p.writes.length > n);
+  }
 });
 
 test('quick speed flips neither rebuild playback nor count as strain', async () => {

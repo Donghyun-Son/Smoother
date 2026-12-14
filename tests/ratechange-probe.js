@@ -282,9 +282,9 @@
   chrome.runtime.onMessage.addListener((message, _, reply) => {
     if (message?.type === 'smoother-ratechange-summary') {
       const now = clock();
-      const recent = outputFrames.filter(row => row[4] && row[0] > now - 1000).length;
+      const lastSecond = outputCounts(outputFrames, outputSamples, now - 1000, now);
       const built = events.filter(e => ['view-create', 'output-create', 'session-listen'].includes(e.type)).at(-1);
-      reply({now, overlayVisible: overlay.visible, generatedLastSecond: recent, sourceFrames: sourceFrames.length,
+      reply({now, overlayVisible: overlay.visible, lastSecond, sourceFrames: sourceFrames.length,
         sinceLastBuildMs: built ? now - built.t : null,
         outputFrames: outputFrames.length, hooks});
     }
