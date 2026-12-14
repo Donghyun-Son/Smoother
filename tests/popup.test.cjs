@@ -5,9 +5,12 @@ const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {test} = require('node:test');
 const {runInNewContext} = require('node:vm');
-const {text} = require('./text.cjs');
+const {text} = require('./helpers/text.cjs');
+const {pageAssets} = require('../tools/extension-files.cjs');
 
-const scripts = ['messages.js', 'saved-sites.js', 'resolution.js', 'settings-ui.js', 'popup.js']
+// Run the popup scripts in document order, with a test double for the model store.
+const scripts = pageAssets('popup.html')
+  .filter(file => file.endsWith('.js') && file !== 'engine/model-store.js')
   .map(file => readFileSync(join(__dirname, '..', file), 'utf8'));
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -184,7 +187,7 @@ test('the model page imports a file pair and reports failed replacements without
     },
     async remove(id) { delete models[id]; }
   };
-  runInNewContext(readFileSync(join(__dirname, '..', 'models.js'), 'utf8'), {
+  runInNewContext(readFileSync(join(__dirname, '..', 'ui/models.js'), 'utf8'), {
     document, SmootherText: t, SmootherModelStore, chrome: {storage: {onChanged: {addListener() {}}}}
   });
   await settle();

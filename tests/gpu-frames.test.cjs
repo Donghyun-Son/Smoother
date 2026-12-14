@@ -5,9 +5,9 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {runInNewContext} = require('node:vm');
-const {text} = require('./text.cjs');
+const {text} = require('./helpers/text.cjs');
 
-const source = readFileSync(join(__dirname, '..', 'gpu-frames.js'), 'utf8');
+const source = readFileSync(join(__dirname, '..', 'content/output/gpu-frames.js'), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // A device that records submits and textures, and an engine GPU interface that records what it

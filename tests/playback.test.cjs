@@ -5,11 +5,13 @@ const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {test} = require('node:test');
 const {runInNewContext} = require('node:vm');
-const {text} = require('./text.cjs');
+const {text} = require('./helpers/text.cjs');
 
-const resolution = readFileSync(join(__dirname, '..', 'resolution.js'), 'utf8');
-const presentation = readFileSync(join(__dirname, '..', 'presentation.js'), 'utf8');
-const playback = readFileSync(join(__dirname, '..', 'playback.js'), 'utf8');
+const read = file => readFileSync(join(__dirname, '..', file), 'utf8');
+const resolution = read('shared/resolution.js');
+const cadence = read('content/cadence.js');
+const presentation = read('content/presentation.js');
+const playback = read('content/playback.js');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // Drive the actual content script through frame callbacks and storage changes.
@@ -192,6 +194,8 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
     }}
   };
   context.window.top = ancestors?.length ? {} : context.window;
+  runInNewContext(resolution, context);
+  runInNewContext(cadence, context);
   // Exercise the source's real pointer listeners; only the rendered overlay is a double.
   runInNewContext(presentation, context);
   context.NativeRifePresentation = {...context.NativeRifePresentation, create(_, onAvailable, controls, options) {
@@ -217,7 +221,6 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
     views.push(view);
     return view;
   }};
-  runInNewContext(resolution, context);
   runInNewContext(playback, context);
   await settle();
   return {
@@ -283,6 +286,13 @@ async function player(targetFps, preferences = {}, optedIn = true, display = nul
     }
   };
 }
+
+test('a stale script list without cadence leaves the frame available for reinjection', () => {
+  const context = {SmootherVfgEngine: {}};
+  runInNewContext(resolution, context);
+  runInNewContext(playback, context);
+  assert.equal(context.SmootherLoaded, undefined);
+});
 
 test('video discovery requires opt-in, including when a legacy install had automatic playback enabled', async () => {
   const p = await player(60, {enabled: true}, false);

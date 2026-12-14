@@ -14,7 +14,7 @@
 //
 // The extension dir defaults to this checkout; pass a copy (e.g. a `git archive` of a commit)
 // to measure another version. Its own files are never changed: the script measures a temporary
-// copy with tests/ratechange-probe.js added before playback.js.
+// copy with tests/helpers/ratechange-probe.js added before playback.js.
 //
 // SMOOTHER_BENCH_HEADED=1     visible full-screen window on the primary display (as benchmark.cjs).
 // SMOOTHER_BENCH_MODES        output modes, comma-separated (default canvasVideo).
@@ -36,10 +36,11 @@ const {chromium} = require(process.env.RIFE_PLAYWRIGHT || 'playwright-core');
 const fs = require('node:fs');
 const {createReadStream, statSync} = fs;
 const {createServer} = require('node:http');
-const {resolve, join, dirname, basename} = require('node:path');
+const {resolve, join, dirname} = require('node:path');
 const {tmpdir} = require('node:os');
 const {setTimeout: delay} = require('node:timers/promises');
-const {outputCounts, interpolating} = require('./ratechange-frames.cjs');
+const {preparePlaybackProbe, waitForPlaybackScripts} = require('./helpers/extension.cjs');
+const {outputCounts, interpolating} = require('./helpers/ratechange-frames.cjs');
 
 // ---------------------------------------------------------------------------------------------
 // The schedule. Each step sets playbackRate (when it differs from the current rate) and holds
@@ -115,36 +116,11 @@ const server = createServer((req, res) => {
 // A copy of the extension with the probe loaded just before playback.js (as benchmark.cjs does).
 function prepare(source, parent, name) {
   const dir = join(parent, name);
-  fs.cpSync(resolve(source), dir, {recursive: true, filter: path => {
-    const skip = ['.git', 'node_modules', '__pycache__', 'tests', 'benchmarks', 'release', 'local-models'];
-    return !skip.includes(basename(path));
-  }});
-  const manifestPath = join(dir, 'manifest.json');
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  const scripts = manifest.content_scripts?.find(entry => entry.js?.includes('playback.js'))?.js;
-  if (scripts) {
-    scripts.splice(scripts.indexOf('playback.js'), 0, 'ratechange-probe.js');
-  } else {
-    // The background script adds the scripts to pages once the user grants access to sites.
-    // No test can answer Chrome's question, so this copy has the access from the start.
-    manifest.host_permissions = manifest.optional_host_permissions;
-    delete manifest.optional_host_permissions;
-    const background = join(dir, 'background.js'), code = fs.readFileSync(background, 'utf8');
-    if (!code.includes("'playback.js'")) throw Error('Expected the background script to name playback.js.');
-    // Finish the worker's sweep of restored tabs before navigating, so the probe loads once.
-    fs.writeFileSync(background, code.replace("'playback.js'", "'ratechange-probe.js', 'playback.js'") + `
-      chrome.runtime.onMessage.addListener((message, sender, reply) => {
-        if (message?.type !== 'smoother-ratechange-ready') return;
-        Promise.resolve(typeof pending === 'undefined' ? null : pending).then(() => reply(true));
-        return true;
-      });`);
-  }
+  const ext = preparePlaybackProbe(source, dir, 'ratechange-probe.js');
   // Use the same counter deltas for the browser's startup check and the report.
-  const probe = fs.readFileSync(join(__dirname, 'ratechange-probe.js'), 'utf8');
+  const probe = fs.readFileSync(join(__dirname, 'helpers', 'ratechange-probe.js'), 'utf8');
   fs.writeFileSync(join(dir, 'ratechange-probe.js'), `((outputCounts) => {\n${probe}\n})(${outputCounts});\n`);
-  fs.writeFileSync(join(dir, 'probe-controller.html'), '<!doctype html><title>Smoother rate change</title>');
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
-  return {dir, staticScripts: !!scripts};
+  return ext;
 }
 
 const median = values => {
@@ -224,8 +200,7 @@ async function trial(mode, ext, index, temp) {
     await ctl.evaluate(([outputMode, targetFps, settings]) => chrome.storage.local.set({
       interpolationEnabled: true, targetFps, alignFps: true, outputMode, interpolationEngine: 'rife', ...settings
     }), [mode, target, rifeSettings]);
-    await ctl.waitForFunction(async () => !chrome.scripting || (await chrome.scripting.getRegisteredContentScripts()).length > 0);
-    if (!ext.staticScripts) await ctl.evaluate(() => chrome.runtime.sendMessage({type: 'smoother-ratechange-ready'}));
+    await waitForPlaybackScripts(ctl, ext);
     await page.goto('http://127.0.0.1:' + server.address().port);
     await page.bringToFront();
     const tabId = await ctl.evaluate(async () => (await chrome.tabs.query({active: true, currentWindow: true}))[0].id);
@@ -305,7 +280,7 @@ function analyse({env, clip, changes, statuses, finalStatus, probe, end, index})
   const refreshHz = median(refreshes);
   const firstRunning = statuses.find(s => s.status.inputFps)?.status || finalStatus;
   const fps = firstRunning.inputFps ?? null;
-  // Smoother's rule (playback.js rateFor, target auto): interpolate while the display shows more
+  // Smoother's rule (content/cadence.js rateFor, target auto): interpolate while the display shows more
   // than 1.08 frames per original at this speed; otherwise play the original.
   const interpolates = rate => target !== 'auto' || !refreshHz || !fps ? null : refreshHz / rate > fps * 1.08;
   const expectedPeriod = rate => {

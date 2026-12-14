@@ -5,10 +5,10 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {runInNewContext} = require('node:vm');
-const {text} = require('./text.cjs');
+const {text} = require('./helpers/text.cjs');
 
-const direct = readFileSync(join(__dirname, '..', 'direct-output.js'), 'utf8');
-const output = readFileSync(join(__dirname, '..', 'native-output.js'), 'utf8');
+const direct = readFileSync(join(__dirname, '..', 'content/output/direct-output.js'), 'utf8');
+const output = readFileSync(join(__dirname, '..', 'content/output/native-output.js'), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 function fixture({width = 1920, height = 1080, fps = 60, inputFps = 30, playbackRate = 1, immediateWrites = false, sourceStart = 10,

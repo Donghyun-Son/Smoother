@@ -5,9 +5,10 @@
 const {chromium} = require(process.env.RIFE_PLAYWRIGHT || 'playwright-core');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const {join, resolve, dirname, basename} = require('node:path');
+const {join, resolve, dirname} = require('node:path');
 const {tmpdir} = require('node:os');
 const {setTimeout: wait} = require('node:timers/promises');
+const {copyExtension} = require('./helpers/extension.cjs');
 
 const [, , executablePath, id = 'Ar62gUwmjz4', mode = 'auto', hold = '12'] = process.argv;
 const seconds = Number(hold);
@@ -40,12 +41,7 @@ async function main() {
   const samples = [], segments = [], errors = [];
   const report = {url, mode, requestedSeconds: seconds, target: 120, samples, segments, errors, complete: false};
   try {
-    const skip = new Set(['.git', '.claude', 'tests', 'benchmarks', 'release', 'node_modules', 'local-models', 'docs']);
-    fs.cpSync(resolve(__dirname, '..'), dir, {recursive: true, filter: path => !skip.has(basename(path))});
-    const manifestPath = join(dir, 'manifest.json'), manifest = JSON.parse(fs.readFileSync(manifestPath));
-    manifest.host_permissions = manifest.optional_host_permissions;
-    delete manifest.optional_host_permissions;
-    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    copyExtension(dir);
     fs.writeFileSync(join(dir, 'controller.html'), '<!doctype html><title>Smoother test controller</title>');
     browser = await chromium.launchPersistentContext('', {executablePath, headless: true, chromiumSandbox: true,
       viewport: {width: 3840, height: 2160}, ignoreDefaultArgs: ['--disable-extensions'],
@@ -63,7 +59,7 @@ async function main() {
       // Exercise the extension default in auto mode. Manual comparisons opt out explicitly.
       ...(mode !== 'auto' && {rifeAutoOptimize: false, rifePerFrameMotion: mode !== 'shared'})}), mode);
     await ctl.waitForFunction(async () => (await chrome.scripting.getRegisteredContentScripts())
-      .some(script => script.js?.includes('playback.js')));
+      .some(script => script.js?.includes('content/playback.js')));
     const page = await browser.newPage();
     page.on('pageerror', e => { if (e.stack?.includes(ext.id)) errors.push(e.message); });
     await page.goto(url, {waitUntil: 'domcontentloaded', timeout: 40000});

@@ -2,11 +2,12 @@
 
 const assert = require('node:assert/strict');
 const {randomUUID} = require('node:crypto');
-const {readFileSync} = require('node:fs');
+const {readFileSync, statSync} = require('node:fs');
 const {join} = require('node:path');
 const {test} = require('node:test');
 const {runInNewContext} = require('node:vm');
-const {text} = require('./text.cjs');
+const {text} = require('./helpers/text.cjs');
+const {scripts, required} = require('../tools/extension-files.cjs');
 
 const manifest = JSON.parse(readFileSync(join(__dirname, '..', 'manifest.json'), 'utf8'));
 const code = readFileSync(join(__dirname, '..', manifest.background.service_worker), 'utf8');
@@ -106,7 +107,10 @@ async function background({enabled = false, granted = false, registered = false,
       async skipWaiting() { browser.skippedWaiting = true; }
     },
     importScripts(...files) {
-      for (const file of files) runInNewContext(readFileSync(join(__dirname, '..', file), 'utf8'), context);
+      for (const file of files) {
+        const url = new URL(file, extensionUrl(manifest.background.service_worker));
+        runInNewContext(readFileSync(join(__dirname, '..', url.pathname), 'utf8'), context);
+      }
     }};
   runInNewContext(code, context);
   return {
@@ -163,8 +167,8 @@ test('turning the effect on registers the page scripts and adds them to the fram
   assert.equal(script.id, 'smoother');
   assert.deepEqual(Array.from(script.matches), ['https://*/*', 'http://*/*']);
   assert(script.allFrames && script.matchOriginAsFallback && script.runAt === 'document_idle');
-  assert.equal(script.js[0], 'messages.js');
-  assert.equal(script.js.at(-1), 'playback.js');
+  assert.equal(script.js[0], 'shared/messages.js');
+  assert.equal(script.js.at(-1), 'content/playback.js');
   assert.deepEqual(b.added.map(({tab, frames}) => [tab, frames]), [[1, [0, 1]], [2, [1]], [5, [0]]]);
   assert(b.added.every(({files}) => files.join() === Array.from(script.js).join()));
   assert.deepEqual(Array.from(b.browser.query.url), ['https://*/*', 'http://*/*']);
@@ -237,23 +241,30 @@ test('only an unfrozen tab with power and access gets a check for missing script
   assert.deepEqual(b.browser.probes, [7, 7]);
 });
 
-test('the page scripts load each after what it needs, and the package holds every one of them', async () => {
+test('the page scripts load after their dependencies', async () => {
   const b = await background({granted: true});
   await b.fire('installed');
   await b.store({interpolationEnabled: true});
   const files = Array.from(b.browser.scripts[0].js);
-  const follows = (later, earlier) => files.indexOf(later) === files.indexOf(earlier) + 1;
+  const follows = (later, earlier) => files.includes(earlier) && files.indexOf(later) === files.indexOf(earlier) + 1;
   // Engines may time their GPU work. Canvas output paces frames with the core of direct output,
   // and the output chooser needs both.
   assert(follows('engine/rife.js', 'engine/gpu-timer.js'));
-  assert(follows('gpu-frames.js', 'direct-output.js'));
-  assert(follows('canvas-output.js', 'gpu-frames.js'));
-  assert(follows('native-output.js', 'canvas-output.js'));
-  // Playback shows the stats panel that the overlay script defines.
-  assert(follows('stats-overlay.js', 'presentation.js'));
-  assert(follows('playback.js', 'stats-overlay.js'));
-  const packaged = readFileSync(join(__dirname, '..', 'tools', 'package.sh'), 'utf8').match(/\nfiles=\(([^)]*)\)/)[1];
-  assert.deepEqual(files.filter(file => !packaged.split(/\s+/).includes(file)), []);
+  assert(follows('content/output/gpu-frames.js', 'content/output/direct-output.js'));
+  assert(follows('content/output/canvas-output.js', 'content/output/gpu-frames.js'));
+  assert(follows('content/output/native-output.js', 'content/output/canvas-output.js'));
+  // Playback needs the cadence calculations and the stats panel.
+  assert(files.includes('content/cadence.js') && files.indexOf('content/cadence.js') < files.indexOf('content/playback.js'));
+  assert(follows('content/stats-overlay.js', 'content/presentation.js'));
+  assert(follows('content/playback.js', 'content/stats-overlay.js'));
+  assert.deepEqual(files.filter(file => !scripts.includes(file)), []);
+});
+
+test('the ZIP includes all files referenced by the manifest, worker and extension pages', () => {
+  const source = readFileSync(join(__dirname, '..', 'tools', 'package.sh'), 'utf8');
+  const packaged = new Set(source.match(/\nfiles=\(([^)]*)\)/)[1].trim().split(/\s+/));
+  assert.deepEqual([...required].filter(file => !packaged.has(file)), []);
+  for (const file of packaged) assert(statSync(join(__dirname, '..', file)).isFile(), file);
 });
 
 test('only visible interpolated video shows measured FPS, independently for each tab', async () => {
@@ -521,7 +532,7 @@ test('a replacement worker repairs a pre-resolution registration even if it miss
   const [registration] = b.browser.scripts;
   const files = Array.from(registration.js);
   assert(registration.allFrames && registration.persistAcrossSessions);
-  assert(files.includes('resolution.js') && files.indexOf('resolution.js') < files.indexOf('playback.js'));
+  assert(files.includes('shared/resolution.js') && files.indexOf('shared/resolution.js') < files.indexOf('content/playback.js'));
   assert.deepEqual(b.added, [{tab: 1, frames: [1], files}]);
   assert.equal(b.toolbar.text, 'ON');
 });
@@ -554,7 +565,7 @@ test('startup and activation never inject without both power and site access', a
 test('an update that kept an older script list refreshes it before the next startup', async () => {
   const b = await background({enabled: true, granted: true, registered: true});
   await b.fire('installed', {reason: 'update'});
-  assert(b.browser.scripts[0].js.includes('resolution.js'));
+  assert(b.browser.scripts[0].js.includes('shared/resolution.js'));
   delete b.browser.query;
   await b.fire('added', {origins: ['https://example.test/*']});
   assert.equal(b.browser.query, undefined);

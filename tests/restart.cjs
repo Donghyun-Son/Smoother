@@ -9,6 +9,7 @@ const {createServer} = require('node:http');
 const {tmpdir} = require('node:os');
 const {basename, dirname, join, resolve} = require('node:path');
 const {setTimeout: delay} = require('node:timers/promises');
+const {backgroundPath, copyExtension} = require('./helpers/extension.cjs');
 
 async function waitFor(read, description) {
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -37,21 +38,21 @@ async function main() {
   try {
     await new Promise(done => server.listen(0, '127.0.0.1', done));
     const url = 'http://127.0.0.1:' + server.address().port + '/';
-    const skip = ['.git', 'node_modules', 'tests', 'benchmarks', 'release', 'local-models'];
-    fs.cpSync(source, dir, {recursive: true, filter: path => !skip.includes(basename(path))});
     const manifestPath = join(dir, 'manifest.json');
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    // Grant access in the test copy only, as in benchmark.cjs.
-    manifest.host_permissions = manifest.optional_host_permissions;
-    delete manifest.optional_host_permissions;
+    const manifest = copyExtension(dir, {source});
     fs.writeFileSync(join(dir, 'controller.html'), '<!doctype html><title>Controller</title>');
 
-    // An unpacked 0.7.1 install could still have the worker and script list from 0.6.0.
-    const previous = {...manifest, version: '0.7.1', background: {service_worker: 'background.js'}};
-    fs.writeFileSync(manifestPath, JSON.stringify(previous));
-    const background = join(dir, 'background.js');
+    // Simulate a cached worker with a root-level playback script and an incomplete
+    // registration. The replacement must repair the list before playback can start.
+    const background = backgroundPath(dir);
     const current = fs.readFileSync(background, 'utf8');
-    fs.writeFileSync(background, current.replace("'resolution.js', ", ''));
+    const moved = current.includes("'content/playback.js'");
+    const legacy = moved ? 'service-worker.js' : 'background.js';
+    const previous = {...manifest, version: '0.0.1', background: {service_worker: legacy}};
+    fs.writeFileSync(manifestPath, JSON.stringify(previous));
+    if (moved) fs.copyFileSync(join(dir, 'content/playback.js'), join(dir, 'playback.js'));
+    fs.writeFileSync(join(dir, legacy), current.replace(/'(?:shared\/)?resolution\.js',\s*/, '')
+      .replace("'content/playback.js'", "'playback.js'"));
     const first = await launch(false);
     let controller;
     try {
@@ -65,11 +66,15 @@ async function main() {
       await page.evaluate(() => chrome.storage.local.set({interpolationEnabled: true}));
       const old = await waitFor(() => page.evaluate(async () =>
         (await chrome.scripting.getRegisteredContentScripts())[0]), 'The old worker did not register its scripts');
-      assert(old.js.includes('playback.js') && !old.js.includes('resolution.js'));
+      assert(old.js.includes('playback.js'));
+      assert(!old.js.some(file => basename(file) === 'resolution.js'));
       await page.goto(url);
     } finally { await first.close(); }
 
-    fs.writeFileSync(background, current);
+    if (moved) {
+      fs.unlinkSync(join(dir, legacy));
+      fs.unlinkSync(join(dir, 'playback.js'));
+    } else fs.writeFileSync(background, current);
     fs.writeFileSync(manifestPath, JSON.stringify(manifest));
     for (const label of ['in-place update', 'next restart']) {
       const context = await launch(true);
@@ -85,6 +90,9 @@ async function main() {
           return state?.kind === 'waiting' && state.site === '127.0.0.1';
         }, url), label + ': no playback response ' + phase);
         await check('in the restored tab');
+        const registered = await ctl.evaluate(async () => (await chrome.scripting.getRegisteredContentScripts())[0]);
+        assert(registered.js.includes(moved ? 'content/playback.js' : 'playback.js'));
+        assert(registered.js.some(file => basename(file) === 'resolution.js'));
         await restored.reload();
         await check('after navigation');
         await ctl.close();

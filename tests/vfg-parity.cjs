@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const {createServer} = require('node:http');
 const {tmpdir} = require('node:os');
 const {basename, dirname, join, resolve} = require('node:path');
+const {prepareVfgProbe} = require('./helpers/extension.cjs');
 
 const border = 16;
 const sdkModes = ['sdk-low', 'sdk-medium', 'sdk-high'];
@@ -61,18 +62,7 @@ async function probe(models, pairs, steps, width, height) {
 }
 
 function prepare(dir, origin, models, pairs, reference) {
-  const root = resolve(__dirname, '..');
-  const skip = new Set(['tests', 'benchmarks', 'tools', 'node_modules', 'release', 'local-models']);
-  fs.cpSync(root, dir, {recursive: true, filter: path =>
-    path === root || (!basename(path).startsWith('.') && !skip.has(basename(path)))});
-  const manifestPath = join(dir, 'manifest.json');
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  const background = fs.readFileSync(join(dir, 'background.js'), 'utf8');
-  const list = /const scripts = \[([^\]]+)\]/.exec(background)?.[1];
-  const js = [...(list || '').matchAll(/'([^']+\.js)'/g)].map(m => m[1]);
-  assert(js.includes('engine/vfg.js'), 'Missing VFG content scripts');
-  manifest.content_scripts = [{matches: ['http://127.0.0.1/*'], js: [...js, 'parity-probe.js'], run_at: 'document_idle'}];
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+  prepareVfgProbe(dir, 'parity-probe.js');
   const [width, height] = reference.size;
   fs.writeFileSync(join(dir, 'parity-probe.js'), `
     if (location.origin === ${JSON.stringify(origin)}) {

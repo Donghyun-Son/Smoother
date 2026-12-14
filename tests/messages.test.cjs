@@ -10,11 +10,7 @@ const root = join(__dirname, '..');
 const read = file => readFileSync(join(root, file), 'utf8');
 const locale = name => JSON.parse(read(`_locales/${name}/messages.json`));
 const manifest = JSON.parse(read('manifest.json'));
-// The background script names the scripts that run in pages.
-const pageScripts = [...read('background.js').matchAll(/'([\w\/.-]+\.js)'/g)].map(match => match[1]);
-const uiPages = [manifest.action.default_popup, manifest.options_ui.page, 'models.html'];
-const uiScripts = uiPages.flatMap(page => [...read(page).matchAll(/<script[^>]* src="([^"]+)"/g)].map(match => match[1]));
-const scripts = [...new Set([manifest.background.service_worker, 'background.js', ...uiScripts, ...pageScripts])];
+const {uiPages, scripts} = require('../tools/extension-files.cjs');
 
 test('both languages have the same messages with the same substitutions', () => {
   const en = locale('en'), ko = locale('ko');
@@ -63,7 +59,7 @@ test('a message without the extension API falls back to its name', () => {
   const text = chrome => {
     const context = {chrome};
     context.globalThis = context;
-    runInNewContext(read('messages.js'), context);
+    runInNewContext(read('shared/messages.js'), context);
     return context.SmootherText;
   };
   const calls = [];

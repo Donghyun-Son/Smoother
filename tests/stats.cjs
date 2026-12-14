@@ -26,8 +26,9 @@ const {chromium} = require(process.env.RIFE_PLAYWRIGHT || 'playwright-core');
 const fs = require('node:fs');
 const zlib = require('node:zlib');
 const {createServer} = require('node:http');
-const {resolve, join, basename} = require('node:path');
+const {resolve, join} = require('node:path');
 const {setTimeout: delay} = require('node:timers/promises');
+const {backgroundPath, copyExtension} = require('./helpers/extension.cjs');
 
 const [file, executablePath, outDir, comparison] = process.argv.slice(2);
 if (!file || !executablePath || !outDir) throw Error('Expected an MP4 file, a Chrome for Testing executable and an output dir.');
@@ -112,15 +113,10 @@ const server = createServer((req, res) => {
 // --- extension copy -----------------------------------------------------------------------------
 function prepare(source, parent) {
   const dir = join(parent, 'extension');
-  fs.cpSync(source, dir, {recursive: true, filter: path => !['.git', 'node_modules', '__pycache__', 'tests', 'benchmarks', 'release'].includes(basename(path))});
-  const manifestPath = join(dir, 'manifest.json');
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  manifest.host_permissions = manifest.optional_host_permissions;
-  delete manifest.optional_host_permissions;
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+  copyExtension(dir, {source});
   // Test hooks in the copy only: keep the command listeners so the worker can call them, and
   // answer once the worker has registered the page scripts.
-  const background = join(dir, 'background.js');
+  const background = backgroundPath(dir);
   fs.writeFileSync(background, `
     globalThis.__commandListeners = [];
     { const add = chrome.commands.onCommand.addListener.bind(chrome.commands.onCommand);

@@ -230,7 +230,7 @@
     video.requestVideoFrameCallback(step);
   }
 
-  // The display's refresh rate, by playback.js's method (animation frames on a grid of refreshes).
+  // Mirror content/cadence.js so the probe also works with older extensions that lack it.
   function refreshPeriod(times) {
     const last = times.length - 1, start = times[0];
     let period, least = Infinity;

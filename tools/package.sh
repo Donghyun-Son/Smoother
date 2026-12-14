@@ -5,42 +5,31 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 files=(
-  manifest.json LICENSE service-worker.js background.js toolbar.js messages.js resolution.js saved-sites.js _locales/en/messages.json _locales/ko/messages.json
-  engine/rife.js engine/adapter.js engine/SOURCES.txt engine/LICENSE-FrameBoost.txt
-  engine/model-store.js engine/model-client.js engine/vfg.js engine/vfg-small.js engine/vfg-high.js engine/gpu-timer.js
-  engine/LICENSE-WebGPU-VSR.txt engine/ort/LICENSE engine/ort/ThirdPartyNotices.txt
-  engine/ort/ort.webgpu.bundle.min.mjs engine/ort/ort-wasm-simd-threaded.asyncify.wasm
-  engine/models/rife425.bin engine/models/rife425.json engine/models/LICENSE
-  direct-output.js gpu-frames.js canvas-output.js native-output.js media-sites.js presentation.js stats-overlay.js playback.js
-  ui.css popup.html popup.css popup.js settings-ui.js
-  sites.html sites.js sites.css
-  models.html models.js models.css
+  manifest.json LICENSE
+  _locales/en/messages.json _locales/ko/messages.json
   icons/smoother.svg icons/icon-16.png icons/icon-32.png icons/icon-48.png icons/icon-128.png
   store/privacy.html store/privacy.ko.html
+
+  background/main.js background/toolbar.js
+  shared/messages.js shared/resolution.js shared/saved-sites.js
+
+  popup.html sites.html models.html
+  ui/theme.css ui/popup.css ui/popup.js ui/settings.js
+  ui/sites.css ui/sites.js ui/models.css ui/models.js
+
+  content/media-sites.js content/cadence.js content/presentation.js content/stats-overlay.js content/playback.js
+  content/output/direct-output.js content/output/gpu-frames.js
+  content/output/canvas-output.js content/output/native-output.js
+
+  engine/rife.js engine/adapter.js engine/gpu-timer.js
+  engine/model-store.js engine/model-client.js engine/vfg.js engine/vfg-small.js engine/vfg-high.js
+  engine/SOURCES.txt engine/LICENSE-FrameBoost.txt engine/LICENSE-WebGPU-VSR.txt
+  engine/ort/LICENSE engine/ort/ThirdPartyNotices.txt
+  engine/ort/ort.webgpu.bundle.min.mjs engine/ort/ort-wasm-simd-threaded.asyncify.wasm
+  engine/models/rife425.bin engine/models/rife425.json engine/models/LICENSE
 )
 
-# Check manifest resources and the files loaded by the popup, options page and background worker.
-node -e '
-  const manifest = require("./manifest.json"), packaged = new Set(process.argv.slice(1));
-  const read = file => require("fs").readFileSync(file, "utf8");
-const uiPages = [manifest.action.default_popup, manifest.options_ui.page, "models.html"];
-  const referenced = [
-    manifest.background?.service_worker,
-    // The worker imports and the scripts that the background script adds to pages.
-    ...[manifest.background.service_worker, "background.js"].flatMap(file =>
-      [...read(file).matchAll(/\x27([\w\/.-]+\.js)\x27/g)].map(match => match[1])),
-    ...Object.values(manifest.icons || {}),
-    ...uiPages,
-    ...uiPages.flatMap(page => [...read(page).matchAll(/<(?:script|link|img)\b[^>]*?\s(?:src|href)="([^"]+)"/g)].map(match => match[1])),
-    manifest.default_locale && `_locales/${manifest.default_locale}/messages.json`,
-    ...(manifest.web_accessible_resources || []).flatMap(entry => entry.resources),
-  ].filter(Boolean);
-  const missing = referenced.filter(file => !packaged.has(file));
-  if (missing.length) {
-    console.error("Not in the package: " + missing.join(", "));
-    process.exit(1);
-  }
-' "${files[@]}"
+node tools/extension-files.cjs "${files[@]}"
 for file in "${files[@]}"; do
   [[ -f $file ]] || { echo "Missing file: $file" >&2; exit 1; }
 done
