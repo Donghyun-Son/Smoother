@@ -61,7 +61,7 @@ function discoveryPage() {
     },
     AbortController, setTimeout() {}, clearTimeout() {}, getComputedStyle: element => ({display: element.display})
   };
-  runInNewContext(readFileSync(join(__dirname, '..', 'media-sites.js'), 'utf8'), context);
+  runInNewContext(readFileSync(join(__dirname, '..', 'content/media-sites.js'), 'utf8'), context);
   return {document, HTMLElement, HTMLVideoElement, mutations, geometry, listeners,
     discovery: context.NativeRifeSites, hostChecks: () => hostChecks};
 }

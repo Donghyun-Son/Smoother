@@ -5,7 +5,7 @@ const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {test} = require('node:test');
 const {runInNewContext} = require('node:vm');
-const {text} = require('./text.cjs');
+const {text} = require('./helpers/text.cjs');
 const t = text();
 const read = name => readFileSync(join(__dirname, '..', 'engine', name), 'utf8');
 

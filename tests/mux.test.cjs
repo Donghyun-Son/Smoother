@@ -5,9 +5,9 @@ const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {test} = require('node:test');
 const {runInNewContext} = require('node:vm');
-const {text} = require('./text.cjs');
+const {text} = require('./helpers/text.cjs');
 
-const output = readFileSync(join(__dirname, '..', 'native-output.js'), 'utf8');
+const output = readFileSync(join(__dirname, '..', 'content/output/native-output.js'), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const description = Uint8Array.of(1, 66, 224, 42, 255, 225, 0, 4, 103, 66, 224, 42, 1, 0, 2, 104, 206);
 const payload = index => Uint8Array.from({length: 5 + index}, (_, i) => (index * 16 + i) & 255);

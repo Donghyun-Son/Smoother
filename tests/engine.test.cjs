@@ -6,7 +6,7 @@ const {join} = require('node:path');
 const {test} = require('node:test');
 const {runInNewContext} = require('node:vm');
 const context = {};
-for (const file of ['messages.js', 'engine/adapter.js']) {
+for (const file of ['shared/messages.js', 'engine/adapter.js']) {
   runInNewContext(readFileSync(join(__dirname, '..', file), 'utf8'), context);
 }
 const size = (width, height) => Array.from(context.YTRifeEngine.inferenceSize(width, height));
@@ -77,7 +77,7 @@ function setup({failHalf = false} = {}) {
     GPUTextureUsage: {}, GPUBufferUsage: {},
     OffscreenCanvas: class { getContext() { return {configure() {}, unconfigure() {}}; } }
   };
-  for (const file of ['messages.js', 'engine/rife.js', 'engine/adapter.js']) {
+  for (const file of ['shared/messages.js', 'engine/rife.js', 'engine/adapter.js']) {
     runInNewContext(readFileSync(join(__dirname, '..', file), 'utf8'), scope);
   }
   return {create: scope.YTRifeEngine.create, requests, device, buffers};

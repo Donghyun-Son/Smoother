@@ -11,8 +11,9 @@ const fs = require('node:fs');
 const {createReadStream, statSync} = fs;
 const {createHash} = require('node:crypto');
 const {createServer} = require('node:http');
-const {resolve, join, dirname, basename} = require('node:path');
+const {resolve, join, dirname} = require('node:path');
 const {tmpdir} = require('node:os');
+const {preparePlaybackProbe, waitForPlaybackScripts} = require('./helpers/extension.cjs');
 
 const [file, executablePath, comparison, ...weights] = process.argv.slice(2);
 if (!file || !executablePath) throw new Error('Expected an MP4 file and Chrome for Testing executable.');
@@ -54,41 +55,9 @@ const server = createServer((req, res) => {
 // Observe the same output timestamps in each version through a test-only probe.
 function prepare(source, parent, name) {
   const dir = join(parent, name);
-  fs.cpSync(resolve(source), dir, {recursive: true, filter: path => {
-    const skip = ['.git', 'node_modules', '__pycache__', 'tests', 'benchmarks', 'release', 'local-models'];
-    return !skip.includes(basename(path));
-  }});
-  const manifestPath = join(dir, 'manifest.json');
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  const scripts = manifest.content_scripts?.find(entry => entry.js?.includes('playback.js')).js;
-  if (scripts) {
-    scripts.splice(scripts.indexOf('playback.js'), 0, 'benchmark-probe.js');
-  } else {
-    // The background script adds the scripts to pages once the user grants access to sites.
-    // No test can answer Chrome's question, so this copy has the access from the start.
-    manifest.host_permissions = manifest.optional_host_permissions;
-    delete manifest.optional_host_permissions;
-    const background = join(dir, 'background.js'), code = fs.readFileSync(background, 'utf8');
-    if (!code.includes("'playback.js'")) throw Error('Expected the background script to name playback.js.');
-    const instrumented = code.replace("'playback.js'", "'benchmark-probe.js', 'playback.js'");
-    // Registration is visible before the worker finishes its sweep of restored tabs.
-    // Finish that sweep before navigating so the probe cannot be injected twice.
-    fs.writeFileSync(background, instrumented + `
-      chrome.runtime.onMessage.addListener((message, sender, reply) => {
-        if (message?.type !== 'rife-benchmark-ready') return;
-        Promise.resolve(typeof pending === 'undefined' ? null : pending).then(() => reply(true));
-        return true;
-      });`);
-  }
-  fs.copyFileSync(join(__dirname, 'benchmark-probe.js'), join(dir, 'benchmark-probe.js'));
-  fs.writeFileSync(join(dir, 'probe-controller.html'), '<!doctype html><title>RIFE benchmark</title>');
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
-  return dir;
-}
-
-function manifestUsesStaticScripts(dir) {
-  return JSON.parse(fs.readFileSync(join(dir, 'manifest.json'), 'utf8'))
-    .content_scripts?.some(entry => entry.js?.includes('playback.js'));
+  const ext = preparePlaybackProbe(source, dir, 'benchmark-probe.js');
+  fs.copyFileSync(join(__dirname, 'helpers', 'benchmark-probe.js'), join(dir, 'benchmark-probe.js'));
+  return ext;
 }
 
 // Means per call between two cumulative snapshots, and the share of wall time the GPU spent on interpolation.
@@ -118,7 +87,8 @@ function percentile(values, q) {
   return sorted[Math.floor((sorted.length - 1) * q)];
 }
 
-async function trial(label, dir, mode) {
+async function trial(label, ext, mode) {
+  const {dir} = ext;
   const ctx = await chromium.launchPersistentContext('', {
     executablePath, headless: !headed, viewport: headed ? null : {width: 1024, height: 768}, chromiumSandbox: true,
     ignoreDefaultArgs: ['--disable-extensions', ...(headed ? ['--force-color-profile=srgb'] : [])],
@@ -153,8 +123,7 @@ async function trial(label, dir, mode) {
       interpolationEnabled: true, targetFps, alignFps: true, outputMode, interpolationEngine
     }), [mode, engine, targetFps]);
     // Before a page loads, the background script has to register the scripts for it.
-    await ctl.waitForFunction(async () => !chrome.scripting || (await chrome.scripting.getRegisteredContentScripts()).length > 0);
-    if (!manifestUsesStaticScripts(dir)) await ctl.evaluate(() => chrome.runtime.sendMessage({type: 'rife-benchmark-ready'}));
+    await waitForPlaybackScripts(ctl, ext);
     await page.goto('http://127.0.0.1:' + server.address().port);
     await page.bringToFront();
     const tabId = await ctl.evaluate(async () => (await chrome.tabs.query({active: true, currentWindow: true}))[0].id);
@@ -244,12 +213,12 @@ async function main() {
   const temp = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'rife-benchmark-')));
   try {
     const after = prepare(extension, temp, 'after');
-    const cases = modes.map(mode => ({label: mode, dir: after, mode}));
-    if (before) cases.unshift({label:'before',dir:prepare(before,temp,'before'),mode:'compatibility'});
+    const cases = modes.map(mode => ({label: mode, ext: after, mode}));
+    if (before) cases.unshift({label: 'before', ext: prepare(before, temp, 'before'), mode: 'compatibility'});
     await new Promise(done => server.listen(0,'127.0.0.1',done));
     const runs = [];
     for (const entry of [...cases, ...[...cases].reverse()]) {
-      const row = await trial(entry.label, entry.dir, entry.mode);
+      const row = await trial(entry.label, entry.ext, entry.mode);
       runs.push(row);
       const p = row.profile, e = p?.engine, ms = value => value == null ? '-' : value.toFixed(2);
       console.error(row.label, row.presentedFps.toFixed(2) + ' fps,', row.medianLagMs.toFixed(1) + ' ms lag,',

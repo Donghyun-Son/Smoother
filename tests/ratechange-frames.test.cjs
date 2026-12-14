@@ -1,7 +1,7 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {outputCounts, interpolating} = require('./ratechange-frames.cjs');
+const {outputCounts, interpolating} = require('./helpers/ratechange-frames.cjs');
 
 test('composition, draws and callback tags stay separate across missed callbacks and new outputs', () => {
   const rows = [[0, 0, 0, 100, 0, 0, 1], [20, 0, 0, 103, 1, 0, 1], [30, 0, 0, 1, 0, 0, 2],

@@ -5,9 +5,9 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {runInNewContext} = require('node:vm');
-const {text} = require('./text.cjs');
+const {text} = require('./helpers/text.cjs');
 
-const read = file => readFileSync(join(__dirname, '..', file), 'utf8');
+const read = file => readFileSync(join(__dirname, '../content/output', file), 'utf8');
 const [direct, canvasOutput, output] = ['direct-output.js', 'canvas-output.js', 'native-output.js'].map(read);
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const near = (actual, expected, message) =>

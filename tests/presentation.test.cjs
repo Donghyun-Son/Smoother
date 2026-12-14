@@ -6,7 +6,7 @@ const {join} = require('node:path');
 const {test} = require('node:test');
 const {runInNewContext} = require('node:vm');
 
-const presentation = readFileSync(join(__dirname, '..', 'presentation.js'), 'utf8');
+const presentation = readFileSync(join(__dirname, '..', 'content/presentation.js'), 'utf8');
 
 // Inline styles keep both the properties set one by one and those written as cssText.
 function style() {

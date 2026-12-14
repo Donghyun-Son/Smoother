@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {runInNewContext} = require('node:vm');
-const {text} = require('./text.cjs');
+const {text} = require('./helpers/text.cjs');
 const source = readFileSync(join(__dirname, '../engine/vfg.js'), 'utf8');
 
 function setup({supported = true, validationError = null, delayedRelease = false, timer} = {}) {

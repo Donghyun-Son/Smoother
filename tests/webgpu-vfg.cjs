@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const {createServer} = require('node:http');
 const {tmpdir} = require('node:os');
 const {basename, dirname, join, resolve} = require('node:path');
+const {prepareVfgProbe} = require('./helpers/extension.cjs');
 
 // Serialized into the temporary extension, running in the same isolated world
 // as playback.js. Only aggregate measurements cross into the local test page.
@@ -201,20 +202,7 @@ async function checkVfg(id, synthetic) {
 }
 
 function prepare(dir, origin, model, synthetic) {
-  const root = resolve(__dirname, '..');
-  const skip = new Set(['tests', 'benchmarks', 'tools', 'node_modules', 'release', 'local-models']);
-  fs.cpSync(root, dir, {recursive: true, filter: path =>
-    path === root || (!basename(path).startsWith('.') && !skip.has(basename(path)))});
-  const manifestPath = join(dir, 'manifest.json');
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  // Register production scripts only on the loopback page. Keep the real
-  // service worker, extension CSP, model storage, ORT and WebGPU paths intact.
-  const background = fs.readFileSync(join(dir, 'background.js'), 'utf8');
-  const list = /const scripts = \[([^\]]+)\]/.exec(background)?.[1];
-  const js = [...(list || '').matchAll(/'([^']+\.js)'/g)].map(m => m[1]);
-  assert(js.includes('engine/vfg.js') && js.includes('playback.js'), 'Missing VFG content scripts');
-  manifest.content_scripts = [{matches: ['http://127.0.0.1/*'], js: [...js, 'vfg-probe.js'], run_at: 'document_idle'}];
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+  prepareVfgProbe(dir, 'vfg-probe.js');
   fs.writeFileSync(join(dir, 'vfg-probe.js'), `
     if (location.origin === ${JSON.stringify(origin)}) {
       (${checkVfg})(${JSON.stringify(model)}, ${synthetic})

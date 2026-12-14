@@ -1,7 +1,6 @@
-// GPU timing of the work behind each interpolated frame. The engines' own sums are for the
-// benchmark only (tests/benchmark-probe.js sets globalThis.SmootherProfiling before an engine is
-// created); playback's GPU-resident path times every render it starts, to know how far ahead
-// to start the next one.
+// Only the benchmark collects per-engine totals. tests/helpers/benchmark-probe.js sets
+// globalThis.SmootherProfiling before engine creation. During playback, the GPU path
+// times each render to decide how far ahead to start the next one.
 (() => {
   'use strict';
   const enabled = () => globalThis.SmootherProfiling === true;

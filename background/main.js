@@ -2,17 +2,23 @@
 // the user granted. Chrome asks for that access when the popup requests it, and showing its
 // dialog may close the popup: this script then finishes enabling the effect.
 'use strict';
-importScripts('messages.js', 'saved-sites.js', 'engine/model-store.js');
+importScripts('/shared/messages.js', '/shared/saved-sites.js', '/engine/model-store.js');
 SmootherModelStore.register();
-importScripts('toolbar.js');
-const t = SmootherText;
+importScripts('/background/toolbar.js');
 
 const sites = {origins: ['https://*/*', 'http://*/*']};
 SmootherToolbar.restore(sites.origins).catch(error => console.warn('Smoother could not restore its tab status.', error));
-const scripts = ['messages.js', 'resolution.js', 'engine/gpu-timer.js', 'engine/rife.js', 'engine/adapter.js',
-  'engine/model-client.js', 'engine/vfg-small.js', 'engine/vfg-high.js', 'engine/vfg.js', 'direct-output.js',
-  'gpu-frames.js', 'canvas-output.js', 'native-output.js', 'media-sites.js', 'presentation.js', 'stats-overlay.js',
-  'playback.js'];
+
+// Both registration and injection into open tabs run these classic scripts in order.
+const scripts = [
+  'shared/messages.js', 'shared/resolution.js',
+  'engine/gpu-timer.js', 'engine/rife.js', 'engine/adapter.js',
+  'engine/model-client.js', 'engine/vfg-small.js', 'engine/vfg-high.js', 'engine/vfg.js',
+  'content/output/direct-output.js', 'content/output/gpu-frames.js',
+  'content/output/canvas-output.js', 'content/output/native-output.js',
+  'content/media-sites.js', 'content/cadence.js', 'content/presentation.js',
+  'content/stats-overlay.js', 'content/playback.js'
+];
 const id = 'smoother';
 const popupPage = chrome.runtime.getURL('popup.html');
 const managerPage = chrome.runtime.getURL('sites.html');
@@ -154,6 +160,11 @@ function sync(options) {
     .catch(error => console.warn('Smoother could not update its page scripts.', error));
   return pending;
 }
+
+// On a version update, an open settings tab can keep the previous worker alive.
+// Repair registration on activation even if the startup event already fired.
+self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
+self.addEventListener('activate', event => event.waitUntil(sync({checkTabs: true})));
 
 chrome.runtime.onInstalled.addListener(({reason} = {}) => {
   sync({renew: true});

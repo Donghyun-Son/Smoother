@@ -7,8 +7,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {createServer} = require('node:http');
 const {tmpdir} = require('node:os');
-const {basename, dirname, join, resolve} = require('node:path');
+const {dirname, join, resolve} = require('node:path');
 const {setTimeout: delay} = require('node:timers/promises');
+const {copyExtension} = require('./helpers/extension.cjs');
 
 async function waitFor(read, accept, description) {
   let value;
@@ -48,13 +49,7 @@ async function main() {
   let context;
   try {
     await new Promise(done => server.listen(0, '127.0.0.1', done));
-    const skip = ['.git', 'node_modules', 'tests', 'benchmarks', 'release', 'local-models'];
-    fs.cpSync(resolve(__dirname, '..'), dir, {recursive: true, filter: path => !skip.includes(basename(path))});
-    const manifestPath = join(dir, 'manifest.json');
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    manifest.host_permissions = manifest.optional_host_permissions;
-    delete manifest.optional_host_permissions;
-    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    const manifest = copyExtension(dir);
     fs.writeFileSync(join(dir, 'controller.html'), '<!doctype html><title>Controller</title>');
 
     context = await chromium.launchPersistentContext(join(temp, 'profile'), {
